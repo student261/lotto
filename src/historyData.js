@@ -2,6 +2,7 @@
 // Matches LottoTrack Reference UI Specification
 
 import { isSameBusinessDay } from './dayReportData.js';
+import { calculateSoldOutRecordTickets } from './data.js';
 
 export const REFERENCE_HISTORY_DAYS = [
   {
@@ -365,14 +366,14 @@ export function getHistoryScreenData(state) {
     };
   }
 
-  // Map real shift history records
+  // Map real shift history records (preserving snapshots and financial metadata for modal/day drilldown)
   const shifts = rawHistory.map((h, i) => {
     const shiftNum = h.shiftNumber !== undefined ? h.shiftNumber : (rawHistory.length - i);
     const d = new Date(h.endedAt || h.startedAt || Date.now());
     const dateStr = h.date || d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-    const startStr = h.startedAt ? new Date(h.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '7:00 AM';
-    const closeStr = h.endedAt ? new Date(h.endedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '3:00 PM';
-    const person = h.cashier || h.employee || state?.cashierName || 'Clerk';
+    const startStr = h.startedAt ? new Date(h.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : (h.started || '—');
+    const closeStr = h.endedAt ? new Date(h.endedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : (h.closed || '—');
+    const person = h.cashier || h.cashierName || h.employee || state?.cashierName || 'Clerk';
     const tickets = Number(h.totalTicketsSold !== undefined ? h.totalTicketsSold : (h.tickets || 0));
     const sales = Number(h.totalSalesRevenue !== undefined ? h.totalSalesRevenue : (h.sales || 0));
 
@@ -392,7 +393,19 @@ export function getHistoryScreenData(state) {
       email: h.emailStatus === 'pending' ? 'Pending' : 'Sent',
       emailStatus: h.emailStatus || 'sent',
       version: h.version || 'Final v1',
-      versionBadge: h.versionBadge || 'final'
+      versionBadge: h.versionBadge || 'final',
+      slotsSnapshot: Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : null,
+      soldOutSnapshot: Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : null,
+      cashes: h.cashes,
+      onlineSales: h.onlineSales,
+      onlineCashes: h.onlineCashes,
+      drawerFloat: h.drawerFloat,
+      activationsCount: h.activationsCount,
+      storeName: h.storeName || state?.storeName || '',
+      storeAddress: h.storeAddress || state?.storeAddress || '',
+      storeId: h.storeId || state?.storeId || null,
+      lotteryJurisdiction: h.lotteryJurisdiction || state?.lotteryJurisdiction || null,
+      isDayClose: Boolean(h.isDayClose)
     };
   });
 
@@ -413,7 +426,7 @@ export function getHistoryScreenData(state) {
         closedBy: s.salesperson,
         tickets: 0,
         sales: 0,
-        isToday: false,
+        isToday: isSameBusinessDay(dKey, new Date()),
         soldOutCount: 0,
         newPacksCount: 0
       });
@@ -421,6 +434,10 @@ export function getHistoryScreenData(state) {
     const dayObj = dayMap.get(dKey);
     dayObj.tickets += s.tickets;
     dayObj.sales += s.sales;
+    dayObj.newPacksCount += Number(s.activationsCount || 0);
+    if (Array.isArray(s.soldOutSnapshot)) {
+      dayObj.soldOutCount += s.soldOutSnapshot.filter(so => so && !so.isReturned && !so.isPartialTakeOut && (so.isSoldOut || calculateSoldOutRecordTickets(so) > 0)).length;
+    }
   });
 
   const days = Array.from(dayMap.values());

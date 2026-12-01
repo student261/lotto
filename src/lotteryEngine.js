@@ -1,0 +1,321 @@
+// Authoritative Per-State Lottery Engine Dispatcher (Georgia vs South Carolina)
+import {
+  SOUTH_CAROLINA_LOTTERY_ENGINE,
+  AUTHORITATIVE_STORE_JURISDICTIONS,
+  parseStrictJurisdictionCode,
+  resolveStrictStoreJurisdiction,
+  parseSouthCarolinaLotteryBarcode,
+  findSouthCarolinaCatalogGame,
+  formatSouthCarolinaPackNumber,
+  extractSouthCarolinaPackNumber,
+  extractSouthCarolinaCanonicalPackIdentity,
+  matchSouthCarolinaPack
+} from './scel.js';
+import {
+  GEORGIA_LOTTERY_ENGINE,
+  parseGeorgiaLotteryBarcode,
+  findGeorgiaCatalogGameStrict,
+  formatGeorgiaPackNumber,
+  extractGeorgiaPackNumber,
+  extractGeorgiaCanonicalPackIdentity,
+  matchGeorgiaPack,
+  isStrictPackCollision
+} from './data.js';
+
+export {
+  GEORGIA_LOTTERY_ENGINE,
+  SOUTH_CAROLINA_LOTTERY_ENGINE,
+  AUTHORITATIVE_STORE_JURISDICTIONS,
+  parseStrictJurisdictionCode,
+  resolveStrictStoreJurisdiction,
+  parseGeorgiaLotteryBarcode,
+  parseSouthCarolinaLotteryBarcode,
+  findGeorgiaCatalogGameStrict,
+  findSouthCarolinaCatalogGame,
+  formatGeorgiaPackNumber,
+  formatSouthCarolinaPackNumber,
+  extractGeorgiaPackNumber,
+  extractSouthCarolinaPackNumber,
+  extractGeorgiaCanonicalPackIdentity,
+  extractSouthCarolinaCanonicalPackIdentity,
+  matchGeorgiaPack,
+  matchSouthCarolinaPack
+};
+
+export const LOTTERY_ENGINES = Object.freeze({
+  GA: GEORGIA_LOTTERY_ENGINE,
+  SC: SOUTH_CAROLINA_LOTTERY_ENGINE
+});
+
+/**
+ * Returns the strict state lottery engine for 'GA' or 'SC', or null if unconfigured.
+ * Never defaults silently to GA.
+ */
+export function getLotteryEngine(jurisdiction) {
+  const jur = parseStrictJurisdictionCode(jurisdiction);
+  return jur ? LOTTERY_ENGINES[jur] : null;
+}
+
+/**
+ * Resolves the authoritative engine from storeId + configured jurisdiction.
+ * Known stores (store_amigo -> GA, store_anish -> SC) always win over stale metadata.
+ */
+export function resolveStoreLotteryEngine({
+  storeId = null,
+  jurisdiction = null,
+  explicitJurisdiction = null,
+  storesList = []
+} = {}) {
+  const direct = parseStrictJurisdictionCode(jurisdiction ?? explicitJurisdiction);
+  if (storeId) {
+    const res = resolveStrictStoreJurisdiction({
+      storeId,
+      explicitJurisdiction: direct,
+      storesList
+    });
+    if (!res.ok) {
+      return { ok: false, engine: null, ...res };
+    }
+    return {
+      ok: true,
+      engine: LOTTERY_ENGINES[res.jurisdiction],
+      ...res
+    };
+  }
+  if (!direct) {
+    return {
+      ok: false,
+      engine: null,
+      storeId: null,
+      jurisdiction: null,
+      stateCode: null,
+      bookDigits: null,
+      barcodeRule: null,
+      code: 'STORE_JURISDICTION_UNCONFIGURED',
+      error: 'Store lottery jurisdiction is not configured (GA or SC). Contact an administrator before scanning or selling tickets.'
+    };
+  }
+  return {
+    ok: true,
+    engine: LOTTERY_ENGINES[direct],
+    storeId: null,
+    jurisdiction: direct,
+    stateCode: direct,
+    bookDigits: direct === 'SC' ? 6 : 7,
+    barcodeRule: direct,
+    source: 'EXPLICIT_JURISDICTION'
+  };
+}
+
+export function requireLotteryEngine(opts = {}) {
+  const res = resolveStoreLotteryEngine(opts);
+  if (!res.ok || !res.engine) {
+    const err = new Error(res.error || 'Store lottery jurisdiction is not configured.');
+    err.code = res.code || 'STORE_JURISDICTION_UNCONFIGURED';
+    throw err;
+  }
+  return res.engine;
+}
+
+export function parseStoreLotteryBarcode(raw, customGames = [], jurisdiction = null, storeId = null, storesList = []) {
+  const res = resolveStoreLotteryEngine({ storeId, jurisdiction, storesList });
+  if (!res.ok || !res.engine) {
+    return {
+      isValid: false,
+      isConfigurationError: true,
+      isNonLotteryBarcode: true,
+      isRetailProduct: false,
+      code: res.code || 'STORE_JURISDICTION_UNCONFIGURED',
+      error: res.error || 'Store lottery jurisdiction is not configured.',
+      raw
+    };
+  }
+  const parsed = res.engine.parseBarcode(raw, customGames);
+  // Cross-state guard: an SC store must reject GA-catalog games with a clear Invalid Ticket error.
+  if (
+    res.jurisdiction === 'SC' &&
+    parsed && !parsed.isValid && !parsed.wrongJurisdiction &&
+    parsed.gameNumber &&
+    (parsed.isUnknownGame || parsed.isUncatalogued) &&
+    findGeorgiaCatalogGameStrict(parsed.gameNumber, customGames)
+  ) {
+    return {
+      ...parsed,
+      wrongJurisdiction: true,
+      expectedJurisdiction: 'SC',
+      detectedJurisdiction: 'GA',
+      error: `Invalid Ticket: Georgia game #${parsed.gameNumber} is not valid for a South Carolina store.`
+    };
+  }
+  return parsed;
+}
+
+export function findStoreLotteryGame(gameNumber, customGames = [], jurisdiction = null, storeId = null, storesList = []) {
+  const res = resolveStoreLotteryEngine({ storeId, jurisdiction, storesList });
+  if (!res.ok || !res.engine) return null;
+  return res.engine.findGame(gameNumber, customGames);
+}
+
+export function matchStoreLotteryPack(packA, packB, customGames = [], jurisdiction = null, storeId = null, storesList = []) {
+  const res = resolveStoreLotteryEngine({ storeId, jurisdiction, storesList });
+  if (!res.ok || !res.engine) return false;
+  return res.engine.matchPack(packA, packB, customGames);
+}
+
+export function formatStorePackNumber(packOrItem, fallback = '', jurisdiction = null, storeId = null, storesList = []) {
+  if (!packOrItem) return fallback;
+  const itemJur = typeof packOrItem === 'object' ? parseStrictJurisdictionCode(packOrItem.jurisdiction) : null;
+  const res = resolveStoreLotteryEngine({ storeId, jurisdiction: itemJur || jurisdiction, storesList });
+  if (res.ok && res.engine) {
+    return res.engine.formatPackNumber(packOrItem, fallback);
+  }
+  return typeof packOrItem === 'object'
+    ? String(packOrItem.packNumber || packOrItem.pack || fallback || '')
+    : String(packOrItem || fallback || '');
+}
+
+export function extractStorePackNumber(parsed, rawBarcode = '', fallbackPack = '', jurisdiction = null, storeId = null, storesList = []) {
+  const parsedJur = parsed && parseStrictJurisdictionCode(parsed.jurisdiction);
+  const res = resolveStoreLotteryEngine({ storeId, jurisdiction: parsedJur || jurisdiction, storesList });
+  if (res.ok && res.engine) {
+    return res.engine.extractPackNumber(parsed, rawBarcode, fallbackPack);
+  }
+  return String(fallbackPack || '').trim();
+}
+
+export function isCustomGameAllowedForEngine(game, jurisdiction) {
+  const engineJur = parseStrictJurisdictionCode(jurisdiction);
+  if (!engineJur || !game) return false;
+  const gameJur = parseStrictJurisdictionCode(game.jurisdiction);
+  if (engineJur === 'SC') return gameJur === 'SC';
+  return gameJur !== 'SC';
+}
+
+/**
+ * Generates one authoritative state-aware canonical physical pack identity using the store's lottery engine.
+ */
+export function getCanonicalPackIdentity(packOrRecord, { customGames = [], jurisdiction = null, storeId = null, storesList = [] } = {}) {
+  const itemJur = typeof packOrRecord === 'object' ? parseStrictJurisdictionCode(packOrRecord?.jurisdiction) : null;
+  const res = resolveStoreLotteryEngine({ storeId, jurisdiction: jurisdiction || itemJur, storesList });
+  if (!res.ok || !res.engine) {
+    return {
+      ok: false,
+      jurisdiction: null,
+      bookDigits: null,
+      gameNumber: '',
+      gameId: '',
+      canonicalPack: '',
+      checkDigit: '',
+      isComplete: false,
+      isLegacyIncomplete: false,
+      legacySixDigit: '',
+      identityKey: ''
+    };
+  }
+  const id = res.engine.getCanonicalIdentity
+    ? res.engine.getCanonicalIdentity(packOrRecord, customGames)
+    : null;
+  if (!id) {
+    return {
+      ok: false,
+      jurisdiction: res.jurisdiction,
+      bookDigits: res.bookDigits,
+      gameNumber: '',
+      gameId: '',
+      canonicalPack: '',
+      checkDigit: '',
+      isComplete: false,
+      isLegacyIncomplete: false,
+      legacySixDigit: '',
+      identityKey: ''
+    };
+  }
+  const keySuffix = id.jurisdiction === 'SC' && id.checkDigit ? `:${id.checkDigit}` : '';
+  return {
+    ok: true,
+    ...id,
+    bookDigits: res.bookDigits,
+    identityKey: id.canonicalPack ? `${id.jurisdiction}:${id.gameNumber || '*'}:${id.canonicalPack}${keySuffix}` : ''
+  };
+}
+
+/**
+ * Detects whether an incomplete 6-digit GA legacy record shares its first 6 digits with a distinct complete 7-digit pack
+ * without ever matching or blocking the complete pack.
+ */
+export function isLegacySixDigitWarningCandidate(legacyRecord, completeTarget, { customGames = [], jurisdiction = null, storeId = null, storesList = [] } = {}) {
+  const res = resolveStoreLotteryEngine({ storeId, jurisdiction, storesList });
+  if (!res.ok || res.jurisdiction !== 'GA') return false;
+  const legacyId = extractGeorgiaCanonicalPackIdentity(legacyRecord, customGames);
+  const targetId = extractGeorgiaCanonicalPackIdentity(completeTarget, customGames);
+  if (!legacyId.isLegacyIncomplete || legacyId.isComplete || !targetId.isComplete) return false;
+  if (legacyId.gameNumber && targetId.gameNumber && legacyId.gameNumber !== targetId.gameNumber) return false;
+  return legacyId.legacySixDigit === targetId.canonicalPack.slice(0, 6);
+}
+
+/**
+ * Returns true for genuine pack sell-out records (including explicit 0-sales SOLD_OUT),
+ * excluding returns and partial removals (damaged/discontinued).
+ */
+export function isTrueSoldOutRecord(so) {
+  if (!so || so.isReturned || so.isPartialTakeOut || so.isDiscontinued || so.isDamaged) return false;
+  if (so.isSoldOut) return true;
+  const sold = Number(so.ticketsSold);
+  if (!isNaN(sold) && sold > 0) return true;
+  return Boolean(so.closeTicket !== undefined && so.packSize && Number(so.closeTicket) >= Number(so.packSize));
+}
+
+/**
+ * Deduplicates sold-out/return snapshot entries across multiple shift snapshots so a pack
+ * is never double-counted while preserving genuine multi-pack replacements in the same box.
+ */
+export function deduplicateSoldOutRecords(
+  records = [],
+  { customGames = [], jurisdiction = null, storeId = null, storesList = [], includeReturns = true } = {}
+) {
+  const res = resolveStoreLotteryEngine({ storeId, explicitJurisdiction: jurisdiction, storesList });
+  const effJur = res.ok ? res.jurisdiction : parseStrictJurisdictionCode(jurisdiction);
+  const out = [];
+
+  for (const raw of (records || [])) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (!includeReturns && (raw.isReturned || raw.isPartialTakeOut || raw.isDiscontinued || raw.isDamaged)) continue;
+
+    const matchIdx = out.findIndex(existing => {
+      if (Number(existing.boxNumber) !== Number(raw.boxNumber)) return false;
+      const sameReturnKind =
+        Boolean(existing.isReturned) === Boolean(raw.isReturned) &&
+        Boolean(existing.isPartialTakeOut) === Boolean(raw.isPartialTakeOut);
+      if (!sameReturnKind) return false;
+
+      const samePack = (existing.packNumber && raw.packNumber)
+        ? (effJur
+            ? matchStoreLotteryPack(existing, raw, customGames, effJur, storeId, storesList)
+            : isStrictPackCollision(existing, raw, customGames, null))
+        : (String(existing.gameName || '') === String(raw.gameName || ''));
+      if (!samePack) return false;
+
+      const sA = Number(existing.startTicket ?? 0);
+      const cA = Number(existing.closeTicket ?? existing.currentTicket ?? 0);
+      const sB = Number(raw.startTicket ?? 0);
+      const cB = Number(raw.closeTicket ?? raw.currentTicket ?? 0);
+      if (sA === sB && cA === cB) return true;
+      if (isTrueSoldOutRecord(existing) && isTrueSoldOutRecord(raw) && cA === cB) return true;
+      return false;
+    });
+
+    if (matchIdx === -1) {
+      out.push(raw);
+    } else {
+      const prev = out[matchIdx];
+      const prevSold = Number(prev.ticketsSold ?? 0);
+      const curSold = Number(raw.ticketsSold ?? 0);
+      if (curSold > prevSold || (Boolean(raw.isSoldOut) && !Boolean(prev.isSoldOut))) {
+        out[matchIdx] = { ...prev, ...raw };
+      } else {
+        out[matchIdx] = { ...raw, ...prev };
+      }
+    }
+  }
+  return out;
+}

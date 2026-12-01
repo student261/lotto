@@ -206,10 +206,24 @@ function generateId(prefix = 'inv') {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
-// Helper: Normalize pack number
+// Helper: Normalize pack number without stripping leading zeros (preserves 0016624 vs 016624 / 045114)
 export function cleanPackNum(p) {
   if (!p) return '';
-  return String(p).trim().replace(/^0+/, '') || String(p).trim();
+  const trimmed = String(p).trim().replace(/^#/, '');
+  const hyphenSeven = trimmed.match(/^(\d{6})[-_/\s.:](\d)$/);
+  if (hyphenSeven) return `${hyphenSeven[1]}${hyphenSeven[2]}`;
+  return trimmed;
+}
+
+function findStorePackByIdentifier({ storeId = null, packNumber = null, packId = null, gameId = null } = {}) {
+  const cleanNum = cleanPackNum(packNumber);
+  const findScoped = (matchStore) => inventoryState.storePacks.find(p => {
+    if (packId) return p.pack_id === packId && (!matchStore || !storeId || p.store_id === storeId);
+    if (!cleanNum || cleanPackNum(p.pack_number) !== cleanNum) return false;
+    if (gameId && p.game_id && String(p.game_id) !== String(gameId)) return false;
+    return !matchStore || !storeId || p.store_id === storeId;
+  });
+  return findScoped(true) || findScoped(false);
 }
 
 // Load State from JSON disk
@@ -573,10 +587,12 @@ export async function confirmStoreReceipt({
 
     const cleanNum = cleanPackNum(packNumber);
 
-    // Locate warehouse pack if present
-    const warehousePack = inventoryState.centralWarehouse.find(
-      p => (packId ? p.pack_id === packId : cleanPackNum(p.pack_number) === cleanNum)
-    );
+    // Locate warehouse pack if present (scope by gameId when provided so same pack # across different games never collides)
+    const warehousePack = inventoryState.centralWarehouse.find(p => {
+      if (packId) return p.pack_id === packId;
+      if (cleanPackNum(p.pack_number) !== cleanNum) return false;
+      return !gameId || String(p.game_id) === String(gameId);
+    });
 
     const effectiveGameId = String(warehousePack ? warehousePack.game_id : (gameId || '1001'));
     const authoritativePackId = `pack_${effectiveGameId}_${cleanNum}`;
@@ -710,10 +726,7 @@ export async function activatePack({
       throw new Error('Store ID and Pack Identifier are required for activation.');
     }
 
-    const cleanNum = cleanPackNum(packNumber);
-    const pack = inventoryState.storePacks.find(
-      p => (packId ? p.pack_id === packId : cleanPackNum(p.pack_number) === cleanNum)
-    );
+    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
 
     if (!pack) {
       throw new Error(`Pack #${packNumber} not found in store inventory. Must be received first.`);
@@ -800,10 +813,7 @@ export async function recordTicketSale({
       throw new Error('Store ID and Pack Identifier are required for sale.');
     }
 
-    const cleanNum = cleanPackNum(packNumber);
-    const pack = inventoryState.storePacks.find(
-      p => (packId ? p.pack_id === packId : cleanPackNum(p.pack_number) === cleanNum)
-    );
+    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
 
     if (!pack) {
       throw new Error(`Pack #${packNumber} not found.`);
@@ -1251,10 +1261,7 @@ export async function adjustPackInventory({
       throw new Error('An authorized reason is required for manual inventory adjustments.');
     }
 
-    const cleanNum = cleanPackNum(packNumber);
-    const pack = inventoryState.storePacks.find(
-      p => (packId ? p.pack_id === packId : cleanPackNum(p.pack_number) === cleanNum)
-    );
+    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
 
     if (!pack) {
       throw new Error(`Pack #${packNumber} not found.`);
@@ -1321,10 +1328,7 @@ export async function discontinuePack({
       throw new Error('Store ID and Pack Identifier are required.');
     }
 
-    const cleanNum = cleanPackNum(packNumber);
-    const pack = inventoryState.storePacks.find(
-      p => (packId ? p.pack_id === packId : cleanPackNum(p.pack_number) === cleanNum)
-    );
+    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
 
     if (!pack) {
       throw new Error(`Pack #${packNumber} not found.`);
@@ -1372,10 +1376,7 @@ export async function returnPackToWarehouse({
       throw new Error('Store ID and Pack Identifier are required.');
     }
 
-    const cleanNum = cleanPackNum(packNumber);
-    const pack = inventoryState.storePacks.find(
-      p => (packId ? p.pack_id === packId : cleanPackNum(p.pack_number) === cleanNum)
-    );
+    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
 
     if (!pack) {
       throw new Error(`Pack #${packNumber} not found.`);
@@ -1435,10 +1436,7 @@ export async function transferPackBetweenStores({
       throw new Error('From Store, To Store, and Pack Number are required for transfer.');
     }
 
-    const cleanNum = cleanPackNum(packNumber);
-    const pack = inventoryState.storePacks.find(
-      p => (packId ? p.pack_id === packId : cleanPackNum(p.pack_number) === cleanNum)
-    );
+    const pack = findStorePackByIdentifier({ storeId: fromStoreId, packNumber, packId });
 
     if (!pack) {
       throw new Error(`Pack #${packNumber} not found.`);

@@ -4,7 +4,8 @@
 // =============================================================
 
 import { getDayReportData, generateLiveDayReport } from './dayReportData.js';
-import { saveState } from './data.js';
+import { saveState, formatDisplayPackNumber } from './data.js';
+import { formatStorePackNumber } from './lotteryEngine.js';
 import { saveDayReportToDB } from './dbSync.js';
 
 /**
@@ -12,6 +13,12 @@ import { saveDayReportToDB } from './dbSync.js';
  */
 export function populateDayReportDOM(reportData, rootElement = document) {
   if (!reportData) return;
+  const formatReportPack = (packOrItem) => {
+    if (reportData.lotteryJurisdiction || reportData.storeId) {
+      return formatStorePackNumber(packOrItem, '', reportData.lotteryJurisdiction || null, reportData.storeId || null);
+    }
+    return formatDisplayPackNumber(packOrItem, '');
+  };
 
   // 1. Header (Page 1)
   const p1TotalTitle = rootElement.querySelector('#drP1TotalTitle') || rootElement.querySelector('.dr-total-title');
@@ -20,13 +27,13 @@ export function populateDayReportDOM(reportData, rootElement = document) {
   }
 
   const p1StoreName = rootElement.querySelector('#drP1StoreName') || rootElement.querySelector('.dr-store-name');
-  if (p1StoreName) p1StoreName.textContent = reportData.storeName || 'AMIGO FOOD MART';
+  if (p1StoreName) p1StoreName.textContent = reportData.storeName || '';
 
   const p1StoreAddr = rootElement.querySelector('#drP1StoreAddr') || rootElement.querySelector('.dr-store-addr');
-  if (p1StoreAddr) p1StoreAddr.textContent = reportData.storeAddress || '2300 MOODY RD WARNER ROBINS, GA, 31088';
+  if (p1StoreAddr) p1StoreAddr.textContent = reportData.storeAddress || '';
 
   const p1UserId = rootElement.querySelector('#drP1UserId') || rootElement.querySelector('.dr-user-id');
-  if (p1UserId) p1UserId.textContent = `User ID: ${reportData.userId || 'master'}`;
+  if (p1UserId) p1UserId.textContent = reportData.userId ? `User ID: ${reportData.userId}` : '';
 
   const p1Heading = rootElement.querySelector('#drReportHeadingText') || rootElement.querySelector('.dr-report-heading');
   const baseHeading = reportData.reportHeading || (reportData.isDailyMode ? 'Day Report' : 'Shift Report');
@@ -41,13 +48,13 @@ export function populateDayReportDOM(reportData, rootElement = document) {
 
   // Header (Page 2)
   const p2StoreName = rootElement.querySelector('#drP2StoreName');
-  if (p2StoreName) p2StoreName.textContent = reportData.storeName || 'AMIGO FOOD MART';
+  if (p2StoreName) p2StoreName.textContent = reportData.storeName || '';
 
   const p2StoreAddr = rootElement.querySelector('#drP2StoreAddr');
-  if (p2StoreAddr) p2StoreAddr.textContent = reportData.storeAddress || '2300 MOODY RD WARNER ROBINS, GA, 31088';
+  if (p2StoreAddr) p2StoreAddr.textContent = reportData.storeAddress || '';
 
   const p2UserId = rootElement.querySelector('#drP2UserId');
-  if (p2UserId) p2UserId.textContent = `User ID: ${reportData.userId || 'master'}`;
+  if (p2UserId) p2UserId.textContent = reportData.userId ? `User ID: ${reportData.userId}` : '';
 
   const p2Heading = rootElement.querySelector('#drP2HeadingText');
   if (p2Heading) {
@@ -76,6 +83,7 @@ export function populateDayReportDOM(reportData, rootElement = document) {
     }
 
     boxes.forEach(item => {
+      const displayName = item.name || item.game || '';
       // Empty slot row — displayed per user request
       if (item.isEmpty) {
         const tr = document.createElement('tr');
@@ -83,7 +91,7 @@ export function populateDayReportDOM(reportData, rootElement = document) {
         tr.innerHTML = `
           <td class="dr-box-num">${item.box}</td>
           <td class="dr-pack-num" style="color: #64748b;">${item.pack && item.pack !== '---' ? item.pack : '---'}</td>
-          <td class="dr-game-name" style="color: #64748b;">${item.name || 'EMPTY'}</td>
+          <td class="dr-game-name" style="color: #64748b;">${displayName || 'EMPTY'}</td>
           <td class="dr-num-cell" style="color: #64748b;">${item.open ?? '-'}</td>
           <td class="dr-num-cell" style="color: #64748b;">${item.close ?? '-'}</td>
           <td class="dr-num-cell" style="color: #64748b;">-</td>
@@ -98,17 +106,19 @@ export function populateDayReportDOM(reportData, rootElement = document) {
         item.subRows.forEach((sr, idx) => {
           const tr = document.createElement('tr');
           if (sr.highlight === 'green') tr.className = 'dr-row-green';
-          else if (sr.highlight === 'red') tr.className = 'dr-row-red';
-          else if (sr.highlight === 'purple') tr.className = 'dr-row-purple';
+          else if (sr.highlight === 'red' || sr.isSoldOut) tr.className = 'dr-row-red';
+          else if (sr.highlight === 'purple' || sr.isReturned) tr.className = 'dr-row-purple';
 
           const boxCol = idx === 0 
             ? `<td class="dr-box-num" rowspan="${item.subRows.length}">${item.box}</td>` 
             : '';
 
+          const srName = sr.name || sr.game || '';
+          const srBadge = sr.soldLabel ? ` <span class="dr-badge-sold-out">${sr.soldLabel}</span>` : '';
           tr.innerHTML = `
             ${boxCol}
-            <td class="dr-pack-num">${sr.pack || ''}</td>
-            <td class="dr-game-name">${sr.name || ''}</td>
+            <td class="dr-pack-num">${formatReportPack(sr.pack)}</td>
+            <td class="dr-game-name">${srName}${srBadge}</td>
             <td class="dr-num-cell">${sr.open ?? ''}</td>
             <td class="dr-num-cell">${sr.close ?? ''}</td>
             <td class="dr-num-cell">${sr.price ?? ''}</td>
@@ -122,13 +132,14 @@ export function populateDayReportDOM(reportData, rootElement = document) {
       // Standard single-pack box
       const tr = document.createElement('tr');
       if (item.highlight === 'green') tr.className = 'dr-row-green';
-      else if (item.highlight === 'red') tr.className = 'dr-row-red';
-      else if (item.highlight === 'purple') tr.className = 'dr-row-purple';
+      else if (item.highlight === 'red' || item.isSoldOut) tr.className = 'dr-row-red';
+      else if (item.highlight === 'purple' || item.isReturned) tr.className = 'dr-row-purple';
 
+      const badgeHtml = item.soldLabel ? ` <span class="dr-badge-sold-out">${item.soldLabel}</span>` : '';
       tr.innerHTML = `
         <td class="dr-box-num">${item.box}</td>
-        <td class="dr-pack-num">${item.pack || ''}</td>
-        <td class="dr-game-name">${item.name || ''}</td>
+        <td class="dr-pack-num">${formatReportPack(item.pack)}</td>
+        <td class="dr-game-name">${displayName}${badgeHtml}</td>
         <td class="dr-num-cell">${item.open ?? ''}</td>
         <td class="dr-num-cell">${item.close ?? ''}</td>
         <td class="dr-num-cell">${item.price ?? ''}</td>
@@ -217,7 +228,7 @@ export function populateDayReportDOM(reportData, rootElement = document) {
         tr.innerHTML = `
           <td class="dr-box-num">${act.box}</td>
           <td class="dr-time-cell">${act.time || ''}</td>
-          <td class="dr-pack-num">${act.packNumber || ''}</td>
+          <td class="dr-pack-num">${formatReportPack(act)}</td>
           <td class="dr-num-cell">${act.price || ''}</td>
           <td class="dr-game-name">${act.name || ''}</td>
         `;
@@ -240,7 +251,7 @@ export function populateDayReportDOM(reportData, rootElement = document) {
         tr.className = 'dr-row-red';
         tr.innerHTML = `
           <td class="dr-box-num">${sold.box}</td>
-          <td class="dr-pack-num">${sold.packNumber || ''}</td>
+          <td class="dr-pack-num">${formatReportPack(sold)}</td>
           <td class="dr-num-cell">${sold.price || ''}</td>
           <td class="dr-game-name">${sold.name || ''}</td>
         `;
