@@ -7702,6 +7702,13 @@ function resetPendingUnscannedSoldOutBoxes() {
   pendingUnscannedSoldOutBoxes = [];
 }
 
+function resetManualEndShiftOverrides() {
+  state.manualActivations = null;
+  state.manualEmptySlots = null;
+  state.manualScratchOffSales = null;
+  state.manualOnlineSales = null;
+}
+
 function getPendingUnscannedSlots() {
   if (!Array.isArray(pendingUnscannedSoldOutBoxes) || pendingUnscannedSoldOutBoxes.length === 0) return [];
   const boxSet = new Set(pendingUnscannedSoldOutBoxes.map(Number).filter(n => !isNaN(n)));
@@ -7712,6 +7719,7 @@ function getPendingUnscannedSlots() {
 
 function executeGetReportWithLoading() {
   resetPendingUnscannedSoldOutBoxes();
+  resetManualEndShiftOverrides();
 
   // Block report if any boxes still need activation
   const pendingActivation = (state.slots || []).filter(s => s.needsActivation);
@@ -7743,6 +7751,8 @@ function handleMainShiftAction() {
     return;
   }
   if (state.shiftStatus === 'IN_PROGRESS') {
+    resetPendingUnscannedSoldOutBoxes();
+    resetManualEndShiftOverrides();
     state.shiftStatus = 'SCANNING_END_SHIFT';
     if (Array.isArray(state.slots)) {
       state.slots.forEach(s => {
@@ -7871,9 +7881,10 @@ function collectSessionSoldOutList({ includeReturns = false, includeCarriedRack 
 }
 
 function openEndShiftConfirmation() {
-  const activeCount = state.slots.filter(isBoxActive).length;
-  const activations = state.slots.filter(s => isBoxActive(s) && s.activatedThisShift).length;
-  const emptySlots = (state.slots || []).filter(isBoxEmpty).length;
+  const boxCounts = getDispenserBoxCounts(state, getCurrentStoreId(), getStoresList());
+  const activeCount = boxCounts.active;
+  const activations = (state.slots || []).filter(s => isBoxActive(s) && s.activatedThisShift).length;
+  const emptySlots = boxCounts.empty;
 
   voice.speakEmptySlotCheck(activations, emptySlots);
 
@@ -7948,9 +7959,10 @@ function openEndShiftConfirmation() {
   if (step1View) step1View.style.display = 'block';
   if (step2View) step2View.style.display = 'none';
 
-  // Step 1: Pre-fill manual activations & empty slots (preserved across nav)
+  // Step 1: Pre-fill manual activations & empty slots (preserved across Step 1 <-> Step 2 nav)
   const inputAct = document.getElementById('inputManualActivations');
   if (inputAct) {
+    inputAct.dataset.autoDefault = String(activations);
     inputAct.value = (state.manualActivations !== undefined && state.manualActivations !== null)
       ? String(state.manualActivations)
       : String(activations);
@@ -7960,6 +7972,7 @@ function openEndShiftConfirmation() {
 
   const inputEmpty = document.getElementById('inputManualEmptySlots');
   if (inputEmpty) {
+    inputEmpty.dataset.autoDefault = String(emptySlots);
     inputEmpty.value = (state.manualEmptySlots !== undefined && state.manualEmptySlots !== null)
       ? String(state.manualEmptySlots)
       : String(emptySlots);
@@ -7968,20 +7981,22 @@ function openEndShiftConfirmation() {
   if (confEmpty) confEmpty.textContent = String(emptySlots);
 
   const confTotalSlots = document.getElementById('confTotalSlots');
-  if (confTotalSlots) confTotalSlots.textContent = state.totalSlots || 65;
+  if (confTotalSlots) confTotalSlots.textContent = boxCounts.totalBoxes;
 
-  // Step 2: Pre-fill manual scratch-off and online sales (preserved across nav)
+  // Step 2: Pre-fill manual scratch-off and online sales (preserved across Step 1 <-> Step 2 nav)
   const inputScratch = document.getElementById('inputManualScratchSales');
   if (inputScratch) {
+    const { totalRevenue } = (typeof getShiftSalesTotals === 'function' ? getShiftSalesTotals() : { totalRevenue: 0 });
+    const pendingRevenue = soldOutItems
+      .filter(item => item.isPendingSoldOut)
+      .reduce((sum, item) => sum + (Number(item.previewAmount) || 0), 0);
+    const combinedRevenue = totalRevenue + pendingRevenue;
+    const autoScratchStr = combinedRevenue > 0 ? combinedRevenue.toFixed(2) : '';
+    inputScratch.dataset.autoDefault = autoScratchStr;
     if (state.manualScratchOffSales !== undefined && state.manualScratchOffSales !== null && state.manualScratchOffSales !== '') {
       inputScratch.value = String(state.manualScratchOffSales);
     } else {
-      const { totalRevenue } = (typeof getShiftSalesTotals === 'function' ? getShiftSalesTotals() : { totalRevenue: 0 });
-      const pendingRevenue = soldOutItems
-        .filter(item => item.isPendingSoldOut)
-        .reduce((sum, item) => sum + (Number(item.previewAmount) || 0), 0);
-      const combinedRevenue = totalRevenue + pendingRevenue;
-      inputScratch.value = combinedRevenue > 0 ? combinedRevenue.toFixed(2) : '';
+      inputScratch.value = autoScratchStr;
     }
   }
   const inputOnline = document.getElementById('inputManualOnlineSales');
@@ -8740,8 +8755,9 @@ function openShiftReportModal() {
   const prTotalTicketsEl = document.getElementById('prTotalTickets');
   if (prTotalTicketsEl) prTotalTicketsEl.textContent = totalSold;
 
-  const activeCount = state.slots.filter(isBoxActive).length;
-  const emptyCount = (state.slots || []).filter(isBoxEmpty).length;
+  const boxCounts = getDispenserBoxCounts(state, getCurrentStoreId(), getStoresList());
+  const activeCount = boxCounts.active;
+  const emptyCount = boxCounts.empty;
   const activationCount = state.slots.filter(s => isBoxActive(s) && s.activatedThisShift).length;
 
   const prActiveCountEl = document.getElementById('prActiveCount');
@@ -9115,7 +9131,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
       onlineCashes: state.onlineCashes || 0,
       drawerFloat: state.drawerFloat || 0,
       activationsCount: shiftActivations,
-      emptySlotsCount: state.slots.filter(isBoxEmpty).length,
+      emptySlotsCount: getDispenserBoxCounts(state, getCurrentStoreId(), getStoresList()).empty,
       slotsSnapshot: shiftSlotsSnapshot,
       soldOutSnapshot: shiftSoldOutSnapshot,
       isDayClose: isDailyMode
@@ -9129,6 +9145,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
   }
 
   resetPendingUnscannedSoldOutBoxes();
+  resetManualEndShiftOverrides();
   if (newCashier) state.cashierName = newCashier;
   state.drawerFloat = newFloat;
   state.shiftStatus = 'IN_PROGRESS';
@@ -15902,6 +15919,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
       // 5. If in End Shift scanning mode, cancel and revert to in-progress
       if (state.shiftStatus === 'SCANNING_END_SHIFT') {
+        resetManualEndShiftOverrides();
         state.shiftStatus = 'IN_PROGRESS';
         if (Array.isArray(state.slots)) {
           state.slots.forEach(s => { s.scannedInEndShift = false; });
@@ -16724,8 +16742,12 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     btnEndShiftStep1Next?.addEventListener('click', () => {
       const inputAct = document.getElementById('inputManualActivations');
       const inputEmpty = document.getElementById('inputManualEmptySlots');
-      if (inputAct && inputAct.value !== '') state.manualActivations = parseInt(inputAct.value, 10);
-      if (inputEmpty && inputEmpty.value !== '') state.manualEmptySlots = parseInt(inputEmpty.value, 10);
+      const parsedAct = (inputAct && inputAct.value !== '') ? parseInt(inputAct.value, 10) : NaN;
+      const parsedEmpty = (inputEmpty && inputEmpty.value !== '') ? parseInt(inputEmpty.value, 10) : NaN;
+      const autoAct = parseInt(inputAct?.dataset?.autoDefault ?? '', 10);
+      const autoEmpty = parseInt(inputEmpty?.dataset?.autoDefault ?? '', 10);
+      state.manualActivations = (!isNaN(parsedAct) && (isNaN(autoAct) || parsedAct !== autoAct)) ? parsedAct : null;
+      state.manualEmptySlots = (!isNaN(parsedEmpty) && (isNaN(autoEmpty) || parsedEmpty !== autoEmpty)) ? parsedEmpty : null;
       saveState(state);
       if (endShiftStep1View) endShiftStep1View.style.display = 'none';
       if (endShiftStep2View) endShiftStep2View.style.display = 'block';
@@ -16737,7 +16759,11 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const inputOnline = document.getElementById('inputManualOnlineSales');
       const inputScratch = document.getElementById('inputManualScratchSales');
       if (inputOnline && inputOnline.value !== '') state.manualOnlineSales = parseFloat(inputOnline.value);
-      if (inputScratch && inputScratch.value !== '') state.manualScratchOffSales = parseFloat(inputScratch.value);
+      const parsedScratch = (inputScratch && inputScratch.value !== '') ? parseFloat(inputScratch.value) : NaN;
+      const autoScratch = parseFloat(inputScratch?.dataset?.autoDefault ?? '');
+      state.manualScratchOffSales = (!isNaN(parsedScratch) && (isNaN(autoScratch) || Math.abs(parsedScratch - autoScratch) > 0.001))
+        ? parsedScratch
+        : null;
       saveState(state);
       if (endShiftStep2View) endShiftStep2View.style.display = 'none';
       if (endShiftStep1View) endShiftStep1View.style.display = 'block';
@@ -16815,6 +16841,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     // End Shift Confirm Modal buttons
     const cancelEndShiftConfirmModal = () => {
       resetPendingUnscannedSoldOutBoxes();
+      resetManualEndShiftOverrides();
       if (endShiftConfirmModal?.open) endShiftConfirmModal.close();
       renderHeaderAndMetrics();
       renderDispenserRack();
@@ -16826,6 +16853,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     endShiftConfirmModal?.addEventListener('close', () => {
       if (!_isGeneratingEndShiftReport) {
         resetPendingUnscannedSoldOutBoxes();
+        resetManualEndShiftOverrides();
       }
       if (state.shiftStatus === 'SCANNING_END_SHIFT') {
         const toast = document.getElementById('endShiftScanningToast');

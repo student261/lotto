@@ -8,6 +8,7 @@ import {
   isBoxActive,
   isBoxSoldOut,
   isBoxEmpty,
+  getDispenserBoxCounts,
   isStrictPackCollision
 } from './data.js';
 import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
@@ -425,7 +426,7 @@ function buildCurrentClosedShiftRecord(state) {
     onlineCashes: Number(state.onlineCashes || 0),
     drawerFloat: Number(state.drawerFloat || 0),
     activationsCount: slots.filter(s => isBoxActive(s) && s.activatedThisShift).length,
-    emptySlotsCount: slots.filter(isBoxEmpty).length,
+    emptySlotsCount: getDispenserBoxCounts(state, state.storeId, state.storesList || []).empty,
     slotsSnapshot: JSON.parse(JSON.stringify(slots)),
     soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut)),
     storeName: state.storeName || '',
@@ -508,6 +509,7 @@ export function getHistoryScreenData(state) {
       onlineCashes: h.onlineCashes,
       drawerFloat: h.drawerFloat,
       activationsCount: h.activationsCount,
+      emptySlotsCount: h.emptySlotsCount,
       storeName: h.storeName || state?.storeName || '',
       storeAddress: h.storeAddress || state?.storeAddress || '',
       storeId: h.storeId || state?.storeId || null,
