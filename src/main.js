@@ -7593,6 +7593,87 @@ function openEndShiftBoxReviewModal(slot) {
   modal.showModal();
 }
 
+export function getUnresolvedUnscannedActiveSlots(slots = state?.slots) {
+  return (slots || [])
+    .filter(s => isBoxActive(s) && !s.scannedInEndShift && !s.declaredOutThere && !s.endShiftResolution)
+    .sort((a, b) => Number(a.boxNumber || 0) - Number(b.boxNumber || 0));
+}
+
+export function previewEndShiftSlotSoldOut(slot) {
+  if (!slot) return { packSize: 0, sold: 0, amount: 0 };
+  const std = getStandardPackDetails(slot.price || 2);
+  const packSize = slot.packSize || std.packSize || 100;
+  const sold = calculateSlotSoldTickets({
+    ...slot,
+    carriedOverSoldOut: false,
+    currentTicket: packSize,
+    packSize,
+    status: 'SOLD_OUT',
+    isSoldOut: true
+  });
+  return {
+    packSize,
+    sold,
+    amount: sold * (Number(slot.price) || 0)
+  };
+}
+
+export function markEndShiftSlotSoldOut(slot) {
+  if (!slot) return null;
+  const std = getStandardPackDetails(slot.price || 2);
+  const packSize = slot.packSize || std.packSize || 100;
+  slot.currentTicket = packSize;
+  slot.status = 'SOLD_OUT';
+  slot.isSoldOut = true;
+  slot.carriedOverSoldOut = false;
+  slot.scannedInEndShift = false;
+  slot.declaredOutThere = false;
+  delete slot.endShiftResolution;
+  clearPendingEndShiftActivation(slot);
+  recordSoldOutPack(slot, packSize);
+  slot.ticketsSold = calculateSlotSoldTickets(slot);
+  bringBoxToVisibleRack(slot.boxNumber);
+  return slot.ticketsSold;
+}
+
+function openEndShiftUnscannedConfirmModal(unscannedSlots) {
+  const modal = document.getElementById('endShiftUnscannedConfirmModal');
+  const listEl = document.getElementById('unscannedConfirmList');
+  const countEl = document.getElementById('unscannedBoxesCount');
+  if (!modal || !listEl) {
+    // Fallback if modal element is absent in a stripped test harness
+    openEndShiftConfirmation();
+    return;
+  }
+
+  if (countEl) countEl.textContent = String(unscannedSlots.length);
+  listEl.innerHTML = '';
+  unscannedSlots.forEach((slot) => {
+    const { sold, amount } = previewEndShiftSlotSoldOut(slot);
+    const row = document.createElement('div');
+    row.className = 'unscanned-confirm-row';
+    row.setAttribute('data-box', String(slot.boxNumber || ''));
+    row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid #fee2e2; font-size:0.86rem;';
+
+    const left = document.createElement('span');
+    const strongBox = document.createElement('strong');
+    strongBox.textContent = `Box #${slot.boxNumber}`;
+    left.appendChild(strongBox);
+    left.appendChild(document.createTextNode(` \u00b7 ${cleanGameTitle(slot.gameName || 'Lottery Pack')}`));
+
+    const right = document.createElement('span');
+    right.style.cssText = 'color:#dc2626; font-weight:700; white-space:nowrap;';
+    right.textContent = `${sold} ticket${sold === 1 ? '' : 's'} ($${amount.toFixed(2)})`;
+
+    row.appendChild(left);
+    row.appendChild(right);
+    listEl.appendChild(row);
+  });
+
+  sfx.alert();
+  modal.showModal();
+}
+
 function executeGetReportWithLoading() {
   // Block report if any boxes still need activation
   const pendingActivation = (state.slots || []).filter(s => s.needsActivation);
@@ -7600,6 +7681,12 @@ function executeGetReportWithLoading() {
     sfx.alert();
     const boxNums = pendingActivation.map(s => '#' + s.boxNumber).join(', ');
     showToast(`Cannot generate report: Box ${boxNums} needs activation first.`, 'error', 'Tap Activate on each box first');
+    return;
+  }
+
+  const unscannedSlots = getUnresolvedUnscannedActiveSlots();
+  if (unscannedSlots.length > 0) {
+    openEndShiftUnscannedConfirmModal(unscannedSlots);
     return;
   }
 
@@ -7852,7 +7939,15 @@ function openEndShiftConfirmation() {
         </div>
       `).join('');
     } else {
-      soldOutListContainer.innerHTML = '<div class="sold-out-empty-msg">Every active box was scanned &mdash; nothing sold out.</div>';
+      const skippedBoxCount = (state.slots || []).filter(s =>
+        isBoxActive(s) && (s.declaredOutThere || s.endShiftResolution === 'CARRY_FORWARD' || !s.scannedInEndShift)
+      ).length;
+      const hasReturnedPacks = (state.soldOutThisShift || []).some(so => so && so.isReturned);
+      if (skippedBoxCount > 0 || hasReturnedPacks) {
+        soldOutListContainer.innerHTML = `<div class="sold-out-empty-msg">No packs sold out this shift${skippedBoxCount > 0 ? ` (${skippedBoxCount} unscanned ${skippedBoxCount === 1 ? 'box' : 'boxes'} carried forward)` : ''}.</div>`;
+      } else {
+        soldOutListContainer.innerHTML = '<div class="sold-out-empty-msg">Every active box was scanned &mdash; nothing sold out.</div>';
+      }
     }
   }
 
@@ -16580,24 +16675,30 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     document.getElementById('btnEsrMarkSoldOut')?.addEventListener('click', () => {
       if (!currentEndShiftReviewSlot) return;
       const slot = currentEndShiftReviewSlot;
-      const std = getStandardPackDetails(slot.price || 2);
-      const packSize = slot.packSize || std.packSize || 100;
-      slot.currentTicket = packSize;
-      slot.status = 'SOLD_OUT';
-      slot.isSoldOut = true;
-      slot.scannedInEndShift = false;
-      slot.declaredOutThere = false;
-      delete slot.endShiftResolution;
-      clearPendingEndShiftActivation(slot);
-      recordSoldOutPack(slot, packSize);
-      slot.ticketsSold = calculateSlotSoldTickets(slot);
-      bringBoxToVisibleRack(slot.boxNumber);
+      markEndShiftSlotSoldOut(slot);
       saveState(state);
       renderHeaderAndMetrics();
       renderDispenserRack();
       renderSlotsRibbon();
       document.getElementById('endShiftTicketReviewModal')?.close();
       showToast(`🚨 Box #${slot.boxNumber} (${cleanGameTitle(slot.gameName)}) marked as SOLD OUT.`, 'warning');
+    });
+
+    const closeUnscannedModal = () => {
+      const m = document.getElementById('endShiftUnscannedConfirmModal');
+      if (m?.open) m.close();
+    };
+    document.getElementById('closeUnscannedConfirmBtn')?.addEventListener('click', closeUnscannedModal);
+    document.getElementById('btnUnscannedCancel')?.addEventListener('click', closeUnscannedModal);
+    document.getElementById('btnUnscannedConfirmSoldOut')?.addEventListener('click', () => {
+      const unscannedSlots = getUnresolvedUnscannedActiveSlots();
+      unscannedSlots.forEach(slot => markEndShiftSlotSoldOut(slot));
+      saveState(state);
+      renderHeaderAndMetrics();
+      renderDispenserRack();
+      renderSlotsRibbon();
+      closeUnscannedModal();
+      openEndShiftConfirmation();
     });
 
     document.getElementById('btnEsrReturnSafe')?.addEventListener('click', () => {
@@ -23976,6 +24077,9 @@ window.getPendingSoldOutRecovery = () => pendingSoldOutRecovery;
 window.setPendingSoldOutRecovery = (val) => { pendingSoldOutRecovery = val; };
 window.buildShiftReportRows = buildShiftReportRows;
 window.executeGetReportWithLoading = executeGetReportWithLoading;
+window.getUnresolvedUnscannedActiveSlots = getUnresolvedUnscannedActiveSlots;
+window.previewEndShiftSlotSoldOut = previewEndShiftSlotSoldOut;
+window.markEndShiftSlotSoldOut = markEndShiftSlotSoldOut;
 window.openEndShiftBoxReviewModal = openEndShiftBoxReviewModal;
 
 // Launch application

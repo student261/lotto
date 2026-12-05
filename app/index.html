@@ -5949,6 +5949,37 @@
     </div>
   </dialog>
 
+  <!-- MODAL: Confirm Unscanned Active Boxes Before End Shift Report -->
+  <dialog id="endShiftUnscannedConfirmModal" class="check-close-shift-dialog">
+    <div class="check-close-modal-content">
+      <div class="check-close-header" style="position: relative;">
+        <div class="check-close-icon-box" aria-hidden="true" style="background: #fef2f2; border-color: #fecaca;">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+            <line x1="12" y1="9" x2="12" y2="13"></line>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+        </div>
+        <div class="check-close-header-text">
+          <h2 class="check-close-title">Unscanned Active Boxes</h2>
+          <p class="check-close-subtitle" id="unscannedConfirmSubtitle" style="color: #b91c1c; font-weight: 700;">These boxes will be marked SOLD OUT.</p>
+        </div>
+        <button type="button" class="modal-close-btn" id="closeUnscannedConfirmBtn" aria-label="Close" style="position: absolute; right: 0; top: 0; background: none; border: none; font-size: 1.5rem; color: #64748b; cursor: pointer; line-height: 1;">&times;</button>
+      </div>
+
+      <div style="font-size: 0.85rem; color: #475569; margin-bottom: 10px;">
+        The following active boxes were not scanned and not resolved (<strong id="unscannedBoxesCount">0</strong>):
+      </div>
+
+      <div id="unscannedConfirmList" style="max-height: 260px; overflow-y: auto; border: 1.5px solid #fecaca; background: #fffafb; border-radius: 10px; padding: 8px 12px; margin-bottom: 16px;"></div>
+
+      <div class="check-close-footer">
+        <button type="button" class="btn-check-cancel" id="btnUnscannedCancel">Back to Scan</button>
+        <button type="button" class="btn-check-confirm" id="btnUnscannedConfirmSoldOut" style="background: #dc2626;">Confirm &amp; Mark Sold Out</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- MODAL 2: Check before closing the shift (2-Step Manual Entry Workflow) -->
   <dialog id="endShiftConfirmModal" class="check-close-shift-dialog">
     <div class="check-close-modal-content">
@@ -6015,7 +6046,7 @@
                 <strong class="sold-out-header-count" id="confSoldOutCount">0</strong>
               </div>
               <div class="check-sold-out-body" id="soldOutListContainer">
-                <div class="sold-out-empty-msg">Every active box was scanned &mdash; nothing sold out.</div>
+                <div class="sold-out-empty-msg">No packs sold out this shift.</div>
               </div>
             </div>
           </div>

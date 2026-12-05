@@ -42,7 +42,7 @@ async function run() {
         const res = await fetch(`http://127.0.0.1:${PORT}/json`);
         targets = await res.json();
         if (targets?.find((t) => t.type === 'page')) break;
-      } catch {}
+      } catch { }
       await sleep(250);
     }
     const page = targets?.find((t) => t.type === 'page');
@@ -116,8 +116,8 @@ async function run() {
       await sleep(300);
     }
 
-    for (let i = 0; i < 30; i++) {
-      const ready = await evalJs(`typeof window.processScannedBarcode === 'function' && Boolean(window.state)`);
+    for (let i = 0; i < 40; i++) {
+      const ready = await evalJs(`typeof window.processScannedBarcode === 'function' && Array.isArray(window.state?.slots) && window.state.slots.length >= 65`);
       if (ready) break;
       await sleep(250);
     }
@@ -353,8 +353,14 @@ async function run() {
       };
     })()`);
 
-    // Click Get Report button directly in browser -> Step 1 -> Next -> Step 2 -> Confirm (with calculating spinner -> Shift Ended report)
+    // Click Get Report button directly in browser -> Unscanned Confirm (Box 9) -> Step 1 -> Next -> Step 2 -> Confirm (with calculating spinner -> Shift Ended report)
     await realClick('#mainShiftActionBtn');
+    const unscannedConfirmRes = await evalJs(`({
+      modalOpen: Boolean(document.getElementById('endShiftUnscannedConfirmModal')?.open),
+      subtitle: document.getElementById('unscannedConfirmSubtitle')?.textContent?.trim(),
+      listText: document.getElementById('unscannedConfirmList')?.textContent || ''
+    })`);
+    await realClick('#btnUnscannedConfirmSoldOut');
     const step1Opened = await evalJs(`({
       modalOpen: Boolean(document.getElementById('endShiftConfirmModal')?.open),
       step1Visible: document.getElementById('endShiftStep1View')?.style.display !== 'none',
@@ -384,24 +390,24 @@ async function run() {
         s8Curr: s8.currentTicket,
         s8Sold: s8.ticketsSold,
         hasOldAndNew8: Boolean(row8Old && row8New && row8New.sold === 24),
-        row9Excluded: !row9,
+        row9SoldOut: Boolean(row9 && row9.isSoldOut && row9.sold === 25),
         row10Tag: row10?.statusTag,
         reportHasZeroLabel: reportHtml.includes('Sold Out (0 sold)')
       };
     })()`);
     assert(batchCDRes.s8Start === 0 && batchCDRes.s8Curr === 24 && batchCDRes.s8Sold === 24, `Box 8 replacement pack preserves opening 0 -> closing 24 = 24 sold (got start=${batchCDRes.s8Start}, curr=${batchCDRes.s8Curr}, sold=${batchCDRes.s8Sold})`);
     assert(setupCD.card10Badge === 'SOLD OUT (0 sold)', `Box 10 SOLD_OUT displays on rack as SOLD OUT (0 sold) (got "${setupCD.card10Badge}")`);
-    assert(!setupCD.hasUnscannedSectionInDom && !step1Opened.hasCarryAllBtn && step1Opened.modalOpen && step1Opened.step1Visible && step2Visible && reportEnded,
-      'Get Report opens Step 1 -> Step 2 -> generates Report directly without the removed 4-choice unscanned section or blocking step');
+    assert(unscannedConfirmRes.modalOpen && unscannedConfirmRes.subtitle === 'These boxes will be marked SOLD OUT.' && unscannedConfirmRes.listText.includes('Box #9') && !step1Opened.hasCarryAllBtn && step1Opened.modalOpen && step1Opened.step1Visible && step2Visible && reportEnded,
+      'Get Report prompts confirmation for unscanned Box 9, then completes Step 1 -> Step 2 -> Report');
     assert(batchCDRes.hasOldAndNew8, 'Shift report renders BOTH Box 8 old sold-out pack AND replacement pack (24 sold)');
-    assert(batchCDRes.row9Excluded, 'Untouched unscanned Box 9 remains excluded from Shift Report');
+    assert(batchCDRes.row9SoldOut, 'Confirmed unscanned Box 9 marked SOLD_OUT with 25 sold in Shift Report');
     assert(batchCDRes.row10Tag === 'Sold Out (0 sold)' && batchCDRes.reportHasZeroLabel, 'Report renders explicit zero-sales Sold Out (0 sold)');
 
     ws.close();
   } finally {
-    try { ws?.close(); } catch {}
+    try { ws?.close(); } catch { }
     chrome.kill();
-    try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
+    try { rmSync(profileDir, { recursive: true, force: true }); } catch { }
   }
 
   console.log(`\nE2E SUMMARY: ${passed} PASS, ${failed} FAIL`);
