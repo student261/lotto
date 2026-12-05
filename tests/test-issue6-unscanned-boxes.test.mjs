@@ -189,7 +189,7 @@ async function run() {
     assert.equal(afterCancel.b11, 'ACTIVE');
     console.log('  PASS: 2. Cancel preserves ACTIVE state');
 
-    // Re-trigger Get Report & confirm -> uses same Mark Sold Out path -> completes report -> stays SOLD_OUT into new shift
+    // Re-trigger Get Report & confirm -> Step 1 shows preview "will be sold out" WITHOUT mutating boxes yet -> final confirm completes report -> stays SOLD_OUT into new shift
     await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
       document.getElementById('btnUnscannedConfirmSoldOut')?.click();
@@ -199,22 +199,19 @@ async function run() {
       const s4 = window.state.slots.find(s => s.boxNumber === 4);
       const s11 = window.state.slots.find(s => s.boxNumber === 11);
       const soldListText = document.getElementById('soldOutListContainer')?.textContent || '';
-      document.getElementById('btnEndShiftStep1Next')?.click();
-      document.getElementById('confConfirmBtn')?.click();
-      return {
+      const beforeFinal = {
         b4Status: s4.status,
-        b4Sold: s4.ticketsSold,
         b11Status: s11.status,
-        b11Sold: s11.ticketsSold,
         soldListText
       };
+      document.getElementById('btnEndShiftStep1Next')?.click();
+      document.getElementById('confConfirmBtn')?.click();
+      return beforeFinal;
     })()`);
-    assert.equal(step1AndReport.b4Status, 'SOLD_OUT');
-    assert.equal(step1AndReport.b4Sold, 50);
-    assert.equal(step1AndReport.b11Status, 'SOLD_OUT');
-    assert.equal(step1AndReport.b11Sold, 0);
-    assert.ok(step1AndReport.soldListText.includes('Box #4') && step1AndReport.soldListText.includes('50 sold'));
-    assert.ok(step1AndReport.soldListText.includes('Box #11') && step1AndReport.soldListText.includes('0 sold'));
+    assert.equal(step1AndReport.b4Status, 'ACTIVE', 'Box 4 stays ACTIVE until final confirm');
+    assert.equal(step1AndReport.b11Status, 'ACTIVE', 'Box 11 stays ACTIVE until final confirm');
+    assert.ok(step1AndReport.soldListText.includes('Box #4') && step1AndReport.soldListText.includes('will be sold out (50 sold)'));
+    assert.ok(step1AndReport.soldListText.includes('Box #11') && step1AndReport.soldListText.includes('will be sold out (0 sold)'));
 
     let ended = false;
     for (let i = 0; i < 30; i++) {
