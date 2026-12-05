@@ -129,11 +129,17 @@ export function saveStoresList(stores) {
 }
 
 export function getCurrentStoreId() {
-  return localStorage.getItem('lotto_current_store_id') || 'store_amigo';
+  try {
+    return (typeof localStorage !== 'undefined' && localStorage.getItem('lotto_current_store_id')) || 'store_amigo';
+  } catch (e) {
+    return 'store_amigo';
+  }
 }
 
 export function setCurrentStoreId(storeId) {
-  localStorage.setItem('lotto_current_store_id', storeId);
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem('lotto_current_store_id', storeId);
+  } catch (e) { }
 }
 
 export function getStoreStorageKey(storeId = null) {
@@ -141,8 +147,12 @@ export function getStoreStorageKey(storeId = null) {
   return `lotto_track_pos_data_v3_${sid}`;
 }
 
+let _inSavedPackJurisdiction = false;
+
 export function getSavedPackJurisdiction(packNumber, gameNumber = null) {
-  if (!packNumber) return null;
+  // Re-entrancy guard: recoverSevenDigitPackFromSlot calls parseLotteryBarcode which calls back into here.
+  if (!packNumber || _inSavedPackJurisdiction) return null;
+  _inSavedPackJurisdiction = true;
   try {
     if (typeof window !== 'undefined' && window.state) {
       const st = window.state;
@@ -163,17 +173,21 @@ export function getSavedPackJurisdiction(packNumber, gameNumber = null) {
       ];
       for (const list of sources) {
         const found = list.find(item => {
-          const pk = item && (item.packNumber || item.pack);
-          if (!pk) return false;
-          const candidatePack = recoverSevenDigitPackFromSlot(item, [], item.jurisdiction || 'GA') || pk;
-          return isPackNumberMatch(candidatePack, cleanP, { strictLegacy: true }) && slotMatchesGame(item);
+          if (!item || !item.jurisdiction) return false;
+          const pk = item.packNumber || item.pack;
+          if (!pk || !slotMatchesGame(item)) return false;
+          if (isPackNumberMatch(pk, cleanP, { strictLegacy: true })) return true;
+          const candidatePack = recoverSevenDigitPackFromSlot(item, [], item.jurisdiction || 'GA');
+          return candidatePack ? isPackNumberMatch(candidatePack, cleanP, { strictLegacy: true }) : false;
         });
         if (found && found.jurisdiction) {
           return normalizeLotteryJurisdiction(found.jurisdiction);
         }
       }
     }
-  } catch (_) { }
+  } catch (_) { } finally {
+    _inSavedPackJurisdiction = false;
+  }
   return null;
 }
 
@@ -486,6 +500,79 @@ export const isBoxActive = s => Boolean(s && s.status === 'ACTIVE' && s.packNumb
 export const isBoxSoldOut = s => Boolean(s && s.packNumber && !s.needsActivation && (s.status === 'SOLD_OUT' || s.isSoldOut));
 export const isBoxPendingActivation = s => Boolean(s && s.packNumber && (s.needsActivation || s.status === 'PENDING_ACTIVATION'));
 export const isBoxEmpty = s => Boolean(!s || (!isBoxActive(s) && !isBoxSoldOut(s) && !isBoxPendingActivation(s)));
+
+export function getConfiguredTotalBoxes(stateOrMeta = null, explicitStoreId = null, explicitStoresList = null) {
+  const isStateObj = Boolean(stateOrMeta && typeof stateOrMeta === 'object' && ('slots' in stateOrMeta || 'totalSlots' in stateOrMeta));
+  const storeId = explicitStoreId || (isStateObj ? stateOrMeta.storeId : stateOrMeta?.id) || getCurrentStoreId();
+  const stores = Array.isArray(explicitStoresList) ? explicitStoresList : (getStoresList() || []);
+  const storeMeta = stores.find(s => s && (s.id === storeId || s.storeId === storeId))
+    || DEFAULT_STORES.find(s => s && s.id === storeId)
+    || (!isStateObj && stateOrMeta && typeof stateOrMeta === 'object' ? stateOrMeta : null);
+
+  let highestOccupied = 0;
+  if (isStateObj && Array.isArray(stateOrMeta.slots)) {
+    stateOrMeta.slots.forEach(s => {
+      if (s && !isBoxEmpty(s)) {
+        const bn = Number(s.boxNumber || s.slotNumber || 0);
+        if (bn > highestOccupied) highestOccupied = bn;
+      }
+    });
+  }
+
+  const stateTotal = (isStateObj && Number(stateOrMeta.totalSlots) > 0) ? Math.floor(Number(stateOrMeta.totalSlots)) : 0;
+  const metaTotal = (Number(storeMeta?.totalBoxes) > 0) ? Math.floor(Number(storeMeta.totalBoxes)) : 0;
+  const slotArrayCount = (isStateObj && Array.isArray(stateOrMeta.slots) && stateOrMeta.slots.length > 0 && stateTotal === 0 && metaTotal === 0)
+    ? stateOrMeta.slots.length
+    : 0;
+
+  const baseConfigured = stateTotal || metaTotal || slotArrayCount || 65;
+  return Math.max(1, baseConfigured, highestOccupied);
+}
+
+export function getDispenserBoxCounts(state = null, explicitStoreId = null, explicitStoresList = null) {
+  const totalBoxes = getConfiguredTotalBoxes(state, explicitStoreId, explicitStoresList);
+  const slots = Array.isArray(state?.slots) ? state.slots : [];
+  const slotByNum = new Map();
+  slots.forEach(s => {
+    const b = Number(s?.boxNumber || s?.slotNumber);
+    if (b > 0) slotByNum.set(b, s);
+  });
+
+  let active = 0;
+  let soldOut = 0;
+  let pendingActivation = 0;
+  let empty = 0;
+  let highestActiveBox = 0;
+  let highestOccupiedBox = 0;
+
+  for (let b = 1; b <= totalBoxes; b++) {
+    const s = slotByNum.get(b);
+    if (isBoxActive(s)) {
+      active++;
+      if (b > highestActiveBox) highestActiveBox = b;
+      if (b > highestOccupiedBox) highestOccupiedBox = b;
+    } else if (isBoxSoldOut(s)) {
+      soldOut++;
+      if (b > highestOccupiedBox) highestOccupiedBox = b;
+    } else if (isBoxPendingActivation(s)) {
+      pendingActivation++;
+      if (b > highestOccupiedBox) highestOccupiedBox = b;
+    } else {
+      empty++;
+    }
+  }
+
+  return {
+    totalBoxes,
+    active,
+    empty,
+    soldOut,
+    pendingActivation,
+    occupied: active + soldOut + pendingActivation,
+    highestActiveBox,
+    highestOccupiedBox
+  };
+}
 
 export function determinePackDirection(packSize, startTicket, parsed = null, explicitIsCountdown = null) {
   if (typeof explicitIsCountdown === 'boolean') return explicitIsCountdown;
@@ -2469,6 +2556,9 @@ export function loadState(targetStoreId = null) {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (!parsed.customGames) parsed.customGames = [];
+      if (!parsed.scPackCorrections || typeof parsed.scPackCorrections !== 'object' || Array.isArray(parsed.scPackCorrections)) {
+        parsed.scPackCorrections = {};
+      }
       if (!parsed.soldOutThisShift) parsed.soldOutThisShift = [];
       if (!parsed.partialTakeOuts) parsed.partialTakeOuts = [];
       if (!parsed.inventoryBarcodes) parsed.inventoryBarcodes = {};
@@ -2488,8 +2578,7 @@ export function loadState(targetStoreId = null) {
         explicitJurisdiction: targetStoreMeta?.lotteryJurisdiction || parsed.lotteryJurisdiction,
         storesList: storesListForLoad
       });
-      const configuredTotal = Math.max(65, targetStoreMeta?.totalBoxes || 65);
-      const targetTotal = Math.max(configuredTotal, parsed.totalSlots || configuredTotal);
+      const targetTotal = getConfiguredTotalBoxes(parsed, storeId, storesListForLoad);
       if (!Array.isArray(parsed.slots)) {
         parsed.slots = [];
       }
@@ -2523,6 +2612,9 @@ export function loadState(targetStoreId = null) {
       }
       parsed.slots = completeSlots;
       parsed.totalSlots = targetTotal;
+      if (Array.isArray(parsed.visibleBoxNumbers)) {
+        parsed.visibleBoxNumbers = parsed.visibleBoxNumbers.filter(b => Number(b) >= 1 && Number(b) <= targetTotal);
+      }
 
       if (parsed.slots && Array.isArray(parsed.slots)) {
         parsed.slots.forEach(s => {
@@ -2796,8 +2888,7 @@ export function getCleanEmptyState(existingState = null) {
   const slots = [];
   const storeId = (typeof existingState === 'string' ? existingState : existingState?.storeId) || 'store_amigo';
   const storeMeta = (getStoresList() || []).find(s => s.id === storeId) || DEFAULT_STORES.find(s => s.id === storeId);
-  const configuredTotal = storeMeta?.totalBoxes || 65;
-  const TOTAL_SLOTS = Math.max(configuredTotal, (existingState && existingState.totalSlots) ? existingState.totalSlots : configuredTotal);
+  const TOTAL_SLOTS = getConfiguredTotalBoxes(existingState, storeId);
 
   for (let i = 1; i <= TOTAL_SLOTS; i++) {
     slots.push({
@@ -2865,6 +2956,7 @@ export function getCleanEmptyState(existingState = null) {
     inventory: [],
     inventoryBarcodes: {},
     customGames: [],
+    scPackCorrections: {},
     onlineSales: 0,
     cashes: 0,
     onlineCashes: 0,

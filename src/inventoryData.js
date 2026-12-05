@@ -1,6 +1,6 @@
 // Inventory & Audit Screen Data Model & Reconciler
 // Matches LottoTrack Reference UI Specification
-import { calculateSlotRemainingTickets, calculateSlotSoldTickets, isBoxActive, isBoxEmpty, isBoxPendingActivation, isBoxSoldOut, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails, formatDisplayPackNumber } from './data.js';
+import { calculateSlotRemainingTickets, calculateSlotSoldTickets, isBoxActive, isBoxEmpty, isBoxPendingActivation, isBoxSoldOut, getConfiguredTotalBoxes, getDispenserBoxCounts, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails, formatDisplayPackNumber } from './data.js';
 import { resolveStoreLotteryEngine, matchStoreLotteryPack, formatStorePackNumber, deduplicateSoldOutRecords, isTrueSoldOutRecord } from './lotteryEngine.js';
 
 export const REFERENCE_INVENTORY_ITEMS = [
@@ -446,7 +446,8 @@ export const REFERENCE_REMOVED_PACKS = [
 export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuery = '') {
   const isDataCleared = Boolean(state?.dataCleared);
   const query = (searchQuery || '').trim().toLowerCase();
-  const totalSlotsCount = 65;
+  const boxCounts = getDispenserBoxCounts(state);
+  const totalSlotsCount = boxCounts.totalBoxes;
   const isAmigo = (!state?.storeId || state?.storeId === 'store_amigo');
   const engineResolution = resolveStoreLotteryEngine({
     storeId: state?.storeId || null,
@@ -691,8 +692,11 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
 
   return {
     kpis: {
+      totalBoxesCount: boxCounts.totalBoxes,
       packsOnRackCount: rackActiveItems.length,
       emptyBoxesCount: emptyBoxes.length,
+      soldOutBoxesCount: boxCounts.soldOut,
+      pendingActivationBoxesCount: boxCounts.pendingActivation,
       ticketsOnRackCount: ticketsOnRack,
       totalRackCapacity: rackCap,
       rackValue: rackVal,
@@ -707,6 +711,9 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
       completed: completedItems.length,
       removed: removedItems.length,
       all: allItems.length,
+      totalBoxes: boxCounts.totalBoxes,
+      soldOutBoxes: boxCounts.soldOut,
+      pendingActivation: boxCounts.pendingActivation,
       // Legacy aliases
       rack: activeItems.length,
       safe: inStockItems.length,

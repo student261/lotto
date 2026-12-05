@@ -198,7 +198,8 @@ export const SCEL_GAMES = [
   { id: 'sc1703', gameNumber: '1703', barcodePrefix: '1703', name: 'MIGHTY JUMBO BUCKS', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1704', gameNumber: '1704', barcodePrefix: '1704', name: 'COOKIE DOUGH', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1706', gameNumber: '1706', barcodePrefix: '1706', name: 'HOLIDAY SURPRISE!', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1707', gameNumber: '1707', barcodePrefix: '1707', name: 'MERRY MULTIPLIER', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' }
+  { id: 'sc1707', gameNumber: '1707', barcodePrefix: '1707', name: 'MERRY MULTIPLIER', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1713', gameNumber: '1713', barcodePrefix: '1713', name: '10 TIMES LUCKY', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' }
 ];
 
 /**
@@ -379,9 +380,10 @@ export function disambiguateContinuousLayout({ digits, knownPackSize = null, exp
   if (tixB > 299 && tixA <= 299) return false;
   if (tixA > 299 && tixB <= 299) return true;
 
-  if (expectedCheck != null && digit10 !== expectedCheck && tixB <= 299) return true;
+  // Enforce physical roll-size invariants before heuristic check-digit mismatch
   if (knownPackSize != null && tixA >= knownPackSize && tixB < knownPackSize) return true;
   if (knownPackSize != null && tixB >= knownPackSize && tixA < knownPackSize) return false;
+  if (expectedCheck != null && digit10 !== expectedCheck && tixB <= 299) return true;
 
   if (expectedCheck != null) {
     // Only treat digit10==='0' as Layout B when check doesn't equal '0' OR trailer matches expectedCheck
@@ -484,6 +486,22 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
       } else if (digitsOnly.length === 17) {
         rawSuffix = `(${digitsOnly.slice(14, 17)})`;
       }
+    } else if (digitsOnly.length === 12 && digitsOnly.startsWith('833283')) {
+      const upcGame = digitsOnly.slice(7, 11);
+      return {
+        isValid: false,
+        jurisdiction: 'SC',
+        isNonLotteryBarcode: true,
+        isRetailProduct: true,
+        isGameProductUpc: true,
+        isPackBarcode: false,
+        gameNumber: /^\d{4}$/.test(upcGame) ? upcGame : null,
+        packNumber: null,
+        basePackNumber: null,
+        ticketNumber: null,
+        error: `SCEL game/product UPC (${digitsOnly}) does not identify a physical pack or ticket.`,
+        raw
+      };
     } else {
       return {
         isValid: false,
@@ -957,5 +975,548 @@ export const SOUTH_CAROLINA_LOTTERY_ENGINE = Object.freeze({
   matchPack: matchSouthCarolinaPack,
   computeCheckDigit: computeScCheckDigit
 });
+
+// ============================================================================
+// SOUTH CAROLINA PHYSICAL-PACK CORRECTION PERSISTENCE & LOOKUP (SC-ONLY)
+// ============================================================================
+
+function resolveScCorrectionStoreContext({ storeId = null, jurisdiction = null, storesList = [] } = {}) {
+  const cleanSid = typeof storeId === 'string' ? storeId.trim() : '';
+  const res = resolveStrictStoreJurisdiction({
+    storeId: cleanSid || null,
+    explicitJurisdiction: jurisdiction,
+    storesList
+  });
+  if (!res.ok || res.jurisdiction !== 'SC' || !res.storeId) {
+    return { ok: false, storeId: res.storeId || null, jurisdiction: res.jurisdiction || null };
+  }
+  return { ok: true, storeId: res.storeId, jurisdiction: 'SC' };
+}
+
+export function extractScPackIdentityParts(input, customGames = []) {
+  if (!input) return { gameNumber: '', packNumber: '', checkDigit: '', isComplete: false };
+  if (typeof input === 'object' && parseStrictJurisdictionCode(input.jurisdiction) === 'GA') {
+    return { gameNumber: '', packNumber: '', checkDigit: '', isComplete: false };
+  }
+  const canonical = extractSouthCarolinaCanonicalPackIdentity(input, customGames);
+  const explicitGame = (typeof input === 'object' && (input.gameNumber || input.barcodePrefix))
+    ? String(input.gameNumber || input.barcodePrefix).replace(/\D/g, '')
+    : '';
+  const gameNumber = /^\d{4}$/.test(explicitGame) ? explicitGame : (canonical.gameNumber || '');
+  const rawExplicitPack = (typeof input === 'object')
+    ? formatSouthCarolinaPackNumber(input.basePackNumber || input.packNumber || input.pack || '', '')
+    : '';
+  const packNumber = /^\d{6}$/.test(rawExplicitPack) ? rawExplicitPack : (canonical.canonicalPack || '');
+  const explicitCheck = (typeof input === 'object' && (input.checkDigit ?? input.checkCode) !== undefined && (input.checkDigit ?? input.checkCode) !== null)
+    ? String(input.checkDigit ?? input.checkCode).trim()
+    : '';
+  const checkDigit = /^\d$/.test(explicitCheck) ? explicitCheck : (canonical.checkDigit || '');
+  return {
+    gameNumber,
+    packNumber,
+    checkDigit,
+    isComplete: /^\d{4}$/.test(gameNumber) && /^\d{6}$/.test(packNumber)
+  };
+}
+
+export function buildScPackIdentityKey(parts, storeId = '') {
+  const sid = String(storeId || '').trim();
+  const g = String(parts?.gameNumber || '').trim();
+  const p = String(parts?.packNumber || '').trim();
+  const c = String(parts?.checkDigit || '').trim();
+  if (!sid || !/^\d{4}$/.test(g) || !/^\d{6}$/.test(p)) return '';
+  return c ? `SC:${sid}:${g}:${p}:${c}` : `SC:${sid}:${g}:${p}`;
+}
+
+function scPackIdentityMatches(a, b) {
+  if (!a || !b) return false;
+  if (!/^\d{4}$/.test(String(a.gameNumber || '')) || !/^\d{4}$/.test(String(b.gameNumber || ''))) return false;
+  if (!/^\d{6}$/.test(String(a.packNumber || '')) || !/^\d{6}$/.test(String(b.packNumber || ''))) return false;
+  if (a.gameNumber !== b.gameNumber) return false;
+  if (a.packNumber !== b.packNumber) return false;
+  if (a.checkDigit && b.checkDigit && a.checkDigit !== b.checkDigit) return false;
+  return true;
+}
+
+function extractScRawTicketPositionParts(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = stripScannerPrefix(raw);
+  if (!s || /[a-zA-Z]/.test(s)) return null;
+  const printed = parseScelPrintedTicketNumber(s);
+  if (printed && printed.isValid) {
+    return {
+      gameNumber: printed.gameNumber,
+      packNumber: printed.packNumber,
+      checkDigit: printed.checkDigit,
+      ticketString: printed.ticketNumber,
+      ticketNumber: parseInt(printed.ticketNumber, 10),
+      rawSuffix: printed.rawSuffix || null
+    };
+  }
+  const delimSc = s.match(/^(\d{4})[-_/\s.:]+(\d{6})[-_/\s.:]+(\d{1})[-_/\s.:]+(\d{3})(?:[-_/\s.:]*([([{]?\d{3,4}[)\]}]?))?$/);
+  if (delimSc) {
+    return {
+      gameNumber: delimSc[1],
+      packNumber: delimSc[2],
+      checkDigit: delimSc[3],
+      ticketString: delimSc[4],
+      ticketNumber: parseInt(delimSc[4], 10),
+      rawSuffix: delimSc[5] ? (delimSc[5].match(/^[([{]/) ? delimSc[5] : `(${delimSc[5]})`) : null
+    };
+  }
+  const digitsOnly = stripLeadingZeroPadding(s.replace(/[^0-9]/g, ''));
+  const parenSuffix = s.match(/[([{](\d{1,4})[)\]}]/)?.[1] || null;
+  if (digitsOnly.length === 14 || digitsOnly.length === 17 || (digitsOnly.length >= 18 && digitsOnly.length <= 30)) {
+    const gameNumber = digitsOnly.slice(0, 4);
+    const packNumber = digitsOnly.slice(4, 10);
+    const expectedCheck = computeScCheckDigit(packNumber);
+    const explicitSuffix = parenSuffix || (digitsOnly.length === 17 ? digitsOnly.slice(14, 17) : null);
+    const secInt = explicitSuffix ? parseInt(explicitSuffix, 10) : NaN;
+    const isLayoutB = disambiguateContinuousLayout({ digits: digitsOnly, knownPackSize: null, expectedCheck, secInt });
+    const ticketString = isLayoutB ? digitsOnly.slice(10, 13) : digitsOnly.slice(11, 14);
+    const checkDigit = isLayoutB ? expectedCheck : digitsOnly.slice(10, 11);
+    const rawSuffix = parenSuffix ? `(${parenSuffix})` : (digitsOnly.length === 17 ? `(${digitsOnly.slice(14, 17)})` : null);
+    return {
+      gameNumber,
+      packNumber,
+      checkDigit,
+      ticketString,
+      ticketNumber: parseInt(ticketString, 10),
+      rawSuffix
+    };
+  }
+  return null;
+}
+
+export function hasScPackDetailsChanged(baseline, current) {
+  if (!baseline || !current) return false;
+  if (baseline.gameNumber !== undefined && current.gameNumber !== undefined) {
+    const bGame = String(baseline.gameNumber || '').replace(/\D/g, '');
+    const cGame = String(current.gameNumber || '').replace(/\D/g, '');
+    if (bGame && cGame && bGame !== cGame) return true;
+  }
+  if (baseline.packNumber !== undefined && current.packNumber !== undefined) {
+    const bPack = formatSouthCarolinaPackNumber(baseline.packNumber, '');
+    const cPack = formatSouthCarolinaPackNumber(current.packNumber, '');
+    if (bPack && cPack && bPack !== cPack) return true;
+  }
+  const bName = String(baseline.gameName || '').trim();
+  const cName = String(current.gameName || '').trim();
+  if (bName !== cName) return true;
+  const bPrice = Number(baseline.price);
+  const cPrice = Number(current.price);
+  if (!Number.isNaN(cPrice) && cPrice > 0 && Math.abs((Number.isNaN(bPrice) ? 0 : bPrice) - cPrice) > 0.001) return true;
+  const bSize = baseline.packSize != null && baseline.packSize !== '' ? Number(baseline.packSize) : null;
+  const cSize = current.packSize != null && current.packSize !== '' ? Number(current.packSize) : null;
+  if (cSize !== null && !Number.isNaN(cSize) && cSize > 0 && bSize !== cSize) return true;
+  return false;
+}
+
+function getScPackCorrectionRecords(stateOrCorrections, storeId) {
+  const mapObj = (stateOrCorrections && typeof stateOrCorrections === 'object' && 'scPackCorrections' in stateOrCorrections)
+    ? stateOrCorrections.scPackCorrections
+    : stateOrCorrections;
+  if (!mapObj || typeof mapObj !== 'object') return [];
+  const rawList = Array.isArray(mapObj) ? mapObj : Object.values(mapObj);
+  return rawList.filter(rec =>
+    rec &&
+    typeof rec === 'object' &&
+    parseStrictJurisdictionCode(rec.jurisdiction) === 'SC' &&
+    String(rec.storeId || '').trim() === storeId
+  );
+}
+
+export const SC_PACK_REFERENCES = Object.freeze([
+  Object.freeze({
+    gameNumber: '1684',
+    packNumber: '370909',
+    gameName: 'HIT $500',
+    packSize: 30,
+    packCost: 300,
+    source: 'VERIFIED_REPORT'
+  }),
+  Object.freeze({
+    gameNumber: '1713',
+    packNumber: '027002',
+    checkDigit: '5',
+    gameName: '10 TIMES LUCKY',
+    packSize: 30,
+    packCost: null,
+    source: 'VERIFIED_TICKET_SAMPLE'
+  })
+]);
+
+function resolveScLookupTarget({ parsed = null, barcode = null, gameNumber = null, packNumber = null, checkDigit = null, customGames = [] } = {}) {
+  const targetObj = {};
+  if (parsed && typeof parsed === 'object') {
+    if (parseStrictJurisdictionCode(parsed.jurisdiction) === 'GA') return null;
+    Object.assign(targetObj, parsed);
+  }
+  if (gameNumber) targetObj.gameNumber = gameNumber;
+  if (packNumber) targetObj.packNumber = packNumber;
+  if (checkDigit !== null && checkDigit !== undefined && String(checkDigit) !== '') {
+    targetObj.checkDigit = String(checkDigit);
+  }
+  if (barcode && typeof barcode === 'string') {
+    if (!targetObj.barcode) targetObj.barcode = barcode;
+    const rawParts = extractScPackIdentityParts(barcode, customGames);
+    if (!targetObj.gameNumber && rawParts.gameNumber) targetObj.gameNumber = rawParts.gameNumber;
+    if (!targetObj.packNumber && rawParts.packNumber) targetObj.packNumber = rawParts.packNumber;
+    if (!targetObj.checkDigit && rawParts.checkDigit) targetObj.checkDigit = rawParts.checkDigit;
+  }
+  const target = extractScPackIdentityParts(targetObj, customGames);
+  return target.isComplete ? target : null;
+}
+
+/**
+ * Looks up a verified SC physical-pack reference record by exact (gameNumber + packNumber).
+ * Strictly limited to configured South Carolina stores.
+ */
+export function lookupScPackReference({
+  storeId = null,
+  jurisdiction = null,
+  storesList = [],
+  parsed = null,
+  barcode = null,
+  gameNumber = null,
+  packNumber = null,
+  customGames = []
+} = {}) {
+  const ctx = resolveScCorrectionStoreContext({ storeId, jurisdiction, storesList });
+  if (!ctx.ok) return null;
+  const target = resolveScLookupTarget({ parsed, barcode, gameNumber, packNumber, customGames });
+  if (!target) return null;
+  return SC_PACK_REFERENCES.find(rec => rec.gameNumber === target.gameNumber && rec.packNumber === target.packNumber) || null;
+}
+
+/**
+ * Looks up saved pack-level manual corrections strictly for an SC store and physical pack.
+ * Matches original scanned physical identity first, then a single unambiguous corrected-identity alias.
+ */
+export function lookupScPackCorrection(stateOrCorrections, {
+  storeId = null,
+  jurisdiction = null,
+  storesList = [],
+  parsed = null,
+  barcode = null,
+  gameNumber = null,
+  packNumber = null,
+  checkDigit = null,
+  customGames = []
+} = {}) {
+  const ctx = resolveScCorrectionStoreContext({
+    storeId: storeId || stateOrCorrections?.storeId,
+    jurisdiction,
+    storesList
+  });
+  if (!ctx.ok) return null;
+
+  const target = resolveScLookupTarget({ parsed, barcode, gameNumber, packNumber, checkDigit, customGames });
+  if (!target) return null;
+
+  const records = getScPackCorrectionRecords(stateOrCorrections, ctx.storeId);
+  if (records.length === 0) return null;
+
+  const sortNewest = (a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+
+  const exactOrig = records
+    .filter(rec => scPackIdentityMatches(rec.originalIdentity, target))
+    .sort(sortNewest);
+  if (exactOrig.length > 0) return exactOrig[0];
+
+  const aliasMatches = records
+    .filter(rec => scPackIdentityMatches(rec.correctedIdentity, target))
+    .sort(sortNewest);
+  if (aliasMatches.length === 1) return aliasMatches[0];
+  return null;
+}
+
+/**
+ * Persists a physical-pack-scoped manual correction strictly for an SC store.
+ * Preserves the original scanned barcode and physical-pack identity alongside any corrected identity alias.
+ */
+export function upsertScPackCorrection(stateObj, {
+  storeId = null,
+  jurisdiction = null,
+  storesList = [],
+  originalIdentity = null,
+  originalBarcode = '',
+  correctedDetails = null,
+  customGames = []
+} = {}) {
+  if (!stateObj || typeof stateObj !== 'object' || !correctedDetails) {
+    return { saved: false, reason: 'INVALID_ARGS', record: null };
+  }
+  const ctx = resolveScCorrectionStoreContext({
+    storeId: storeId || stateObj.storeId,
+    jurisdiction,
+    storesList
+  });
+  if (!ctx.ok) {
+    return { saved: false, reason: 'NOT_SOUTH_CAROLINA_STORE', record: null };
+  }
+
+  const corrParts = extractScPackIdentityParts(correctedDetails, customGames);
+  const origSource = originalIdentity || originalBarcode || correctedDetails;
+  let origParts = extractScPackIdentityParts(origSource, customGames);
+  if (!origParts.isComplete && corrParts.isComplete) {
+    origParts = { ...corrParts };
+  }
+  const finalGame = corrParts.gameNumber || origParts.gameNumber;
+  const finalPack = corrParts.packNumber || origParts.packNumber;
+  if (!/^\d{4}$/.test(finalGame) || !/^\d{6}$/.test(finalPack) || !origParts.isComplete) {
+    return { saved: false, reason: 'INCOMPLETE_PACK_IDENTITY', record: null };
+  }
+
+  const packChanged = finalPack !== origParts.packNumber;
+  const finalCheck = packChanged
+    ? (corrParts.checkDigit || '')
+    : (corrParts.checkDigit || origParts.checkDigit || '');
+
+  const correctedIdentity = {
+    gameNumber: finalGame,
+    packNumber: finalPack,
+    checkDigit: finalCheck
+  };
+
+  if (!stateObj.scPackCorrections || typeof stateObj.scPackCorrections !== 'object' || Array.isArray(stateObj.scPackCorrections)) {
+    stateObj.scPackCorrections = {};
+  }
+
+  const records = getScPackCorrectionRecords(stateObj, ctx.storeId);
+  let existing = records.find(rec => scPackIdentityMatches(rec.originalIdentity, origParts)) || null;
+  if (!existing) {
+    const aliasOwners = records.filter(rec => scPackIdentityMatches(rec.correctedIdentity, origParts));
+    if (aliasOwners.length === 1) {
+      existing = aliasOwners[0];
+    }
+  }
+
+  const preservedOrig = existing?.originalIdentity?.packNumber
+    ? { ...existing.originalIdentity }
+    : { gameNumber: origParts.gameNumber, packNumber: origParts.packNumber, checkDigit: origParts.checkDigit || '' };
+  const primaryId = existing?.id || buildScPackIdentityKey(preservedOrig, ctx.storeId);
+  if (!primaryId) {
+    return { saved: false, reason: 'INVALID_KEY', record: null };
+  }
+
+  const rawName = String(correctedDetails.gameName || existing?.gameName || '').trim();
+  const price = Math.max(0.01, Number(correctedDetails.price ?? existing?.price ?? 1) || 1);
+  const packSize = Math.max(1, parseInt(correctedDetails.packSize ?? existing?.packSize ?? 100, 10) || 100);
+  const bookValue = Number((price * packSize).toFixed(2));
+  const preservedOrigBarcode = existing?.originalBarcode || String(originalBarcode || '').trim();
+
+  const record = {
+    id: primaryId,
+    storeId: ctx.storeId,
+    jurisdiction: 'SC',
+    originalBarcode: preservedOrigBarcode,
+    originalIdentity: preservedOrig,
+    correctedIdentity,
+    gameNumber: finalGame,
+    barcodePrefix: finalGame,
+    gameId: `sc${finalGame}`,
+    gameName: rawName || 'Scratch-Off Game',
+    packNumber: finalPack,
+    basePackNumber: finalPack,
+    checkDigit: finalCheck,
+    packCombined: finalCheck ? `${finalPack}-${finalCheck}` : finalPack,
+    price,
+    packSize,
+    bookValue,
+    updatedAt: new Date().toISOString()
+  };
+
+  stateObj.scPackCorrections[primaryId] = record;
+  return { saved: true, record };
+}
+
+/**
+ * Applies a saved SC pack correction onto a parsed barcode result while keeping
+ * ticket number and ticket-specific fields strictly from the newly scanned barcode.
+ */
+export function applyScPackCorrectionToParsedBarcode(parsed, stateOrCorrections, {
+  storeId = null,
+  jurisdiction = null,
+  storesList = [],
+  rawBarcode = '',
+  customGames = []
+} = {}) {
+  const ctx = resolveScCorrectionStoreContext({
+    storeId: storeId || stateOrCorrections?.storeId,
+    jurisdiction,
+    storesList
+  });
+  if (!ctx.ok) return parsed;
+  if (parsed?.wrongJurisdiction || parsed?.isRetailProduct) return parsed;
+
+  const barcodeStr = String(rawBarcode || parsed?.raw || parsed?.standardBarcode || '').trim();
+  const corr = lookupScPackCorrection(stateOrCorrections, {
+    storeId: ctx.storeId,
+    jurisdiction: 'SC',
+    storesList,
+    parsed,
+    barcode: barcodeStr,
+    customGames
+  });
+  if (!corr) {
+    const ref = lookupScPackReference({
+      storeId: ctx.storeId,
+      jurisdiction: 'SC',
+      storesList,
+      parsed,
+      barcode: barcodeStr,
+      customGames
+    });
+    if (!ref || !parsed || !parsed.isValid || parsed.isPackBarcode) return parsed;
+    const refPackSize = Number(ref.packSize) || parsed.packSize || null;
+    const refTixNum = parsed.ticketNumber;
+    if (refPackSize != null && refTixNum !== null && refTixNum >= refPackSize) {
+      return {
+        isValid: false,
+        jurisdiction: 'SC',
+        isNonLotteryBarcode: true,
+        isRetailProduct: false,
+        error: `Ticket number #${refTixNum} out of roll range (0 to ${refPackSize - 1})`,
+        raw: barcodeStr
+      };
+    }
+    const refName = ref.gameName || parsed.gameName;
+    const refCd = (refPackSize != null && refTixNum !== null && refTixNum >= 0) ? (refPackSize - 1) - refTixNum : null;
+    const refCdStr = refCd !== null && refCd >= 0 ? String(refCd).padStart(3, '0') : parsed.countdownCode;
+    const useExplicit = Boolean(parsed.hasExplicitSecurityCode && parsed.rawSuffix);
+    const refSuffix = useExplicit ? parsed.rawSuffix : (refCdStr ? `(${refCdStr})` : parsed.rawSuffix);
+    const refSec = useExplicit ? (parsed.securityCode || parsed.rawSuffix.replace(/[^0-9]/g, '')) : (refCdStr || parsed.securityCode || null);
+    const refCanonical = parsed.canonicalId || parsed.standardBarcode;
+    return {
+      ...parsed,
+      gameName: refName,
+      packSize: refPackSize,
+      countdownCode: refCdStr,
+      securityCode: refSec,
+      rawSuffix: refSuffix,
+      fullId: refSuffix && refCanonical ? `${refCanonical}${refSuffix.replace(/\s+/g, '')}` : parsed.fullId,
+      displayBarcode: refSuffix && refCanonical ? `${refCanonical} ${refSuffix}` : parsed.displayBarcode,
+      hasVerifiedScPackReference: true,
+      scPackReference: ref,
+      ...(ref.packCost != null ? { packCost: ref.packCost } : {}),
+      game: parsed.game
+        ? {
+            ...parsed.game,
+            name: refName,
+            packSize: refPackSize,
+            ...(ref.packCost != null ? { packCost: ref.packCost } : {})
+          }
+        : parsed.game
+    };
+  }
+
+  // Recover ticket position from newly scanned barcode even if the printed game # was uncatalogued before correction
+  let baseParsed = parsed;
+  if (!baseParsed || !baseParsed.isValid) {
+    if (!baseParsed?.isUncatalogued) return parsed;
+    const rawParts = extractScRawTicketPositionParts(barcodeStr);
+    if (!rawParts || isNaN(rawParts.ticketNumber)) return parsed;
+    baseParsed = {
+      ...baseParsed,
+      isValid: true,
+      isUncatalogued: false,
+      isUnknownGame: false,
+      isNonLotteryBarcode: false,
+      error: undefined,
+      jurisdiction: 'SC',
+      isPackBarcode: false,
+      gameNumber: rawParts.gameNumber,
+      basePackNumber: rawParts.packNumber,
+      packNumber: rawParts.packNumber,
+      packClean: rawParts.packNumber,
+      checkDigit: rawParts.checkDigit,
+      checkCode: rawParts.checkDigit,
+      packCombined: rawParts.checkDigit ? `${rawParts.packNumber}-${rawParts.checkDigit}` : rawParts.packNumber,
+      ticketNumber: rawParts.ticketNumber,
+      ticketString: rawParts.ticketString,
+      rawSuffix: rawParts.rawSuffix,
+      hasExplicitSecurityCode: Boolean(rawParts.rawSuffix),
+      securityCode: rawParts.rawSuffix ? rawParts.rawSuffix.replace(/[^0-9]/g, '') : null,
+      raw: barcodeStr
+    };
+  }
+
+  const effGame = corr.gameNumber || baseParsed.gameNumber;
+  const effPack = corr.packNumber || baseParsed.basePackNumber || baseParsed.packNumber;
+  const packSize = Number(corr.packSize) || baseParsed.packSize || null;
+  const ticketNum = baseParsed.ticketNumber;
+  const ticketStr = baseParsed.ticketString || (ticketNum !== null && ticketNum !== undefined ? String(ticketNum).padStart(3, '0') : '000');
+
+  if (packSize != null && ticketNum !== null && ticketNum >= packSize) {
+    return {
+      isValid: false,
+      jurisdiction: 'SC',
+      isNonLotteryBarcode: true,
+      isRetailProduct: false,
+      error: `Ticket number #${ticketNum} out of roll range (0 to ${packSize - 1})`,
+      raw: barcodeStr
+    };
+  }
+
+  const effCheck = (effPack === (baseParsed.basePackNumber || baseParsed.packNumber))
+    ? (corr.checkDigit || baseParsed.checkDigit || baseParsed.checkCode || '')
+    : (corr.checkDigit || '');
+  const countdown = (packSize != null && ticketNum !== null && ticketNum >= 0) ? (packSize - 1) - ticketNum : null;
+  const countdownCode = countdown !== null && countdown >= 0 ? String(countdown).padStart(3, '0') : baseParsed.countdownCode;
+  const finalSuffix = baseParsed.hasExplicitSecurityCode && baseParsed.rawSuffix
+    ? baseParsed.rawSuffix
+    : (countdownCode ? `(${countdownCode})` : baseParsed.rawSuffix);
+  const explicitPin = (baseParsed.hasExplicitSecurityCode && baseParsed.rawSuffix)
+    ? baseParsed.rawSuffix.replace(/[^0-9]/g, '')
+    : null;
+  const sec = explicitPin || countdownCode || baseParsed.securityCode || null;
+  const canonicalId = effCheck ? `${effGame}-${effPack}-${effCheck}-${ticketStr}` : `${effGame}-${effPack}-${ticketStr}`;
+  const fullId = finalSuffix ? `${canonicalId}${finalSuffix.replace(/\s+/g, '')}` : canonicalId;
+  const displayBarcode = finalSuffix ? `${canonicalId} ${finalSuffix}` : canonicalId;
+
+  return {
+    ...baseParsed,
+    isValid: true,
+    jurisdiction: 'SC',
+    engine: 'SC',
+    gameNumber: effGame,
+    basePackNumber: effPack,
+    packNumber: effPack,
+    packClean: effPack,
+    checkDigit: effCheck || null,
+    checkCode: effCheck || null,
+    packCombined: effCheck ? `${effPack}-${effCheck}` : effPack,
+    ticketNumber: ticketNum,
+    ticketString: ticketStr,
+    countdownCode,
+    securityCode: sec,
+    rawSuffix: finalSuffix,
+    standardBarcode: canonicalId,
+    canonicalId,
+    fullId,
+    displayBarcode,
+    scannedRawBarcode: barcodeStr || baseParsed.raw,
+    originalScannedGameNumber: baseParsed.gameNumber,
+    originalScannedPackNumber: baseParsed.basePackNumber || baseParsed.packNumber,
+    originalScannedCheckDigit: baseParsed.checkDigit || baseParsed.checkCode || '',
+    hasSavedScPackCorrection: true,
+    scPackCorrection: corr,
+    gameName: corr.gameName,
+    price: Number(corr.price),
+    packSize,
+    bookValue: Number(corr.bookValue) || ((Number(corr.price) || 1) * (packSize || 100)),
+    game: {
+      id: corr.gameId || `sc${effGame}`,
+      gameNumber: effGame,
+      barcodePrefix: effGame,
+      name: corr.gameName,
+      price: Number(corr.price),
+      packSize,
+      bookValue: Number(corr.bookValue) || ((Number(corr.price) || 1) * (packSize || 100)),
+      jurisdiction: 'SC'
+    }
+  };
+}
 
 

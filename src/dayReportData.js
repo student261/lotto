@@ -1,6 +1,6 @@
 // Official Georgia Lottery Retailer Day Report Data Model
 // Exact Match to LT System Software Georgia Lottery Specification
-import { calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateSlotRemainingTickets, isBoxActive, isBoxSoldOut, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails } from './data.js';
+import { calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateSlotRemainingTickets, isBoxActive, isBoxSoldOut, getConfiguredTotalBoxes, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails } from './data.js';
 import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord } from './lotteryEngine.js';
 
 export const AMIGO_DAY_REPORT_REFERENCE = {
@@ -562,7 +562,8 @@ export function getScreenDayReportData(state, options = {}) {
   if (!state) {
     const emptyBoxes = [];
     if (showEmptyBoxes) {
-      for (let i = 1; i <= 65; i++) {
+      const defaultTotal = getConfiguredTotalBoxes(null);
+      for (let i = 1; i <= defaultTotal; i++) {
         emptyBoxes.push({
           box: i,
           pack: '---',
@@ -676,8 +677,8 @@ export function getScreenDayReportData(state, options = {}) {
       let soldOutBox = genuineSoldOuts.length > 0 ? `Box ${genuineSoldOuts[0].boxNumber || ''}` : '-';
       const returnedCount = returnedRecords.length;
 
-      // Calculate max box
-      let maxBox = 65;
+      // Calculate max box from store config + any snapshot/sold-out box
+      let maxBox = getConfiguredTotalBoxes(state);
       shiftsOnDate.forEach(h => {
         (h.slotsSnapshot || []).forEach(s => {
           if (s.boxNumber > maxBox) maxBox = s.boxNumber;
@@ -949,7 +950,7 @@ export function getScreenDayReportData(state, options = {}) {
       soldOut: [],
       inventoryStats: { openingCount: 0, endingCount: 0, activations: 0, sold: 0, discontinued: 0, removed: 0, backInventory: 0, totalInventory: 0, activeValue: 0 },
       priceBreakdown: [],
-      boxes: showEmptyBoxes ? Array.from({ length: 65 }, (_, i) => ({
+      boxes: showEmptyBoxes ? Array.from({ length: getConfiguredTotalBoxes(state) }, (_, i) => ({
         box: i + 1,
         pack: '---',
         game: 'EMPTY',
@@ -1044,7 +1045,7 @@ export function getScreenDayReportData(state, options = {}) {
   let soldOutBox = genuineSoldOuts.length > 0 ? `Box ${genuineSoldOuts[0].boxNumber || ''}` : '-';
   const returnedCount = returnedRecords.length;
 
-  const maxBox = Math.max(65, ...(state.slots || []).map(s => s.boxNumber || 0));
+  const maxBox = Math.max(getConfiguredTotalBoxes(state), ...(state.slots || []).map(s => s.boxNumber || 0));
 
   for (let b = 1; b <= maxBox; b++) {
     const slot = (state.slots || []).find(s => Number(s.boxNumber) === b);
