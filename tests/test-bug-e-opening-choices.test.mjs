@@ -183,50 +183,48 @@ async function run() {
       await sleep(250);
     }
 
-    // 1. COUNT-UP OPTION 1 + OPTION 3 CUSTOM + NO BLANK-0 GUESSING + NO TEXT DISAGREEMENT
+    // 1. AUTO-FILL SCANNED TICKET # AS EDITABLE OPEN # + NO EXTRA CHOICE PANEL + KEYPAD EDIT + LIVE PREVIEW
     await resetCleanEndShift();
-    await scanViaInput('14180996564082'); // 10X MONEY, $2, 150 tix, scanned #082
+    await scanViaInput('19100016622047'); // JUMBO BREW BUCKS, $2, 150 tix, scanned #047
     const initModal = await evalJs(`(() => ({
       setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
       openInputVal: document.getElementById('setBoxOpenTicketInput')?.value,
-      choiceVisible: getComputedStyle(document.getElementById('setBoxOpeningChoicePanel')).display !== 'none',
+      choiceEl: document.getElementById('setBoxOpeningChoicePanel'),
       safeVisible: getComputedStyle(document.getElementById('setBoxSafeOpenBanner')).display !== 'none',
-      opt1Preview: document.getElementById('openChoiceFirstPreview')?.textContent?.trim(),
-      opt2Preview: document.getElementById('openChoiceScannedPreview')?.textContent?.trim(),
       countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
       previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
     }))()`);
     assert.equal(initModal.setBoxOpen, true);
-    assert.equal(initModal.openInputVal, '', 'Never pre-fills Open # with 0 for unknown non-Safe mid-pack');
-    assert.equal(initModal.choiceVisible, true);
+    assert.equal(initModal.choiceEl, null, 'Extra 3-option chooser panel is removed');
+    assert.equal(initModal.openInputVal, '47', 'Auto-fills Open # with scanned ticket 47 cleanly');
     assert.equal(initModal.safeVisible, false);
-    assert.equal(initModal.opt1Preview, '82 tickets sold = $164.00');
-    assert.equal(initModal.opt2Preview, '0 tickets sold');
-    assert.equal(initModal.countDisplay.includes('starts at ticket 082'), false, 'Never claims starts at ticket 082 while Open # is blank');
+    assert.equal(initModal.countDisplay, '150 tickets · starts at ticket 047');
+    assert.equal(initModal.previewText, 'Open #047 · Close #047 → 0 tickets sold = $0.00');
 
-    // Choosing Option 3 ("Another opening number") + using popup keypad "2", "5" updates Open # & live preview cleanly
-    await realClick('#btnOpenChoiceCustom');
+    // Editing Open # via focus + popup keypad ("2", "5" -> 25) replaces fresh "47" and updates preview live
+    await realClick('#setBoxOpenTicketInput');
     await realClick('.setbox-kp-btn[data-key="2"]');
     await realClick('.setbox-kp-btn[data-key="5"]');
-    const opt3Check = await evalJs(`(() => ({
+    const editedCheck = await evalJs(`(() => ({
       openVal: document.getElementById('setBoxOpenTicketInput')?.value,
       countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
       previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
     }))()`);
-    assert.equal(opt3Check.openVal, '25');
-    assert.ok(opt3Check.previewText?.includes('57 tickets sold = $114.00'));
-    assert.ok(opt3Check.countDisplay?.includes('Opening #025') && !opt3Check.countDisplay?.includes('starts at ticket 082'));
+    assert.equal(editedCheck.openVal, '25');
+    assert.ok(editedCheck.previewText?.includes('22 tickets sold = $44.00'));
+    assert.ok(editedCheck.countDisplay?.includes('Scanned #047 · Opening #025') && !editedCheck.countDisplay?.includes('starts at ticket 047'));
 
-    // Switching to Option 1 ("This book was already in the box this shift") -> 0 -> 82 sold = $164.00
-    await realClick('#btnOpenChoiceFirstTicket');
-    const opt1Check = await evalJs(`(() => ({
+    // Switching Open # to "0" via keypad Clear + "0" -> 0 -> 47 sold = $94.00
+    await realClick('.setbox-kp-btn[data-key="clear"]');
+    await realClick('.setbox-kp-btn[data-key="0"]');
+    const zeroCheck = await evalJs(`(() => ({
       openVal: document.getElementById('setBoxOpenTicketInput')?.value,
       countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
       previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
     }))()`);
-    assert.equal(opt1Check.openVal, '0');
-    assert.ok(opt1Check.previewText?.includes('82 tickets sold = $164.00'));
-    assert.ok(opt1Check.countDisplay?.includes('Opening #000') && !opt1Check.countDisplay?.includes('starts at ticket 082'));
+    assert.equal(zeroCheck.openVal, '0');
+    assert.ok(zeroCheck.previewText?.includes('47 tickets sold = $94.00'));
+    assert.ok(zeroCheck.countDisplay?.includes('Opening #000') && !zeroCheck.countDisplay?.includes('starts at ticket 047'));
 
     await realClick('#btnSetBoxConfirm');
     await realClick('.box-card[data-box="1"] .btn-card-activate');
@@ -236,13 +234,12 @@ async function run() {
       const s = window.state.slots.find(x => x.boxNumber === 1);
       return { start: s.startTicket, curr: s.currentTicket, sold: s.ticketsSold, status: s.status };
     })()`);
-    assert.deepEqual(cuOpt1Slot, { start: 0, curr: 82, sold: 82, status: 'ACTIVE' });
-    console.log('  PASS: 1. Count-up Option 1 & Option 3 previews work and never disagree with "starts at ticket N"');
+    assert.deepEqual(cuOpt1Slot, { start: 0, curr: 47, sold: 47, status: 'ACTIVE' });
+    console.log('  PASS: 1. Extra options removed, Open # auto-fills scanned 47, edits cleanly via keypad/input, and live preview matches');
 
-    // 2. FRESH ACTIVATION (scan 082, Option 2 = 0 sold -> close/Start New Shift -> End Shift scan 090 = 8 sold) + Report consistency
+    // 2. KEEP AUTO-FILLED OPEN # (scan 082 -> default 82 -> 0 sold -> close/Start New Shift -> End Shift scan 090 = 8 sold)
     await resetCleanEndShift();
     await scanViaInput('14180996564082');
-    await realClick('#btnOpenChoiceScannedTicket');
     const opt2Check = await evalJs(`(() => ({
       openVal: document.getElementById('setBoxOpenTicketInput')?.value,
       countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
@@ -301,21 +298,17 @@ async function run() {
     assert.ok(shift2Reports.histRow?.includes('$16.00') && shift2Reports.histRow?.includes('8'));
     console.log('  PASS: 2. Fresh activation (scan 082, Option 2 -> 0 sold; End Shift scan 090 -> 8 sold / $16.00) matches everywhere');
 
-    // 3. COUNTDOWN PACK OPTION 1 (known countdown game -> first ticket 59 -> scan 035 = 24 sold / $120) & OPTION 2 (35 -> 0 sold -> End Shift scan 020 = 15 sold / $75)
+    // 3. COUNTDOWN PACK: edit Open # to 59 (59 -> 35 = 24 sold / $120) & keep auto-filled 35 (35 -> 0 sold -> scan 020 = 15 sold / $75)
     await resetCleanEndShift([
       { id: 'cd1888', name: 'COUNTDOWN 60', price: 5, packSize: 60, barcodePrefix: '1888', jurisdiction: 'GA', isCountdown: true },
       { id: 'cd1889', name: 'AUTO CD GAME', price: 5, packSize: 60, barcodePrefix: '1889', jurisdiction: 'GA' }
     ]);
     await scanViaInput('18880055551035');
-    const cdOpt1Preview = await evalJs(`(() => ({
-      opt1Preview: document.getElementById('openChoiceFirstPreview')?.textContent?.trim(),
-      opt2Preview: document.getElementById('openChoiceScannedPreview')?.textContent?.trim()
-    }))()`);
-    assert.equal(cdOpt1Preview.opt1Preview, '24 tickets sold = $120.00');
-    assert.equal(cdOpt1Preview.opt2Preview, '0 tickets sold');
-    await realClick('#btnOpenChoiceFirstTicket');
-    const cdOpt1Chosen = await evalJs(`document.getElementById('setBoxOpenTicketInput')?.value`);
-    assert.equal(cdOpt1Chosen, '59', 'Countdown book first ticket is packSize - 1 (59)');
+    const cdInit = await evalJs(`document.getElementById('setBoxOpenTicketInput')?.value`);
+    assert.equal(cdInit, '35', 'Countdown scan auto-fills scanned ticket 35 cleanly');
+    await evalJs(`(() => { const oi = document.getElementById('setBoxOpenTicketInput'); oi.value = '59'; oi.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const cdOpt1Preview = await evalJs(`document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()`);
+    assert.ok(cdOpt1Preview?.includes('24 tickets sold = $120.00'));
     await realClick('#btnSetBoxConfirm');
     await realClick('.box-card[data-box="1"] .btn-card-activate');
     await realClick('#btnTicketDetailsNext');
@@ -326,9 +319,8 @@ async function run() {
     assert.equal(cdBox1.ticketsSold, 24);
     assert.equal(cdBox1.isCountdown, true);
 
-    // Countdown Option 2 on second box (fresh activation at #035 -> 0 sold -> Next shift scan #020 -> 15 sold)
+    // Countdown keeping auto-filled #035 on second box (0 sold -> Next shift scan #020 -> 15 sold)
     await scanViaInput('18890066662035');
-    await realClick('#btnOpenChoiceScannedTicket');
     await evalJs(`(() => { document.getElementById('setBoxNumberInput').value = '2'; document.getElementById('setBoxNumberInput').dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await realClick('#btnSetBoxConfirm');
     await realClick('.box-card[data-box="2"] .btn-card-activate');
@@ -365,13 +357,11 @@ async function run() {
     const safeModal = await evalJs(`(() => ({
       safeBannerVisible: getComputedStyle(document.getElementById('setBoxSafeOpenBanner')).display !== 'none',
       safeBannerText: document.getElementById('setBoxSafeOpenBanner')?.textContent?.trim(),
-      choiceVisible: getComputedStyle(document.getElementById('setBoxOpeningChoicePanel')).display !== 'none',
       openVal: document.getElementById('setBoxOpenTicketInput')?.value,
       countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
       previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
     }))()`);
-    assert.equal(safeModal.safeBannerVisible, true, 'Safe pack shows clear Safe notice instead of 3-way chooser');
-    assert.equal(safeModal.choiceVisible, false, 'Safe pack with known opening does NOT ask 3-way question');
+    assert.equal(safeModal.safeBannerVisible, true, 'Safe pack shows clear Safe notice');
     assert.ok(safeModal.safeBannerText?.includes('#000') && safeModal.safeBannerText?.includes('24 tickets sold = $240.00'));
     assert.equal(safeModal.openVal, '0');
     assert.ok(safeModal.countDisplay?.includes('Scanned #024') && safeModal.countDisplay?.includes('Opening #000') && !safeModal.countDisplay?.includes('starts at ticket 024'));

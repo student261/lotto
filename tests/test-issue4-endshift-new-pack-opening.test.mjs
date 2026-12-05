@@ -175,7 +175,7 @@ async function run() {
       window.renderDispenserRack();
     })()`);
 
-    // 1. Scan new pack 1917-0037511-024 (NOT in Safe) during End Shift -> Opening # must be blank & required
+    // 1. Scan new pack 1917-0037511-024 (NOT in Safe) during End Shift -> auto-fills scanned #24 (editable); clearing it still blocks!
     await evalJs(`window.processScannedBarcode('19170037511024');`);
     await sleep(200);
     const modalInit = await evalJs(`(() => ({
@@ -184,13 +184,16 @@ async function run() {
       boxInputVal: document.getElementById('setBoxNumberInput')?.value
     }))()`);
     assert.equal(modalInit.open, true);
-    assert.equal(modalInit.openInputVal, '', 'Opening Ticket # starts blank for mid-pack non-Safe scan');
+    assert.equal(modalInit.openInputVal, '24', 'Opening Ticket # auto-fills with scanned ticket 24');
 
-    // Choose Box 8 (occupied by Old Pack) + Sold out option, keep Opening Ticket # BLANK -> must block!
+    // Choose Box 8 (occupied by Old Pack) + Sold out option, clear Opening Ticket # to BLANK -> must block!
     await evalJs(`(() => {
       const bi = document.getElementById('setBoxNumberInput');
       bi.value = '8';
       bi.dispatchEvent(new Event('input', { bubbles: true }));
+      const oi = document.getElementById('setBoxOpenTicketInput');
+      oi.value = '';
+      oi.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(150);
     await realClick('#optConflictSoldOut');

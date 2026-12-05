@@ -11699,14 +11699,6 @@ function computeSetBoxOpenPreviewStats(openNum, tixPos, pSize, price, explicitCo
   };
 }
 
-function updateSetBoxOpenChoiceButtons(activeMode = null) {
-  document.querySelectorAll('#setBoxOpeningChoicePanel .open-choice-btn').forEach(btn => {
-    const isOn = Boolean(activeMode && btn.getAttribute('data-open-mode') === activeMode);
-    btn.style.borderColor = isOn ? '#2563eb' : '#cbd5e1';
-    btn.style.background = isOn ? '#eff6ff' : '#ffffff';
-  });
-}
-
 function updateSetBoxOpenPreview() {
   if (!setBoxModal) return;
   const openRow = document.getElementById('setBoxOpenTicketRow');
@@ -11719,7 +11711,6 @@ function updateSetBoxOpenPreview() {
   const tixPos = (rawTix !== undefined && rawTix !== '') ? parseInt(rawTix, 10) : null;
   const tixStr = tixPos !== null ? String(tixPos).padStart(3, '0') : '000';
   const explicitCd = setBoxModal.dataset.isCountdown === 'true' ? true : (setBoxModal.dataset.isCountdown === 'false' ? false : null);
-  const bookFirst = parseInt(setBoxModal.dataset.bookFirstTicket || '0', 10) || 0;
   const rowVisible = Boolean(openRow && openRow.style.display !== 'none');
 
   if (!rowVisible || !openInput) {
@@ -11730,14 +11721,13 @@ function updateSetBoxOpenPreview() {
 
   const rawOpen = openInput.value.trim();
   if (rawOpen === '') {
-    updateSetBoxOpenChoiceButtons(setBoxModal.dataset.openChoiceMode || null);
     if (s2Count) s2Count.textContent = `${pSize} tickets · Scanned ticket #${tixStr}`;
     if (previewBox) {
       previewBox.style.display = 'block';
       previewBox.style.background = '#fffbeb';
       previewBox.style.borderColor = '#fde68a';
       previewBox.style.color = '#92400e';
-      previewBox.textContent = 'Select where this book started or enter Opening # to preview sales.';
+      previewBox.textContent = 'Enter Opening # to preview sales.';
     }
     return;
   }
@@ -11762,11 +11752,6 @@ function updateSetBoxOpenPreview() {
       ? `${pSize} tickets · starts at ticket ${openStr}`
       : `${pSize} tickets · Scanned #${tixStr} · Opening #${openStr}`;
   }
-
-  const inferredMode = (setBoxModal.dataset.openChoiceMode === 'custom')
-    ? 'custom'
-    : (openNum === bookFirst && tixPos !== bookFirst ? 'first' : (tixPos !== null && openNum === tixPos ? 'scanned' : 'custom'));
-  updateSetBoxOpenChoiceButtons(inferredMode);
 
   if (previewBox) {
     previewBox.style.display = 'block';
@@ -11902,17 +11887,17 @@ function openSetBoxModal(barcode) {
     checkAndRenderSetBoxConflict(boxInput.value);
   }
 
-  // Show and populate Opening Ticket # transparently:
-  // - Known Safe / staged opening: display clearly without guessing
-  // - Mid-pack unknown opening: never silently pre-fill 0; ask plain-word choices with live preview
+  // Show and populate Opening Ticket #:
+  // - Staged / Safe pack: preserve known opening clearly
+  // - End Shift new/replacement scan: auto-fill scanned ticket # cleanly (editable if book started earlier)
   const openTicketRow = document.getElementById('setBoxOpenTicketRow');
   const openTicketInput = document.getElementById('setBoxOpenTicketInput');
   const openTicketHint = document.getElementById('setBoxOpenTicketHint');
   const safeBanner = document.getElementById('setBoxSafeOpenBanner');
-  const choicePanel = document.getElementById('setBoxOpeningChoicePanel');
   const previewBox = document.getElementById('setBoxOpenPreviewBox');
   if (openTicketRow && openTicketInput) {
     openTicketInput.style.borderColor = '';
+    delete openTicketInput.dataset.fresh;
     const tixPos = (parsed?.ticketNumber !== null && parsed?.ticketNumber !== undefined) ? Number(parsed.ticketNumber) : null;
     const pSize = Number(pendingChosenPackSize) || 100;
     const unitPrice = Number(pendingChosenPrice) || 1;
@@ -11943,23 +11928,9 @@ function openSetBoxModal(barcode) {
               ? parsed.inferredDetails.isCountdown
               : (parsed?.isCountdownDerived === true ? true : null)))));
     const isBookCountdown = explicitCd === true;
-    const bookFirstTicket = isBookCountdown ? Math.max(0, pSize - 1) : 0;
 
     if (setBoxModal) {
       setBoxModal.dataset.isCountdown = explicitCd === true ? 'true' : (explicitCd === false ? 'false' : '');
-      setBoxModal.dataset.bookFirstTicket = String(bookFirstTicket);
-      delete setBoxModal.dataset.openChoiceMode;
-    }
-
-    const firstStats = computeSetBoxOpenPreviewStats(bookFirstTicket, tixPos, pSize, unitPrice, isBookCountdown);
-    const scannedStats = computeSetBoxOpenPreviewStats(tixPos ?? 0, tixPos, pSize, unitPrice, isBookCountdown);
-    const firstPreviewEl = document.getElementById('openChoiceFirstPreview');
-    const scannedPreviewEl = document.getElementById('openChoiceScannedPreview');
-    if (firstPreviewEl) {
-      firstPreviewEl.textContent = `${firstStats.sold} ${firstStats.sold === 1 ? 'ticket' : 'tickets'} sold = $${firstStats.amount.toFixed(2)}`;
-    }
-    if (scannedPreviewEl) {
-      scannedPreviewEl.textContent = `${scannedStats.sold} tickets sold`;
     }
 
     const isRollEdgeKnown = Boolean(
@@ -11974,9 +11945,9 @@ function openSetBoxModal(barcode) {
       openTicketRow.style.display = 'flex';
       if (window.__activatingEndShiftSlot && window.__activatingEndShiftSlot.startTicket !== undefined && window.__activatingEndShiftSlot.startTicket !== null) {
         if (safeBanner) safeBanner.style.display = 'none';
-        if (choicePanel) choicePanel.style.display = 'none';
         openTicketInput.value = String(window.__activatingEndShiftSlot.startTicket);
         openTicketInput.dataset.source = 'staged';
+        openTicketInput.dataset.fresh = 'true';
         if (openTicketHint) openTicketHint.textContent = 'Staged pack opening # preserved';
       } else if (hasSafeOpen) {
         const safeStr = String(safeOpen).padStart(3, '0');
@@ -11985,27 +11956,26 @@ function openSetBoxModal(barcode) {
           safeBanner.style.display = 'block';
           safeBanner.textContent = `✓ From Safe · Known opening ticket #${safeStr} (${safeStats.sold} ${safeStats.sold === 1 ? 'ticket' : 'tickets'} sold = $${safeStats.amount.toFixed(2)})`;
         }
-        if (choicePanel) choicePanel.style.display = 'none';
         openTicketInput.value = String(safeOpen);
         openTicketInput.dataset.source = 'safe';
+        openTicketInput.dataset.fresh = 'true';
         if (openTicketHint) openTicketHint.textContent = `Safe pack opening #${safeStr} preserved`;
       } else if (isRollEdgeKnown) {
         if (safeBanner) safeBanner.style.display = 'none';
-        if (choicePanel) choicePanel.style.display = 'none';
         openTicketInput.value = String(tixPos);
         openTicketInput.dataset.source = 'roll-edge';
+        openTicketInput.dataset.fresh = 'true';
         if (openTicketHint) openTicketHint.textContent = 'Full roll opening ticket #';
       } else {
         if (safeBanner) safeBanner.style.display = 'none';
-        if (choicePanel) choicePanel.style.display = 'block';
-        openTicketInput.value = '';
-        openTicketInput.dataset.source = 'ambiguous';
-        if (openTicketHint) openTicketHint.textContent = 'Choose above or type Opening #';
+        openTicketInput.value = tixPos !== null ? String(tixPos) : '';
+        openTicketInput.dataset.source = tixPos !== null ? 'scanned' : 'ambiguous';
+        if (tixPos !== null) openTicketInput.dataset.fresh = 'true';
+        if (openTicketHint) openTicketHint.textContent = 'Editable · change if book started earlier';
       }
       updateSetBoxOpenPreview();
     } else {
       if (safeBanner) safeBanner.style.display = 'none';
-      if (choicePanel) choicePanel.style.display = 'none';
       if (previewBox) previewBox.style.display = 'none';
       openTicketRow.style.display = 'none';
       openTicketInput.value = '';
@@ -12576,21 +12546,18 @@ function confirmSetBoxForTicket(isFromEnterKey = false) {
       const openTicketRowCleanup = document.getElementById('setBoxOpenTicketRow');
       const openTicketInputCleanup = document.getElementById('setBoxOpenTicketInput');
       const safeBannerCleanup = document.getElementById('setBoxSafeOpenBanner');
-      const choicePanelCleanup = document.getElementById('setBoxOpeningChoicePanel');
       const previewBoxCleanup = document.getElementById('setBoxOpenPreviewBox');
       if (openTicketRowCleanup) openTicketRowCleanup.style.display = 'none';
       if (safeBannerCleanup) safeBannerCleanup.style.display = 'none';
-      if (choicePanelCleanup) choicePanelCleanup.style.display = 'none';
       if (previewBoxCleanup) previewBoxCleanup.style.display = 'none';
       if (openTicketInputCleanup) {
         openTicketInputCleanup.value = '';
         openTicketInputCleanup.dataset.source = '';
+        delete openTicketInputCleanup.dataset.fresh;
       }
       if (setBoxModal) {
         delete setBoxModal.dataset.scannedTicket;
         delete setBoxModal.dataset.isCountdown;
-        delete setBoxModal.dataset.bookFirstTicket;
-        delete setBoxModal.dataset.openChoiceMode;
       }
     }
     } finally {
@@ -13272,21 +13239,18 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const openTicketRowCleanup = document.getElementById('setBoxOpenTicketRow');
       const openTicketInputCleanup = document.getElementById('setBoxOpenTicketInput');
       const safeBannerCleanup = document.getElementById('setBoxSafeOpenBanner');
-      const choicePanelCleanup = document.getElementById('setBoxOpeningChoicePanel');
       const previewBoxCleanup = document.getElementById('setBoxOpenPreviewBox');
       if (openTicketRowCleanup) openTicketRowCleanup.style.display = 'none';
       if (safeBannerCleanup) safeBannerCleanup.style.display = 'none';
-      if (choicePanelCleanup) choicePanelCleanup.style.display = 'none';
       if (previewBoxCleanup) previewBoxCleanup.style.display = 'none';
       if (openTicketInputCleanup) {
         openTicketInputCleanup.value = '';
         openTicketInputCleanup.dataset.source = '';
+        delete openTicketInputCleanup.dataset.fresh;
       }
       if (setBoxModal) {
         delete setBoxModal.dataset.scannedTicket;
         delete setBoxModal.dataset.isCountdown;
-        delete setBoxModal.dataset.bookFirstTicket;
-        delete setBoxModal.dataset.openChoiceMode;
       }
       if (barcodeInput) {
         barcodeInput.value = '';
@@ -13581,19 +13545,23 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (setBoxActiveKeypadTarget === 'open' && openInput) {
         if (key === 'clear') {
           openInput.value = '';
+          delete openInput.dataset.fresh;
         } else if (key === 'backspace') {
+          delete openInput.dataset.fresh;
           openInput.value = openInput.value.slice(0, -1);
         } else if (key === 'enter') {
           confirmSetBoxForTicket(false);
           return;
         } else if (key !== '.') {
-          if (openInput.value.length < 3) {
+          if (openInput.dataset.fresh === 'true') {
+            openInput.value = key;
+            delete openInput.dataset.fresh;
+          } else if (openInput.value.length < 3) {
             openInput.value += key;
           }
         }
         openInput.style.borderColor = '';
         openInput.dataset.source = 'custom';
-        if (setBoxModal) setBoxModal.dataset.openChoiceMode = 'custom';
         updateSetBoxOpenPreview();
         return;
       }
@@ -13658,49 +13626,16 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       setBoxActiveKeypadTarget = 'ticket';
       if (typingTarget) typingTarget.textContent = 'Ticket number';
     });
-    // Wire Opening # choice buttons & live preview input
+    // Wire editable Opening # input & live preview
     const openTicketInp = document.getElementById('setBoxOpenTicketInput');
     openTicketInp?.addEventListener('focus', () => {
       setBoxActiveKeypadTarget = 'open';
       if (typingTarget) typingTarget.textContent = 'Open #';
     });
     openTicketInp?.addEventListener('input', () => {
+      delete openTicketInp.dataset.fresh;
       openTicketInp.style.borderColor = '';
-      if (setBoxModal) setBoxModal.dataset.openChoiceMode = 'custom';
-      updateSetBoxOpenPreview();
-    });
-    document.getElementById('btnOpenChoiceFirstTicket')?.addEventListener('click', () => {
-      if (!setBoxModal || !openTicketInp) return;
-      setBoxActiveKeypadTarget = 'box';
-      if (typingTarget) typingTarget.textContent = 'Box #';
-      setBoxModal.dataset.openChoiceMode = 'first';
-      openTicketInp.dataset.source = 'choice';
-      openTicketInp.value = String(setBoxModal.dataset.bookFirstTicket || '0');
-      openTicketInp.style.borderColor = '';
-      sfx.keypad?.();
-      updateSetBoxOpenPreview();
-    });
-    document.getElementById('btnOpenChoiceScannedTicket')?.addEventListener('click', () => {
-      if (!setBoxModal || !openTicketInp) return;
-      setBoxActiveKeypadTarget = 'box';
-      if (typingTarget) typingTarget.textContent = 'Box #';
-      setBoxModal.dataset.openChoiceMode = 'scanned';
-      openTicketInp.dataset.source = 'choice';
-      const scanTix = setBoxModal.dataset.scannedTicket;
-      if (scanTix !== undefined && scanTix !== '') openTicketInp.value = String(scanTix);
-      openTicketInp.style.borderColor = '';
-      sfx.keypad?.();
-      updateSetBoxOpenPreview();
-    });
-    document.getElementById('btnOpenChoiceCustom')?.addEventListener('click', () => {
-      if (!setBoxModal || !openTicketInp) return;
-      setBoxModal.dataset.openChoiceMode = 'custom';
-      if (openTicketInp.dataset.source !== 'custom') openTicketInp.value = '';
       openTicketInp.dataset.source = 'custom';
-      openTicketInp.style.borderColor = '';
-      openTicketInp.focus();
-      openTicketInp.select?.();
-      sfx.keypad?.();
       updateSetBoxOpenPreview();
     });
 
@@ -13838,21 +13773,18 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const openTicketRowCleanup = document.getElementById('setBoxOpenTicketRow');
       const openTicketInputCleanup = document.getElementById('setBoxOpenTicketInput');
       const safeBannerCleanup = document.getElementById('setBoxSafeOpenBanner');
-      const choicePanelCleanup = document.getElementById('setBoxOpeningChoicePanel');
       const previewBoxCleanup = document.getElementById('setBoxOpenPreviewBox');
       if (openTicketRowCleanup) openTicketRowCleanup.style.display = 'none';
       if (safeBannerCleanup) safeBannerCleanup.style.display = 'none';
-      if (choicePanelCleanup) choicePanelCleanup.style.display = 'none';
       if (previewBoxCleanup) previewBoxCleanup.style.display = 'none';
       if (openTicketInputCleanup) {
         openTicketInputCleanup.value = '';
         openTicketInputCleanup.dataset.source = '';
+        delete openTicketInputCleanup.dataset.fresh;
       }
       if (setBoxModal) {
         delete setBoxModal.dataset.scannedTicket;
         delete setBoxModal.dataset.isCountdown;
-        delete setBoxModal.dataset.bookFirstTicket;
-        delete setBoxModal.dataset.openChoiceMode;
       }
       renderDispenserRack();
       renderSlotsRibbon();

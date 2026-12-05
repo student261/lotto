@@ -6972,29 +6972,7 @@
         <!-- Safe Known Opening Banner -->
         <div id="setBoxSafeOpenBanner" style="display: none; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; border-radius: 8px; padding: 8px 12px; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px;"></div>
 
-        <!-- Plain-word Opening Ticket Chooser (asked when pack opening # cannot be known) -->
-        <div id="setBoxOpeningChoicePanel" style="display: none; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;">
-          <div style="font-size: 0.78rem; font-weight: 700; color: #334155; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.03em;">Where did this book start this shift?</div>
-          <div style="display: flex; flex-direction: column; gap: 6px;">
-            <button type="button" class="open-choice-btn" id="btnOpenChoiceFirstTicket" data-open-mode="first"
-              style="display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; text-align:left; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; cursor:pointer; font-size:0.83rem;">
-              <span style="font-weight:600; color:#0f172a;">This book was already in the box this shift</span>
-              <span id="openChoiceFirstPreview" style="font-weight:700; color:#dc2626; white-space:nowrap;"></span>
-            </button>
-            <button type="button" class="open-choice-btn" id="btnOpenChoiceScannedTicket" data-open-mode="scanned"
-              style="display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; text-align:left; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; cursor:pointer; font-size:0.83rem;">
-              <span style="font-weight:600; color:#0f172a;">This book is starting now at the ticket I scanned</span>
-              <span id="openChoiceScannedPreview" style="font-weight:700; color:#059669; white-space:nowrap;"></span>
-            </button>
-            <button type="button" class="open-choice-btn" id="btnOpenChoiceCustom" data-open-mode="custom"
-              style="display:flex; justify-content:space-between; align-items:center; gap:8px; width:100%; text-align:left; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; cursor:pointer; font-size:0.83rem;">
-              <span style="font-weight:600; color:#0f172a;">Another opening number</span>
-              <span id="openChoiceCustomPreview" style="font-weight:600; color:#475569; white-space:nowrap;">Enter # below</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Opening Ticket Position Row (End Shift replacement packs preserve actual open pos) -->
+        <!-- Opening Ticket Position Row (auto-filled with scanned ticket or Safe opening; editable) -->
         <div class="setbox-input-row" id="setBoxOpenTicketRow" style="display: none; margin-top: -4px;">
           <span class="setbox-input-label" style="font-size: 0.72rem; color: #475569;">OPEN #</span>
           <div class="setbox-input-wrap" style="border-color: #cbd5e1; max-width: 150px;">
