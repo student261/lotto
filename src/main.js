@@ -11504,10 +11504,11 @@ function openSetBoxModal(barcode) {
   const openTicketInput = document.getElementById('setBoxOpenTicketInput');
   const openTicketHint = document.getElementById('setBoxOpenTicketHint');
   if (openTicketRow && openTicketInput) {
+    openTicketInput.style.borderColor = '';
     const tixPos = (parsed?.ticketNumber !== null && parsed?.ticketNumber !== undefined) ? Number(parsed.ticketNumber) : null;
     const pSize = Number(pendingChosenPackSize) || 100;
     const matchingSafe = !window.__activatingEndShiftSlot
-      ? (state.inStockInventory || []).find(p => p && p.packNumber && isSamePhysicalPackInStore(p, openSetBoxRef, openSetBoxRef.jurisdiction))
+      ? (state.inStockInventory || []).find(p => p && p.packNumber && (p.boxNumber === null || p.boxNumber === undefined) && isSamePhysicalPackInStore(p, openSetBoxRef, openSetBoxRef.jurisdiction))
       : null;
     if (state.shiftStatus === 'SCANNING_END_SHIFT') {
       openTicketRow.style.display = 'flex';
@@ -11531,7 +11532,7 @@ function openSetBoxModal(barcode) {
       } else {
         openTicketInput.value = '';
         openTicketInput.dataset.source = 'ambiguous';
-        if (openTicketHint) openTicketHint.textContent = 'Enter opening # (e.g. 000 if started at full roll)';
+        if (openTicketHint) openTicketHint.textContent = 'Required: enter Opening Ticket # (e.g. 000 if started at full roll)';
       }
     } else {
       openTicketRow.style.display = 'none';
@@ -11720,45 +11721,49 @@ export function resolveBoxConflict(action) {
     }
 
   } else if (action === 'soldout' || action === 'empty') {
-    // 2. "Mark as Sold Out": record old pack as finished/sold out in state.soldOutThisShift
-    const std = getStandardPackDetails(slot.price || 2);
-    const packSize = slot.packSize || std.packSize || 100;
-    const curr = (slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : packSize;
-    const start = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : 0;
-    const sold = calculateSlotSoldTickets({ ...slot, startTicket: start, currentTicket: curr, packSize, status: 'SOLD_OUT' });
-    const price = slot.price || 0;
-
-    if (!state.soldOutThisShift) state.soldOutThisShift = [];
-    const existingSoIdx = state.soldOutThisShift.findIndex(
-      so => Number(so.boxNumber) === Number(slot.boxNumber) && isStrictPackCollision(so, slot, state.customGames, slot.jurisdiction || state.lotteryJurisdiction)
-    );
-    const soRecord = {
-      boxNumber: slot.boxNumber,
-      gameName: slot.gameName,
-      gameId: slot.gameId || null,
-      barcodePrefix: slot.barcodePrefix || '',
-      price: price,
-      packNumber: slot.packNumber,
-      basePackNumber: slot.basePackNumber || formatDisplayPackNumber(slot.packNumber),
-      packCombined: slot.packCombined || slot.packNumber,
-      checkDigit: slot.checkDigit || null,
-      jurisdiction: slot.jurisdiction || state.lotteryJurisdiction,
-      isCountdown: typeof slot.isCountdown === 'boolean' ? slot.isCountdown : undefined,
-      packSize: packSize,
-      startTicket: start,
-      closeTicket: curr,
-      ticketsSold: sold,
-      salesAmount: sold * price,
-      isSoldOut: true,
-      soldAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-    };
-    if (existingSoIdx >= 0) {
-      state.soldOutThisShift[existingSoIdx] = soRecord;
+    // 2. "Mark as Sold Out": during End Shift use the exact same Mark Sold Out helper so full remaining sales are preserved
+    if (state.shiftStatus === 'SCANNING_END_SHIFT' && action === 'soldout') {
+      markEndShiftSlotSoldOut(slot);
     } else {
-      state.soldOutThisShift.unshift(soRecord);
+      const std = getStandardPackDetails(slot.price || 2);
+      const packSize = slot.packSize || std.packSize || 100;
+      const curr = (slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : packSize;
+      const start = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : 0;
+      const sold = calculateSlotSoldTickets({ ...slot, startTicket: start, currentTicket: curr, packSize, status: 'SOLD_OUT' });
+      const price = slot.price || 0;
+
+      if (!state.soldOutThisShift) state.soldOutThisShift = [];
+      const existingSoIdx = state.soldOutThisShift.findIndex(
+        so => Number(so.boxNumber) === Number(slot.boxNumber) && isStrictPackCollision(so, slot, state.customGames, slot.jurisdiction || state.lotteryJurisdiction)
+      );
+      const soRecord = {
+        boxNumber: slot.boxNumber,
+        gameName: slot.gameName,
+        gameId: slot.gameId || null,
+        barcodePrefix: slot.barcodePrefix || '',
+        price: price,
+        packNumber: slot.packNumber,
+        basePackNumber: slot.basePackNumber || formatDisplayPackNumber(slot.packNumber),
+        packCombined: slot.packCombined || slot.packNumber,
+        checkDigit: slot.checkDigit || null,
+        jurisdiction: slot.jurisdiction || state.lotteryJurisdiction,
+        isCountdown: typeof slot.isCountdown === 'boolean' ? slot.isCountdown : undefined,
+        packSize: packSize,
+        startTicket: start,
+        closeTicket: curr,
+        ticketsSold: sold,
+        salesAmount: sold * price,
+        isSoldOut: true,
+        soldAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+      };
+      if (existingSoIdx >= 0) {
+        state.soldOutThisShift[existingSoIdx] = soRecord;
+      } else {
+        state.soldOutThisShift.unshift(soRecord);
+      }
     }
 
-    // Clear slot completely (all metadata)
+    // Clear slot completely (all metadata); state.soldOutThisShift retains the old sold-out pack
     resetSlotToEmpty(slot);
 
   } else if (action === 'return') {
@@ -11974,6 +11979,47 @@ function confirmSetBoxForTicket(isFromEnterKey = false) {
     const parsedCandidate = parseStoreLotteryBarcode(barcode, state.customGames, state.lotteryJurisdiction, getCurrentStoreId(), getStoresList());
     const candidatePack = extractStorePackNumber(parsedCandidate, barcode, resolveFallbackPackFromBarcode(barcode, state.lotteryJurisdiction) || null, state.lotteryJurisdiction, getCurrentStoreId(), getStoresList());
     const confirmRef = buildPackIdentityRef(parsedCandidate, candidatePack, parsedCandidate?.gameNumber || pendingSetBoxGame?.barcodePrefix || '', parsedCandidate?.jurisdiction || state.lotteryJurisdiction);
+    const activeJurConfirm = ensureActiveStoreEngine({ silent: true })?.jurisdiction || state.lotteryJurisdiction;
+    const isActivatingStaged = Boolean(
+      window.__activatingEndShiftSlot &&
+      window.__activatingEndShiftSlot.startTicket !== undefined &&
+      window.__activatingEndShiftSlot.startTicket !== null
+    );
+    const safePackMatchConfirm = !isActivatingStaged
+      ? (state.inStockInventory || []).find(p =>
+          p && p.packNumber && (p.boxNumber === null || p.boxNumber === undefined) &&
+          isSamePhysicalPackInStore(p, confirmRef, activeJurConfirm || confirmRef.jurisdiction)
+        )
+      : null;
+    const openRowElConfirm = document.getElementById('setBoxOpenTicketRow');
+    const openInputElConfirm = document.getElementById('setBoxOpenTicketInput');
+    const openRowVisibleConfirm = Boolean(
+      state.shiftStatus === 'SCANNING_END_SHIFT' &&
+      openRowElConfirm && openRowElConfirm.style.display !== 'none' &&
+      openInputElConfirm
+    );
+    if (openRowVisibleConfirm && !restorePack) {
+      const rawOpenConfirm = openInputElConfirm.value.trim();
+      if (rawOpenConfirm === '' && !safePackMatchConfirm) {
+        sfx.alert?.();
+        showToast('Please enter the Opening Ticket # before continuing.', 'error');
+        openInputElConfirm.style.borderColor = '#ef4444';
+        openInputElConfirm.focus();
+        return;
+      }
+      if (rawOpenConfirm !== '') {
+        const numOpenConfirm = parseInt(rawOpenConfirm, 10);
+        const maxOpenTix = Number(chosenPackSize) || 500;
+        if (isNaN(numOpenConfirm) || numOpenConfirm < 0 || numOpenConfirm > maxOpenTix) {
+          sfx.alert?.();
+          showToast(`Opening Ticket # must be between 0 and ${maxOpenTix}.`, 'error');
+          openInputElConfirm.style.borderColor = '#ef4444';
+          openInputElConfirm.focus();
+          return;
+        }
+      }
+      openInputElConfirm.style.borderColor = '';
+    }
     const isSamePack = Boolean(targetSlot && isSamePhysicalPackInStore(targetSlot, confirmRef, confirmRef.jurisdiction));
     const isOccupiedByDifferent = Boolean(targetSlot && targetSlot.status === 'ACTIVE' && !targetSlot.needsActivation && targetSlot.packNumber && !isSamePack);
 
@@ -12248,6 +12294,59 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
     const standardKey = (parsed && parsed.standardBarcode) ? parsed.standardBarcode : barcode;
 
+    const resJur = activeEng.jurisdiction;
+    const setBoxJur = pendingSetBoxJurisdiction || parsed?.jurisdiction || state.lotteryJurisdiction;
+    const setBoxGameNum = (parsed && parsed.gameNumber) ? parsed.gameNumber : (matchedCustomGame?.barcodePrefix || game?.barcodePrefix || detectedGame?.barcodePrefix || restorePack?.barcodePrefix || '');
+    const setBoxRef = buildPackIdentityRef(parsed || restorePack, realPackNumber, setBoxGameNum, setBoxJur);
+
+    // Duplicate active assignment prevention (Section 7 & 9.13) before any slot mutation
+    const duplicateActive = findConflictingSlotsForPack(setBoxRef, {
+      excludeBoxNumber: boxNum,
+      includePending: false,
+      includeSoldOut: false
+    })[0] || null;
+    if (duplicateActive) {
+      sfx.alert();
+      showToast(`⚠️ Pack #${formatDisplayPackNumber(realPackNumber)} is already active in Box #${duplicateActive.boxNumber}. Duplicate active assignment prevented.`, 'error');
+      return false;
+    }
+
+    // Resolve and validate Opening Ticket # BEFORE mutating slot when assigning a pack during End Shift
+    const closingPos = (validTicketNum !== null && !isNaN(validTicketNum)) ? validTicketNum : 0;
+    const openInputEl = document.getElementById('setBoxOpenTicketInput');
+    const openRowVisible = Boolean(document.getElementById('setBoxOpenTicketRow')?.style.display !== 'none');
+    const openInputRaw = (openInputEl && state.shiftStatus === 'SCANNING_END_SHIFT') ? openInputEl.value.trim() : '';
+    const explicitOpen = (openInputRaw !== '' && !isNaN(parseInt(openInputRaw, 10))) ? parseInt(openInputRaw, 10) : null;
+    const matchingSafeItem = (state.inStockInventory || []).find(p =>
+      p && p.packNumber && (p.boxNumber === null || p.boxNumber === undefined) && isSamePhysicalPackInStore(p, setBoxRef, resJur)
+    );
+    const safeOpeningPos = matchingSafeItem
+      ? (matchingSafeItem.startTicket !== undefined && matchingSafeItem.startTicket !== null
+        ? Number(matchingSafeItem.startTicket)
+        : (matchingSafeItem.currentTicket !== undefined && matchingSafeItem.currentTicket !== null
+          ? Number(matchingSafeItem.currentTicket)
+          : (matchingSafeItem.position !== undefined && matchingSafeItem.position !== '' && !isNaN(parseInt(matchingSafeItem.position, 10)) ? parseInt(matchingSafeItem.position, 10) : null)))
+      : null;
+    const stagedOpeningPos = (window.__activatingEndShiftSlot && window.__activatingEndShiftSlot.startTicket !== undefined && window.__activatingEndShiftSlot.startTicket !== null)
+      ? Number(window.__activatingEndShiftSlot.startTicket)
+      : null;
+    if (
+      !restorePack &&
+      state.shiftStatus === 'SCANNING_END_SHIFT' &&
+      explicitOpen === null &&
+      stagedOpeningPos === null &&
+      safeOpeningPos === null &&
+      (openRowVisible || (closingPos > 0 && closingPos < packSize - 1))
+    ) {
+      sfx.alert?.();
+      showToast('Please enter the Opening Ticket # before continuing.', 'error');
+      if (openInputEl) {
+        openInputEl.style.borderColor = '#ef4444';
+        openInputEl.focus();
+      }
+      return false;
+    }
+
     const effectiveSecCode = securityCode || (parsed && parsed.securityCode) || null;
     if (effectiveSecCode) {
       slot.securityCode = effectiveSecCode;
@@ -12268,27 +12367,12 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       ...(effectiveSecCode ? { securityCode: effectiveSecCode } : {})
     };
 
-    const setBoxJur = pendingSetBoxJurisdiction || parsed?.jurisdiction || state.lotteryJurisdiction;
-    const setBoxGameNum = (parsed && parsed.gameNumber) ? parsed.gameNumber : (matchedCustomGame?.barcodePrefix || game?.barcodePrefix || detectedGame?.barcodePrefix || restorePack?.barcodePrefix || '');
-    const setBoxRef = buildPackIdentityRef(parsed || restorePack, realPackNumber, setBoxGameNum, setBoxJur);
     if (restorePack || !slot.packNumber || !isSamePhysicalPackInStore(slot, setBoxRef, setBoxJur)) {
       slot.scannedBarcodes = [barcodeRecord];
     } else {
       slot.scannedBarcodes.push(barcodeRecord);
     }
     slot.ticketsInBox = slot.scannedBarcodes.length;
-
-    // Duplicate active assignment prevention (Section 7 & 9.13)
-    const duplicateActive = findConflictingSlotsForPack(setBoxRef, {
-      excludeBoxNumber: boxNum,
-      includePending: false,
-      includeSoldOut: false
-    })[0] || null;
-    if (duplicateActive) {
-      sfx.alert();
-      showToast(`⚠️ Pack #${formatDisplayPackNumber(realPackNumber)} is already active in Box #${duplicateActive.boxNumber}. Duplicate active assignment prevented.`, 'error');
-      return false;
-    }
 
     // Restore sold-out pack vs brand new activation
     if (restorePack) {
@@ -12359,7 +12443,6 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       slot.price = finalPrice;
       slot.packNumber = realPackNumber;
       slot.packSize = packSize;
-      const resJur = activeEng.jurisdiction;
       slot.jurisdiction = resJur;
       if (resJur === 'SC') {
         if (parsed?.packCost != null) slot.packCost = Number(parsed.packCost);
@@ -12370,25 +12453,6 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       slot.packCombined = (resJur === 'SC' && slot.checkDigit) ? `${slot.basePackNumber}-${slot.checkDigit}` : realPackNumber;
       // Store barcodePrefix for cross-game verification during scanning
       slot.barcodePrefix = (parsed && parsed.gameNumber) ? parsed.gameNumber : (matchedCustomGame && matchedCustomGame.barcodePrefix ? matchedCustomGame.barcodePrefix : (game && game.barcodePrefix ? game.barcodePrefix : ''));
-      // Preserve opening ticket position for Safe/staged replacement packs (e.g. Boxes 8 & 38)
-      // rather than overwriting startTicket with the scanned closing position.
-      const closingPos = (validTicketNum !== null && !isNaN(validTicketNum)) ? validTicketNum : 0;
-      const openInputEl = document.getElementById('setBoxOpenTicketInput');
-      const openInputRaw = (openInputEl && state.shiftStatus === 'SCANNING_END_SHIFT') ? openInputEl.value.trim() : '';
-      const explicitOpen = (openInputRaw !== '' && !isNaN(parseInt(openInputRaw, 10))) ? parseInt(openInputRaw, 10) : null;
-      const matchingSafeItem = (state.inStockInventory || []).find(p =>
-        p && p.packNumber && isSamePhysicalPackInStore(p, setBoxRef, resJur)
-      );
-      const safeOpeningPos = matchingSafeItem
-        ? (matchingSafeItem.startTicket !== undefined && matchingSafeItem.startTicket !== null
-          ? Number(matchingSafeItem.startTicket)
-          : (matchingSafeItem.currentTicket !== undefined && matchingSafeItem.currentTicket !== null
-            ? Number(matchingSafeItem.currentTicket)
-            : (matchingSafeItem.position !== undefined && matchingSafeItem.position !== '' && !isNaN(parseInt(matchingSafeItem.position, 10)) ? parseInt(matchingSafeItem.position, 10) : null)))
-        : null;
-      const stagedOpeningPos = (window.__activatingEndShiftSlot && window.__activatingEndShiftSlot.startTicket !== undefined && window.__activatingEndShiftSlot.startTicket !== null)
-        ? Number(window.__activatingEndShiftSlot.startTicket)
-        : null;
       const chosenStart = explicitOpen !== null
         ? explicitOpen
         : (state.shiftStatus === 'SCANNING_END_SHIFT' && stagedOpeningPos !== null
@@ -12474,7 +12538,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           statusLabel: 'In stock',
           statusBadgeClass: 'badge-in-stock',
           boxNumber: boxNum,
+          startTicket: slot.startTicket,
+          currentTicket: slot.currentTicket,
           position: String(slot.currentTicket ?? 0).padStart(3, '0'),
+          ...(typeof slot.isCountdown === 'boolean' ? { isCountdown: slot.isCountdown } : {}),
           receivedDate: (idx >= 0 && state.inStockInventory[idx].receivedDate) ? state.inStockInventory[idx].receivedDate : new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
         };
         if (idx >= 0) {

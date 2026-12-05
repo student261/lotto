@@ -184,10 +184,14 @@ async function run() {
     await realClick('#btnCancelTicketDetails');
     assert(unknownRes.detailsOpenUnknown && unknownRes.activeCountAfterUnknown === 1, 'Unknown ticket during End Shift opens details modal without auto-activating');
 
-    // Real scan of new pack 1904-0025565-026 during End Shift -> opens Set Box modal -> assign Box 12 (stages with Activate button, no auto-activate)
+    // Real scan of new pack 1904-0025565-026 during End Shift -> opens Set Box modal -> require Opening # before staging Box 12
     await scanBarcodeViaKeyboard('1904-0025565-026');
     const setBoxOpenedOnScan = await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`);
     await evalJs(`(() => { const bi = document.getElementById('setBoxNumberInput'); if (bi) bi.value = '12'; })()`);
+    await realClick('#btnSetBoxConfirm');
+    const blockedBlankOpen = await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`);
+    assert(blockedBlankOpen, 'Blank Opening Ticket # blocks End Shift staging for pack not in Safe');
+    await evalJs(`(() => { const oi = document.getElementById('setBoxOpenTicketInput'); if (oi) oi.value = '0'; })()`);
     await realClick('#btnSetBoxConfirm');
     const stagedB = await evalJs(`(() => {
       const s12 = window.state.slots.find(s => s.boxNumber === 12);
