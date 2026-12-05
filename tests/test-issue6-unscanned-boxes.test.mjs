@@ -169,13 +169,13 @@ async function run() {
       };
     })()`);
     assert.equal(confirmModal.open, true);
-    assert.equal(confirmModal.subtitle, 'These boxes will be marked SOLD OUT.');
+    assert.equal(confirmModal.subtitle, 'Select only boxes that are SOLD OUT. Unchecked boxes stay active and unchanged.');
     assert.equal(confirmModal.count, '2');
     assert.equal(confirmModal.rows.length, 2);
     assert.ok(confirmModal.rows[0].includes('Box #4') && confirmModal.rows[0].includes('UNSCANNED BOX 4') && confirmModal.rows[0].includes('50 tickets'));
     assert.ok(confirmModal.rows[1].includes('Box #11') && confirmModal.rows[1].includes('UNSCANNED ZERO') && confirmModal.rows[1].includes('0 tickets'));
     assert.equal(confirmModal.step1Open, false);
-    console.log('  PASS: 1. Get Report lists unresolved unscanned Boxes 4 & 11 with ticket counts and exact confirmation text');
+    console.log('  PASS: 1. Get Report lists unresolved unscanned Boxes 4 & 11 with ticket counts and exact selective prompt');
 
     // Cancel keeps Boxes 4 & 11 ACTIVE
     const afterCancel = await evalJs(`(() => {
@@ -189,9 +189,10 @@ async function run() {
     assert.equal(afterCancel.b11, 'ACTIVE');
     console.log('  PASS: 2. Cancel preserves ACTIVE state');
 
-    // Re-trigger Get Report & confirm -> Step 1 shows preview "will be sold out" WITHOUT mutating boxes yet -> final confirm completes report -> stays SOLD_OUT into new shift
+    // Re-trigger Get Report, select Boxes 4 & 11 checkboxes explicitly, & confirm -> Step 1 shows preview "will be sold out" WITHOUT mutating boxes yet -> final confirm completes report -> stays SOLD_OUT into new shift
     await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
+      document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
       document.getElementById('btnUnscannedConfirmSoldOut')?.click();
     })()`);
 

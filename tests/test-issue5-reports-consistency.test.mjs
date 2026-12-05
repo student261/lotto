@@ -203,8 +203,9 @@ async function runBrowserE2E() {
       setSlot(4, { status: 'ACTIVE', gameId: '1898', barcodePrefix: '1898', gameName: 'CARRY BOX 4', price: 5, packSize: 60, packNumber: '0044001', startTicket: 5, currentTicket: 5, scannedInEndShift: false, declaredOutThere: true, endShiftResolution: 'CARRY_FORWARD', isCountdown: false });
       setSlot(5, { status: 'SOLD_OUT', isSoldOut: true, carriedOverSoldOut: true, gameId: '1417', barcodePrefix: '1417', gameName: 'PRIOR SO', price: 2, packSize: 150, packNumber: '0055001', startTicket: 0, currentTicket: 150, ticketsSold: 0, isCountdown: false });
 
-      // Confirm Box 2 unscanned -> Sold Out via Issue 6 flow, then close shift
+      // Select Box 2 unscanned checkbox explicitly -> Sold Out -> close shift
       document.getElementById('mainShiftActionBtn')?.click();
+      document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
       document.getElementById('btnUnscannedConfirmSoldOut')?.click();
       document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('confConfirmBtn')?.click();

@@ -5962,20 +5962,24 @@
         </div>
         <div class="check-close-header-text">
           <h2 class="check-close-title">Unscanned Active Boxes</h2>
-          <p class="check-close-subtitle" id="unscannedConfirmSubtitle" style="color: #b91c1c; font-weight: 700;">These boxes will be marked SOLD OUT.</p>
+          <p class="check-close-subtitle" id="unscannedConfirmSubtitle" style="color: #475569; font-weight: 600;">Select only boxes that are SOLD OUT. Unchecked boxes stay active and unchanged.</p>
         </div>
         <button type="button" class="modal-close-btn" id="closeUnscannedConfirmBtn" aria-label="Close" style="position: absolute; right: 0; top: 0; background: none; border: none; font-size: 1.5rem; color: #64748b; cursor: pointer; line-height: 1;">&times;</button>
       </div>
 
-      <div style="font-size: 0.85rem; color: #475569; margin-bottom: 10px;">
-        The following active boxes were not scanned and not resolved (<strong id="unscannedBoxesCount">0</strong>):
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+        <div style="font-size: 0.85rem; color: #475569;">
+          Unscanned &amp; unresolved active boxes (<strong id="unscannedBoxesCount">0</strong>) &bull;
+          <span id="unscannedSelectedSummary" style="font-weight: 700; color: #0f172a;">0 selected ($0.00)</span>
+        </div>
+        <button type="button" id="btnUnscannedToggleAll" style="background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 6px; cursor: pointer;">Select All</button>
       </div>
 
-      <div id="unscannedConfirmList" style="max-height: 260px; overflow-y: auto; border: 1.5px solid #fecaca; background: #fffafb; border-radius: 10px; padding: 8px 12px; margin-bottom: 16px;"></div>
+      <div id="unscannedConfirmList" style="max-height: 280px; overflow-y: auto; border: 1.5px solid #cbd5e1; background: #f8fafc; border-radius: 10px; padding: 6px 10px; margin-bottom: 16px;"></div>
 
       <div class="check-close-footer">
         <button type="button" class="btn-check-cancel" id="btnUnscannedCancel">Back to Scan</button>
-        <button type="button" class="btn-check-confirm" id="btnUnscannedConfirmSoldOut" style="background: #dc2626;">Confirm &amp; Mark Sold Out</button>
+        <button type="button" class="btn-check-confirm" id="btnUnscannedConfirmSoldOut" style="background: #dc2626;">Continue Without Sold Out (0)</button>
       </div>
     </div>
   </dialog>

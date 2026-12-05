@@ -186,6 +186,7 @@ async function run() {
 
     // 2. Confirm unscanned popup -> Step 1 clears stale manualEmptySlots (shows 61, NOT 60!), count 3, Step 2 shows $609.00 ($603 sold-out + $6 scanned)
     const modalsCheck = await evalJs(`(() => {
+      document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
       document.getElementById('btnUnscannedConfirmSoldOut')?.click();
       const emptyInputVal = document.getElementById('inputManualEmptySlots')?.value;
       const emptyLabel = document.getElementById('confEmptySlotsCount')?.textContent?.trim();

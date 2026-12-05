@@ -1000,6 +1000,10 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
+    const snapshotSlots = Array.isArray(h.slots) && h.slots.length > 0
+      ? h.slots
+      : (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : []);
+
     const [result] = await pool.query(query, [
       parseIntSafe(h.shiftNumber, 1),
       shiftDate,
@@ -1011,7 +1015,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       actualCash,
       expectedCash,
       overShort,
-      JSON.stringify(h.slots || []),
+      JSON.stringify(snapshotSlots),
       targetStoreId
     ]);
 
@@ -1037,8 +1041,8 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
         ]
       );
     }
-    if (Array.isArray(h.slots) && h.slots.length > 0) {
-      for (const s of h.slots) {
+    if (snapshotSlots.length > 0) {
+      for (const s of snapshotSlots) {
         // Skip empty, pending, or prior-shift carried sold-out dispenser boxes
         if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || s.status === 'PENDING_ACTIVATION' || s.isEmpty || s.carriedOverSoldOut || !s.gameName || s.gameName === 'Empty Slot') continue;
         // Skip if identical physical pack for this box already recorded in soldOutRows
@@ -1404,27 +1408,39 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
 
     const targetFile = getPosStateFilePath(storeId);
 
-    // Safety guard against uninitialized clients wiping active store data
+    // Safety guard against uninitialized blank clients wiping active store data,
+    // while ALWAYS preserving legitimate SHIFT_ENDED closes (even when all active boxes were marked SOLD_OUT)
     if (fs.existsSync(targetFile)) {
       try {
         const existingRaw = fs.readFileSync(targetFile, 'utf8');
         const existingObj = JSON.parse(existingRaw);
         const incomingActive = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
+        const incomingHasCommittedState = Boolean(
+          incomingActive > 0 ||
+          stateObj.shiftStatus === 'SHIFT_ENDED' ||
+          (stateObj.slots || []).some(s => s && s.status === 'SOLD_OUT' && s.packNumber) ||
+          (stateObj.soldOutThisShift || []).length > 0 ||
+          (stateObj.shiftHistory || []).length > 0 ||
+          (stateObj.inStockInventory || []).length > 0
+        );
         const existingActive = (existingObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
-        if (incomingActive === 0 && existingActive > 0 && !stateObj.__explicitWipe && !stateObj.dataCleared) {
+        if (incomingActive === 0 && !incomingHasCommittedState && existingActive > 0 && !stateObj.__explicitWipe && !stateObj.dataCleared) {
           return res.json({ success: true, storeId, message: 'Existing active dispenser state preserved (client uninitialized).' });
         }
       } catch (_) { }
     }
 
+    let diskWriteOk = false;
     try {
       fs.writeFileSync(targetFile, stateJson, 'utf8');
-
+      diskWriteOk = true;
     } catch (fsErr) {
       console.warn(`Warning writing ${targetFile}:`, fsErr.message);
     }
 
+    let dbWriteOk = true;
     if (isDbConnected && pool) {
+      dbWriteOk = false;
       try {
         await pool.query(
           `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
@@ -1439,9 +1455,18 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
           );
           await syncStateToNormalizedTables(stateObj, pool);
         }
+        dbWriteOk = true;
       } catch (dbErr) {
         console.warn('MySQL state sync warning:', dbErr.message);
       }
+    }
+
+    if ((isDbConnected && pool && !dbWriteOk) || !diskWriteOk) {
+      return res.status(500).json({
+        success: false,
+        storeId,
+        message: 'Failed to persist store POS state.'
+      });
     }
 
     res.json({ success: true, storeId, message: `Active dispensers and state synchronized for store ${storeId}!` });

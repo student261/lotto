@@ -2864,7 +2864,7 @@ export function shouldUseServerState(serverState, localState) {
   return serverTime >= localTime;
 }
 
-export function saveState(state, targetStoreId = null) {
+export function saveState(state, targetStoreId = null, options = {}) {
   const storeId = targetStoreId || (state && state.storeId) || getCurrentStoreId();
   if (state) {
     state.storeId = storeId;
@@ -2877,10 +2877,14 @@ export function saveState(state, targetStoreId = null) {
   const key = getStoreStorageKey(storeId);
   try {
     localStorage.setItem(key, JSON.stringify(state));
-    // Asynchronously synchronize state backup to backend
-    syncPOSStateToDB(state);
+    // Asynchronously synchronize state backup to backend unless caller coordinates sync explicitly
+    if (!options?.skipSync) {
+      syncPOSStateToDB(state);
+    }
+    return true;
   } catch (e) {
     console.error('Failed to save state to localStorage:', e);
+    return false;
   }
 }
 

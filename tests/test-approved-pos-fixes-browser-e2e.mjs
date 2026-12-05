@@ -187,7 +187,7 @@ async function run() {
     // Real scan of new pack 1904-0025565-026 during End Shift -> opens Set Box modal -> require Opening # before staging Box 12
     await scanBarcodeViaKeyboard('1904-0025565-026');
     const setBoxOpenedOnScan = await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`);
-    await evalJs(`(() => { const bi = document.getElementById('setBoxNumberInput'); if (bi) bi.value = '12'; })()`);
+    await evalJs(`(() => { const bi = document.getElementById('setBoxNumberInput'); if (bi) bi.value = '12'; const oi = document.getElementById('setBoxOpenTicketInput'); if (oi) { oi.value = ''; oi.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
     await realClick('#btnSetBoxConfirm');
     const blockedBlankOpen = await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`);
     assert(blockedBlankOpen, 'Blank Opening Ticket # blocks End Shift staging for pack not in Safe');
@@ -355,6 +355,9 @@ async function run() {
       subtitle: document.getElementById('unscannedConfirmSubtitle')?.textContent?.trim(),
       listText: document.getElementById('unscannedConfirmList')?.textContent || ''
     })`);
+    await evalJs(`(() => {
+      document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
+    })()`);
     await realClick('#btnUnscannedConfirmSoldOut');
     const step1Opened = await evalJs(`({
       modalOpen: Boolean(document.getElementById('endShiftConfirmModal')?.open),
@@ -392,7 +395,7 @@ async function run() {
     })()`);
     assert(batchCDRes.s8Start === 0 && batchCDRes.s8Curr === 24 && batchCDRes.s8Sold === 24, `Box 8 replacement pack preserves opening 0 -> closing 24 = 24 sold (got start=${batchCDRes.s8Start}, curr=${batchCDRes.s8Curr}, sold=${batchCDRes.s8Sold})`);
     assert(setupCD.card10Badge === 'SOLD OUT (0 sold)', `Box 10 SOLD_OUT displays on rack as SOLD OUT (0 sold) (got "${setupCD.card10Badge}")`);
-    assert(unscannedConfirmRes.modalOpen && unscannedConfirmRes.subtitle === 'These boxes will be marked SOLD OUT.' && unscannedConfirmRes.listText.includes('Box #9') && !step1Opened.hasCarryAllBtn && step1Opened.modalOpen && step1Opened.step1Visible && step2Visible && reportEnded,
+    assert(unscannedConfirmRes.modalOpen && unscannedConfirmRes.subtitle.includes('Select only boxes that are SOLD OUT') && unscannedConfirmRes.listText.includes('Box #9') && !step1Opened.hasCarryAllBtn && step1Opened.modalOpen && step1Opened.step1Visible && step2Visible && reportEnded,
       'Get Report prompts confirmation for unscanned Box 9, then completes Step 1 -> Step 2 -> Report');
     assert(batchCDRes.hasOldAndNew8, 'Shift report renders BOTH Box 8 old sold-out pack AND replacement pack (24 sold)');
     assert(batchCDRes.row9SoldOut, 'Confirmed unscanned Box 9 marked SOLD_OUT with 25 sold in Shift Report');

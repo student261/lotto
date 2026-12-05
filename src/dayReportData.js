@@ -714,6 +714,7 @@ export function getScreenDayReportData(state, options = {}) {
           boxes.push({
             box: b,
             pack: sp.packNumber,
+            gameNumber: sp.barcodePrefix || '',
             game: gTitle,
             name: gTitle,
             open: String(sp.startTicket || 0).padStart(3, '0'),
@@ -756,6 +757,7 @@ export function getScreenDayReportData(state, options = {}) {
           boxes.push({
             box: b,
             pack: latestSlotForBox.packNumber,
+            gameNumber: latestSlotForBox.barcodePrefix || '',
             game: gTitle,
             name: gTitle,
             open: String(latestSlotForBox.startTicket || 0).padStart(3, '0'),
@@ -820,6 +822,7 @@ export function getScreenDayReportData(state, options = {}) {
           boxes.push({
             box: b,
             pack: lastSlot.packNumber,
+            gameNumber: lastSlot.barcodePrefix || '',
             game: gTitle,
             name: gTitle,
             open: String(openTix).padStart(3, '0'),
@@ -843,6 +846,7 @@ export function getScreenDayReportData(state, options = {}) {
           boxes.push({
             box: b,
             pack: latestSlotForBox.packNumber,
+            gameNumber: latestSlotForBox.barcodePrefix || '',
             game: gTitle,
             name: gTitle,
             open: String(latestSlotForBox.startTicket || 0).padStart(3, '0'),
@@ -1105,6 +1109,7 @@ export function getScreenDayReportData(state, options = {}) {
         boxes.push({
           box: b,
           pack: sp.packNumber,
+          gameNumber: sp.barcodePrefix || '',
           game: gTitle,
           name: gTitle,
           open: String(sp.startTicket || 0).padStart(3, '0'),
@@ -1144,6 +1149,7 @@ export function getScreenDayReportData(state, options = {}) {
       boxes.push({
         box: b,
         pack: slot.packNumber,
+        gameNumber: slot.barcodePrefix || '',
         game: gTitle,
         name: gTitle,
         open: String(slot.startTicket || 0).padStart(3, '0'),
@@ -1198,6 +1204,7 @@ export function getScreenDayReportData(state, options = {}) {
       boxes.push({
         box: b,
         pack: slot.packNumber,
+        gameNumber: slot.barcodePrefix || '',
         game: gTitle,
         name: gTitle,
         open: String(openTix).padStart(3, '0'),
@@ -1221,6 +1228,7 @@ export function getScreenDayReportData(state, options = {}) {
       boxes.push({
         box: b,
         pack: slot.packNumber,
+        gameNumber: slot.barcodePrefix || '',
         game: gTitle,
         name: gTitle,
         open: String(slot.startTicket || 0).padStart(3, '0'),

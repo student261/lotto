@@ -57,6 +57,9 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   const activeSoldSlots = (state?.slots || []).filter(s => s && isBoxActive(s));
 
   activeSoldSlots.forEach(s => {
+    const isEndShiftOrClosed = state?.shiftStatus === 'SCANNING_END_SHIFT' || state?.shiftStatus === 'SHIFT_ENDED';
+    if (isEndShiftOrClosed && !s.scannedInEndShift && !(s.ticketsSold > 0)) return;
+    if (s.declaredOutThere || s.endShiftResolution === 'CARRY_FORWARD') return;
     const sold = calculateSlotSoldTickets(s);
     if (sold <= 0 && !(s.scannedBarcodes && s.scannedBarcodes.length > 0)) return;
     const price = Number(s.price) || 1;

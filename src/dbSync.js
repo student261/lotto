@@ -161,13 +161,16 @@ export async function saveShiftReportToDB(shiftData) {
  */
 let syncDebounceTimer = null;
 export async function syncPOSStateToDB(state, immediate = false) {
-  if (!state) return;
+  if (!state) return { ok: false, offline: false, status: 400, error: 'Missing state' };
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
 
   const storeId = state.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
 
   const doSync = async () => {
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { ok: false, offline: true, error: 'Browser offline' };
+      }
       const headers = getAuthHeaders({ 'x-store-id': storeId });
       const body = JSON.stringify({ storeId, state });
       const res = await fetch(`/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
@@ -180,9 +183,19 @@ export async function syncPOSStateToDB(state, immediate = false) {
       });
       if (res.status === 403) {
         await handleStoreAccessForbidden(res);
+        const errData = await res.clone().json().catch(() => null);
+        return { ok: false, offline: false, status: 403, error: errData?.message || 'Store access denied' };
       }
+      if (res.status === 502 || res.status === 504) {
+        return { ok: false, offline: true, status: res.status, error: 'Backend server unreachable' };
+      }
+      if (!res.ok) {
+        const errData = await res.clone().json().catch(() => null);
+        return { ok: false, offline: false, status: res.status, error: errData?.message || errData?.error || `Server error (${res.status})` };
+      }
+      return { ok: true, offline: false, status: res.status };
     } catch (e) {
-      // Silently fail if DB offline
+      return { ok: false, offline: true, error: e?.message || 'Network offline' };
     }
   };
 
@@ -191,7 +204,8 @@ export async function syncPOSStateToDB(state, immediate = false) {
     return doSync();
   }
 
-  syncDebounceTimer = setTimeout(doSync, 1000);
+  syncDebounceTimer = setTimeout(() => { void doSync(); }, 1000);
+  return { ok: true, queued: true };
 }
 
 /**

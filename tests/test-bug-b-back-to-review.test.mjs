@@ -149,6 +149,7 @@ async function run() {
     const afterUnscannedConfirm = await evalJs(`(() => {
       const initialBtnText = document.getElementById('mainShiftActionBtn')?.textContent?.replace(/\\s+/g, ' ').trim();
       document.getElementById('mainShiftActionBtn')?.click();
+      document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
       document.getElementById('btnUnscannedConfirmSoldOut')?.click();
       const s1 = window.state.slots.find(s => s.boxNumber === 1);
       const s2 = window.state.slots.find(s => s.boxNumber === 2);
@@ -208,6 +209,7 @@ async function run() {
     // 3. Re-open, go to Step 2, close with X button -> still leaves everything ACTIVE and unscanned
     const afterCloseX = await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
+      document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
       document.getElementById('btnUnscannedConfirmSoldOut')?.click();
       document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('closeEndShiftConfirmBtn')?.click();
@@ -230,6 +232,7 @@ async function run() {
     // 4. Final Confirm -> NOW marks Boxes 1, 2, 4 as SOLD_OUT cleanly and persists across New Shift
     await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
+      document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
       document.getElementById('btnUnscannedConfirmSoldOut')?.click();
       document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('confConfirmBtn')?.click();

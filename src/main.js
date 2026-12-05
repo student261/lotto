@@ -7658,6 +7658,57 @@ export function markEndShiftSlotSoldOut(slot) {
   return slot.ticketsSold;
 }
 
+function updateUnscannedSelectionSummary() {
+  const listEl = document.getElementById('unscannedConfirmList');
+  if (!listEl) return;
+  const rows = Array.from(listEl.querySelectorAll('.unscanned-confirm-row'));
+  let selectedCount = 0;
+  let selectedAmount = 0;
+
+  rows.forEach((row) => {
+    const cb = row.querySelector('.unscanned-select-cb');
+    const isChecked = Boolean(cb && cb.checked);
+    const badge = row.querySelector('.unscanned-row-status-badge');
+    if (isChecked) {
+      selectedCount++;
+      selectedAmount += Number(row.dataset.previewAmount || 0) || 0;
+      row.style.background = '#fef2f2';
+      row.style.borderColor = '#fecaca';
+      if (badge) {
+        badge.textContent = 'SOLD OUT';
+        badge.style.background = '#fee2e2';
+        badge.style.color = '#dc2626';
+      }
+    } else {
+      row.style.background = '#ffffff';
+      row.style.borderColor = '#e2e8f0';
+      if (badge) {
+        badge.textContent = 'Keep ACTIVE';
+        badge.style.background = '#f1f5f9';
+        badge.style.color = '#64748b';
+      }
+    }
+  });
+
+  const totalCount = rows.length;
+  const remaining = Math.max(0, totalCount - selectedCount);
+  const summaryEl = document.getElementById('unscannedSelectedSummary');
+  if (summaryEl) {
+    summaryEl.textContent = `${selectedCount} of ${totalCount} selected ($${selectedAmount.toFixed(2)}) · ${remaining} kept ACTIVE`;
+    summaryEl.style.color = selectedCount > 0 ? '#dc2626' : '#0f172a';
+  }
+  const toggleBtn = document.getElementById('btnUnscannedToggleAll');
+  if (toggleBtn) {
+    toggleBtn.textContent = (totalCount > 0 && selectedCount === totalCount) ? 'Clear All' : 'Select All';
+  }
+  const confirmBtn = document.getElementById('btnUnscannedConfirmSoldOut');
+  if (confirmBtn) {
+    confirmBtn.textContent = selectedCount > 0
+      ? `Confirm Selected Sold Out (${selectedCount})`
+      : 'Continue Without Sold Out (0)';
+  }
+}
+
 function openEndShiftUnscannedConfirmModal(unscannedSlots) {
   const modal = document.getElementById('endShiftUnscannedConfirmModal');
   const listEl = document.getElementById('unscannedConfirmList');
@@ -7668,30 +7719,72 @@ function openEndShiftUnscannedConfirmModal(unscannedSlots) {
     return;
   }
 
+  const currentSid = getCurrentStoreId();
+  const activeJur = state.lotteryJurisdiction || ensureActiveStoreEngine({ silent: true })?.jurisdiction || null;
   if (countEl) countEl.textContent = String(unscannedSlots.length);
   listEl.innerHTML = '';
+
   unscannedSlots.forEach((slot) => {
     const { sold, amount } = previewEndShiftSlotSoldOut(slot);
-    const row = document.createElement('div');
+    const packStr = formatStorePackNumber(slot, '', slot.jurisdiction || activeJur, currentSid) || formatDisplayPackNumber(slot, '---');
+    const gameNumStr = slot.barcodePrefix ? `Game ${slot.barcodePrefix} · ` : '';
+    const openStr = String(slot.startTicket !== undefined && slot.startTicket !== null ? slot.startTicket : 0).padStart(3, '0');
+    const currStr = String(slot.currentTicket !== undefined && slot.currentTicket !== null ? slot.currentTicket : 0).padStart(3, '0');
+
+    const row = document.createElement('label');
     row.className = 'unscanned-confirm-row';
     row.setAttribute('data-box', String(slot.boxNumber || ''));
-    row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid #fee2e2; font-size:0.86rem;';
+    row.dataset.previewAmount = String(amount);
+    row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; margin-bottom:6px; border:1px solid #e2e8f0; border-radius:8px; background:#ffffff; cursor:pointer; font-size:0.85rem;';
 
-    const left = document.createElement('span');
+    const leftWrap = document.createElement('span');
+    leftWrap.style.cssText = 'display:flex; align-items:flex-start; gap:10px; min-width:0;';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'unscanned-select-cb';
+    cb.checked = false;
+    cb.setAttribute('data-box', String(slot.boxNumber || ''));
+    cb.style.cssText = 'width:18px; height:18px; margin-top:2px; accent-color:#dc2626; cursor:pointer; flex-shrink:0;';
+    cb.addEventListener('change', updateUnscannedSelectionSummary);
+
+    const infoWrap = document.createElement('span');
+    infoWrap.style.cssText = 'display:flex; flex-direction:column; gap:2px; min-width:0;';
+    const titleLine = document.createElement('span');
     const strongBox = document.createElement('strong');
     strongBox.textContent = `Box #${slot.boxNumber}`;
-    left.appendChild(strongBox);
-    left.appendChild(document.createTextNode(` \u00b7 ${cleanGameTitle(slot.gameName || 'Lottery Pack')}`));
+    titleLine.appendChild(strongBox);
+    titleLine.appendChild(document.createTextNode(` \u00b7 ${gameNumStr}${cleanGameTitle(slot.gameName || 'Lottery Pack')}`));
 
-    const right = document.createElement('span');
-    right.style.cssText = 'color:#dc2626; font-weight:700; white-space:nowrap;';
-    right.textContent = `${sold} ticket${sold === 1 ? '' : 's'} ($${amount.toFixed(2)})`;
+    const subLine = document.createElement('span');
+    subLine.style.cssText = 'font-size:0.76rem; color:#64748b; font-family:monospace;';
+    subLine.textContent = `Pack ${packStr} · Open #${openStr} · Curr #${currStr} · $${Number(slot.price || 0)}`;
 
-    row.appendChild(left);
-    row.appendChild(right);
+    infoWrap.appendChild(titleLine);
+    infoWrap.appendChild(subLine);
+    leftWrap.appendChild(cb);
+    leftWrap.appendChild(infoWrap);
+
+    const rightWrap = document.createElement('span');
+    rightWrap.style.cssText = 'display:flex; flex-direction:column; align-items:flex-end; gap:3px; flex-shrink:0;';
+
+    const rightAmt = document.createElement('span');
+    rightAmt.style.cssText = 'color:#dc2626; font-weight:700; white-space:nowrap;';
+    rightAmt.textContent = `${sold} ticket${sold === 1 ? '' : 's'} ($${amount.toFixed(2)})`;
+
+    const badge = document.createElement('span');
+    badge.className = 'unscanned-row-status-badge';
+    badge.style.cssText = 'font-size:0.71rem; font-weight:700; padding:2px 7px; border-radius:999px; background:#f1f5f9; color:#64748b;';
+    badge.textContent = 'Keep ACTIVE';
+
+    rightWrap.appendChild(rightAmt);
+    rightWrap.appendChild(badge);
+    row.appendChild(leftWrap);
+    row.appendChild(rightWrap);
     listEl.appendChild(row);
   });
 
+  updateUnscannedSelectionSummary();
   sfx.alert();
   modal.showModal();
 }
@@ -8061,6 +8154,93 @@ function parseExplicitCurrencyInput(val, fallback = 0) {
   return isNaN(num) ? fallback : num;
 }
 
+function completeEndShiftCloseUI() {
+  const modal = document.getElementById('endShiftConfirmModal');
+  if (modal && modal.open) modal.close();
+
+  renderHeaderAndMetrics();
+  renderDispenserRack();
+  renderSlotsRibbon();
+  renderShiftClosedReportPreview();
+  if (typeof renderHistoryView === 'function') renderHistoryView();
+  if (typeof renderDailyReportTab === 'function') renderDailyReportTab();
+  if (typeof renderDayReportView === 'function') renderDayReportView();
+  sfx.success();
+}
+
+function rollbackEndShiftClose(snapshot, errMsg = 'Could not save shift close. Changes were rolled back.') {
+  if (snapshot) {
+    state.slots = JSON.parse(JSON.stringify(snapshot.slots || []));
+    state.soldOutThisShift = JSON.parse(JSON.stringify(snapshot.soldOutThisShift || []));
+    state.shiftStatus = snapshot.shiftStatus || 'SCANNING_END_SHIFT';
+    state.shiftEndedAt = snapshot.shiftEndedAt || null;
+    state.__viewingShiftReport = Boolean(snapshot.viewingShiftReport);
+    state.onlineSales = snapshot.onlineSales;
+    state.onlineCashes = snapshot.onlineCashes;
+    state.cashes = snapshot.cashes;
+    if (snapshot.pendingServerSync) state.pendingServerSync = true;
+    else delete state.pendingServerSync;
+    pendingUnscannedSoldOutBoxes = Array.isArray(snapshot.pendingUnscanned) ? [...snapshot.pendingUnscanned] : [];
+    saveState(state, null, { skipSync: true });
+  }
+
+  const secShiftReport = document.getElementById('shiftClosedReportSection');
+  if (secShiftReport && !snapshot?.viewingShiftReport) secShiftReport.style.display = 'none';
+  if (!snapshot?.viewingShiftReport) {
+    document.getElementById('viewSellCounter')?.classList.remove('shift-ended-mode');
+  }
+  renderHeaderAndMetrics();
+  renderDispenserRack();
+  renderSlotsRibbon();
+  if (typeof renderHistoryView === 'function') renderHistoryView();
+  if (typeof renderDailyReportTab === 'function') renderDailyReportTab();
+  if (typeof renderDayReportView === 'function') renderDayReportView();
+  sfx.alert?.();
+  showToast(errMsg, 'error', 'Shift close not saved — all box statuses restored');
+}
+
+async function finalizeEndShiftServerSync(snapshot, { renderOnFinish = false, commitPayload = null } = {}) {
+  const applyLocalAndFinish = (isPendingSync) => {
+    state.shiftStatus = 'SHIFT_ENDED';
+    state.__viewingShiftReport = true;
+    state.shiftEndedAt = commitPayload?.shiftEndedAt || state.shiftEndedAt || new Date().toISOString();
+    if (isPendingSync) {
+      state.pendingServerSync = true;
+    } else if (state.pendingServerSync) {
+      delete state.pendingServerSync;
+    }
+    const saved = saveState(state, null, { skipSync: true });
+    if (!saved) {
+      rollbackEndShiftClose(snapshot, 'Failed to save shift close to browser storage. Changes were rolled back.');
+      return false;
+    }
+    if (renderOnFinish) completeEndShiftCloseUI();
+    return true;
+  };
+
+  try {
+    const syncRes = await syncPOSStateToDB(commitPayload || state, true);
+    if (syncRes && syncRes.ok) {
+      if (!applyLocalAndFinish(false)) return { ok: false };
+      return { ok: true };
+    }
+    if (syncRes && syncRes.offline) {
+      if (!applyLocalAndFinish(true)) return { ok: false, offline: true };
+      showToast('Shift closed locally. Server offline — synchronization is pending.', 'warning', 'Saved in browser storage');
+      return { ok: true, offline: true, pendingSync: true };
+    }
+    rollbackEndShiftClose(
+      snapshot,
+      syncRes?.error ? `Shift close failed: ${syncRes.error}` : 'Server error saving shift close. Changes were rolled back.'
+    );
+    return { ok: false, offline: false, error: syncRes?.error };
+  } catch (err) {
+    if (!applyLocalAndFinish(true)) return { ok: false, offline: true };
+    showToast('Shift closed locally. Server synchronization is pending.', 'warning', 'Saved in browser storage');
+    return { ok: true, offline: true, pendingSync: true };
+  }
+}
+
 export function executeEndShiftFinalReportWorkflow() {
   if (_isGeneratingEndShiftReport) return;
   _isGeneratingEndShiftReport = true;
@@ -8087,9 +8267,15 @@ export function executeEndShiftFinalReportWorkflow() {
     : 'Generating Georgia Lottery Report...';
 
   // 4. Display calculating animation; execute report generation only on completion
-  showCalculatingSpinner('Calculating', reportSubtext, () => {
+  showCalculatingSpinner('Calculating', reportSubtext, async () => {
     try {
-      confirmEndShift();
+      const closeRes = confirmEndShift({ deferReportRender: true, skipRemoteSync: true, deferStatusUntilSynced: true });
+      if (closeRes && closeRes.ok && closeRes.preCloseSnapshot) {
+        await finalizeEndShiftServerSync(closeRes.preCloseSnapshot, {
+          renderOnFinish: true,
+          commitPayload: closeRes.commitPayload
+        });
+      }
     } finally {
       _isGeneratingEndShiftReport = false;
       if (btn) btn.disabled = false;
@@ -8097,7 +8283,25 @@ export function executeEndShiftFinalReportWorkflow() {
   }, 1200);
 }
 
-function confirmEndShift() {
+function confirmEndShift(options = {}) {
+  const { deferReportRender = false, skipRemoteSync = false, deferStatusUntilSynced = false } = options || {};
+  if (state.shiftStatus === 'SHIFT_ENDED') {
+    return { ok: true, alreadyClosed: true };
+  }
+
+  const preCloseSnapshot = {
+    slots: JSON.parse(JSON.stringify(state.slots || [])),
+    soldOutThisShift: JSON.parse(JSON.stringify(state.soldOutThisShift || [])),
+    shiftStatus: state.shiftStatus,
+    shiftEndedAt: state.shiftEndedAt || null,
+    viewingShiftReport: Boolean(state.__viewingShiftReport),
+    onlineSales: state.onlineSales,
+    onlineCashes: state.onlineCashes,
+    cashes: state.cashes,
+    pendingServerSync: Boolean(state.pendingServerSync),
+    pendingUnscanned: [...pendingUnscannedSoldOutBoxes]
+  };
+
   const rawOnline = document.getElementById('inputManualOnlineSales')?.value ?? document.getElementById('confTerminalOnline')?.value ?? document.getElementById('terminalInputOnline')?.value;
   const rawOnlineCashes = document.getElementById('confTerminalOnlineCashes')?.value ?? document.getElementById('terminalInputOc')?.value;
   const rawCashes = document.getElementById('confTerminalCashes')?.value ?? document.getElementById('terminalInputCashes')?.value;
@@ -8105,17 +8309,16 @@ function confirmEndShift() {
   state.onlineCashes = parseExplicitCurrencyInput(rawOnlineCashes, state.onlineCashes || 0);
   state.cashes = parseExplicitCurrencyInput(rawCashes, state.cashes || 0);
 
-  // Commit any deferred unscanned boxes as SOLD OUT only when closing the shift
+  // Commit ONLY explicitly selected unscanned boxes as SOLD OUT when closing the shift
   const deferredToSellOut = getPendingUnscannedSlots();
   resetPendingUnscannedSoldOutBoxes();
   deferredToSellOut.forEach(slot => {
     markEndShiftSlotSoldOut(slot);
   });
 
-  // Transition shiftStatus to SHIFT_ENDED
-  state.shiftStatus = 'SHIFT_ENDED';
-  state.__viewingShiftReport = true;
-  state.shiftEndedAt = new Date().toISOString();
+  // Transition slots before persistence
+  const closedAtIso = new Date().toISOString();
+  state.shiftEndedAt = closedAtIso;
   if (Array.isArray(state.slots)) {
     state.slots.forEach(s => {
       if (isBoxActive(s)) {
@@ -8124,7 +8327,7 @@ function confirmEndShift() {
           s.previousShiftSold = s.ticketsSold;
           s.packCumulativeSold = (s.packCumulativeSoldBase || 0) + s.ticketsSold;
         } else {
-          // Untouched unscanned or manually declared out there:
+          // Unselected / untouched unscanned or manually declared out there:
           // Never calculate sold tickets, never invent sales, preserve pack cumulative sold
           s.ticketsSold = 0;
           s.previousShiftSold = 0;
@@ -8133,19 +8336,31 @@ function confirmEndShift() {
       }
     });
   }
-  saveState(state);
 
-  const modal = document.getElementById('endShiftConfirmModal');
-  if (modal && modal.open) modal.close();
+  state.shiftStatus = 'SHIFT_ENDED';
+  state.__viewingShiftReport = true;
+  const commitPayload = JSON.parse(JSON.stringify(state));
 
-  renderHeaderAndMetrics();
-  renderDispenserRack();
-  renderSlotsRibbon();
-  renderShiftClosedReportPreview();
-  if (typeof renderHistoryView === 'function') renderHistoryView();
-  if (typeof renderDailyReportTab === 'function') renderDailyReportTab();
-  if (typeof renderDayReportView === 'function') renderDayReportView();
-  sfx.success();
+  if (deferStatusUntilSynced) {
+    // Keep live shiftStatus un-closed until server/local persistence check completes cleanly
+    state.shiftStatus = preCloseSnapshot.shiftStatus;
+    state.__viewingShiftReport = preCloseSnapshot.viewingShiftReport;
+    return { ok: true, preCloseSnapshot, commitPayload };
+  }
+
+  const savedLocal = saveState(state, null, { skipSync: true });
+  if (!savedLocal) {
+    rollbackEndShiftClose(preCloseSnapshot, 'Shift close failed: unable to save local storage. No boxes were marked SOLD OUT.');
+    return { ok: false };
+  }
+
+  if (!deferReportRender) {
+    completeEndShiftCloseUI();
+  }
+  if (!skipRemoteSync) {
+    void finalizeEndShiftServerSync(preCloseSnapshot, { renderOnFinish: false, commitPayload });
+  }
+  return { ok: true, preCloseSnapshot, commitPayload };
 }
 
 function populateShiftReportBreakdown(prefix = '', customSales = null, customSold = null, customReport = null) {
@@ -8291,6 +8506,26 @@ if (typeof window !== 'undefined') {
   window.renderShiftClosedReportPreview = renderShiftClosedReportPreview;
 }
 
+function buildExcludedUnscannedReportRowHtml(box, slot, currencyPrefix = '', formattedPack = null) {
+  const packFormatted = formattedPack || formatDisplayPackNumber(slot, '');
+  const gameNumPrefix = slot?.barcodePrefix ? `#${slot.barcodePrefix} \u00b7 ` : '';
+  const openStr = String(slot?.startTicket !== undefined && slot?.startTicket !== null ? slot.startTicket : 0).padStart(3, '0');
+  const closeStr = String(slot?.currentTicket !== undefined && slot?.currentTicket !== null ? slot.currentTicket : 0).padStart(3, '0');
+  const priceText = `${currencyPrefix}${slot?.price ?? 1}`;
+  const totalText = `${currencyPrefix}0.00`;
+  return `
+    <tr style="opacity: 0.72; background-color: #f8fafc;">
+      <td style="font-weight:700;">${box}</td>
+      <td style="font-family:monospace;">${packFormatted}</td>
+      <td>${gameNumPrefix}${cleanGameTitle(slot?.gameName || 'Lottery Pack')} <span style="font-size:0.74rem; color:#64748b; font-weight:700;">(EXCLUDED &mdash; NOT SCANNED)</span></td>
+      <td class="td-rep-num">${openStr}</td>
+      <td class="td-rep-num">${closeStr}</td>
+      <td class="td-rep-num">${priceText}</td>
+      <td class="td-rep-num" style="color:#64748b; font-weight:600;">${totalText}</td>
+    </tr>
+  `;
+}
+
 function renderShiftClosedReportPreview() {
   const reportSec = document.getElementById('shiftClosedReportSection');
   if (!reportSec) return;
@@ -8366,11 +8601,12 @@ function renderShiftClosedReportPreview() {
       const rowStyle = isSold ? 'background-color: #fee2e2 !important; color: #991b1b !important; font-weight: 600;' : '';
       const badgeText = so.isReturned ? 'RETURNED' : (sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT');
       const badgeColor = so.isReturned ? '#b45309' : '#dc2626';
+      const gameNumPrefix = so.barcodePrefix ? `#${so.barcodePrefix} \u00b7 ` : '';
       rowsHtml += `
         <tr class="${rowClass}" style="${rowStyle}">
           <td style="font-weight:700;">${box}</td>
           <td style="font-family:monospace;">${formatDisplayPackNumber(so, '')}</td>
-          <td>${cleanGameTitle(so.gameName)} <span style="font-size:0.75rem; color:${badgeColor}; font-weight:700;">(${badgeText})</span></td>
+          <td>${gameNumPrefix}${cleanGameTitle(so.gameName)} <span style="font-size:0.75rem; color:${badgeColor}; font-weight:700;">(${badgeText})</span></td>
           <td class="td-rep-num">${startStr}</td>
           <td class="td-rep-num">${closeStr}</td>
           <td class="td-rep-num">${so.price || 1}</td>
@@ -8388,11 +8624,12 @@ function renderShiftClosedReportPreview() {
       const rowClass = 'row-sold';
       const rowStyle = 'background-color: #fee2e2 !important; color: #991b1b !important; font-weight: 600;';
       const soldLabel = sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT';
+      const gameNumPrefix = slot.barcodePrefix ? `#${slot.barcodePrefix} \u00b7 ` : '';
       rowsHtml += `
         <tr class="${rowClass}" style="${rowStyle}">
           <td style="font-weight:700;">${box}</td>
           <td style="font-family:monospace;">${formatDisplayPackNumber(slot, '')}</td>
-          <td>${cleanGameTitle(slot.gameName)} <span style="font-size:0.75rem; color:#dc2626; font-weight:700;">(${soldLabel})</span></td>
+          <td>${gameNumPrefix}${cleanGameTitle(slot.gameName)} <span style="font-size:0.75rem; color:#dc2626; font-weight:700;">(${soldLabel})</span></td>
           <td class="td-rep-num">${startStr}</td>
           <td class="td-rep-num">${closeStr}</td>
           <td class="td-rep-num">${slot.price || 1}</td>
@@ -8435,15 +8672,8 @@ function renderShiftClosedReportPreview() {
           </tr>
         `;
       } else {
-        rowsHtml += `
-          <tr style="opacity: 0.5;">
-            <td style="font-weight:700;">${box}</td>
-            <td></td>
-            <td class="td-rep-empty" colspan="5" style="color:#94a3b8; font-style:italic;">
-              EXCLUDED &mdash; NOT SCANNED
-            </td>
-          </tr>
-        `;
+        const packFormatted = formatStorePackNumber(slot, '', slot.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(slot, '');
+        rowsHtml += buildExcludedUnscannedReportRowHtml(box, slot, '', packFormatted);
       }
     } else if (boxSoldOuts.length === 0 && isBoxSoldOut(slot) && slot.carriedOverSoldOut) {
       rowsHtml += `
@@ -8553,6 +8783,7 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
         rows.push({
           boxNumber: boxNum,
           packNumber: so.packNumber || '',
+          gameNumber: so.barcodePrefix || '',
           gameName: so.gameName || 'Scratch Off',
           price: so.price || 0,
           startTicket: startNum,
@@ -17305,11 +17536,19 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       resetPendingUnscannedSoldOutBoxes();
       closeUnscannedModal();
     });
+    document.getElementById('btnUnscannedToggleAll')?.addEventListener('click', () => {
+      const checkboxes = Array.from(document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb'));
+      const allChecked = checkboxes.length > 0 && checkboxes.every(cb => cb.checked);
+      checkboxes.forEach((cb) => {
+        cb.checked = !allChecked;
+      });
+      updateUnscannedSelectionSummary();
+    });
     document.getElementById('btnUnscannedConfirmSoldOut')?.addEventListener('click', () => {
-      const unscannedSlots = getUnresolvedUnscannedActiveSlots();
-      pendingUnscannedSoldOutBoxes = unscannedSlots
-        .map(slot => Number(slot.boxNumber))
+      const checkedBoxes = Array.from(document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb:checked'))
+        .map(cb => Number(cb.getAttribute('data-box')))
         .filter(n => !isNaN(n));
+      pendingUnscannedSoldOutBoxes = Array.from(new Set(checkedBoxes));
       closeUnscannedModal();
       openEndShiftConfirmation();
     });
@@ -20802,11 +21041,12 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
                 `;
               } else {
                 const tagHtml = r.statusTag ? ` <span style="font-size:0.75rem;color:${r.isReturned ? '#b45309' : (r.isSoldOut ? '#dc2626' : '#b45309')};font-weight:700;">(${r.statusTag})</span>` : '';
+                const gameNumPrefix = r.gameNumber ? `#${r.gameNumber} \u00b7 ` : '';
                 rowsHtml += `
                   <tr>
                     <td style="font-weight:700;">${box}</td>
                     <td style="font-family:monospace;">${packFormatted}</td>
-                    <td>${cleanGameTitle(r.gameName)}${tagHtml}</td>
+                    <td>${gameNumPrefix}${cleanGameTitle(r.gameName)}${tagHtml}</td>
                     <td class="td-rep-num">${startStr}</td>
                     <td class="td-rep-num">${closeStr}</td>
                     <td class="td-rep-num">$${r.price || 1}</td>
@@ -20829,15 +21069,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
                 </tr>
               `;
             } else if (snapSlot && isBoxActive(snapSlot) && !snapSlot.scannedInEndShift && !snapSlot.declaredOutThere) {
-              rowsHtml += `
-                <tr style="opacity: 0.5;">
-                  <td style="font-weight:700;">${box}</td>
-                  <td></td>
-                  <td class="td-rep-empty" colspan="5" style="color:#94a3b8; font-style:italic;">
-                    EXCLUDED &mdash; NOT SCANNED
-                  </td>
-                </tr>
-              `;
+              const packFormatted = formatStorePackNumber(snapSlot, '', targetJur, currentSid) || formatDisplayPackNumber(snapSlot, '');
+              rowsHtml += buildExcludedUnscannedReportRowHtml(box, snapSlot, '$', packFormatted);
             } else if (snapSlot && isBoxPendingActivation(snapSlot)) {
               const packFormatted = formatStorePackNumber(snapSlot.packNumber || '', '', targetJur, currentSid) || formatDisplayPackNumber(snapSlot.packNumber || '', '');
               rowsHtml += `
@@ -21460,10 +21693,11 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         } else if (row.isSoldOut || row.isReturned) {
           tr.className = row.isReturned ? 'dr-row-returned' : 'dr-row-sold-out';
           const badgeTxt = row.soldLabel || (row.isReturned ? 'RETURNED' : (Number(row.sold) === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT'));
+          const gameNumLabel = row.gameNumber ? `#${row.gameNumber} \u00b7 ` : '';
           tr.innerHTML = `
             <td class="col-box">${row.box}</td>
             <td class="col-pack">${fmtPackCell(row.pack)}</td>
-            <td class="col-game">${row.game} <span class="dr-badge-sold-out">${badgeTxt}</span></td>
+            <td class="col-game">${gameNumLabel}${row.game} <span class="dr-badge-sold-out">${badgeTxt}</span></td>
             <td class="col-open">${row.open}</td>
             <td class="col-close">${row.close}</td>
             <td class="col-sold">${row.sold}</td>
@@ -21496,10 +21730,11 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           const statusBadge = row.soldLabel
             ? `<span style="margin-left:6px; font-size:0.72rem; font-weight:700; padding:2px 6px; border-radius:4px; background:${row.isDeclaredOutThere ? '#fef3c7' : '#f1f5f9'}; color:${row.isDeclaredOutThere ? '#b45309' : '#64748b'};">${row.soldLabel}</span>`
             : '';
+          const gameNumLabel = row.gameNumber ? `#${row.gameNumber} \u00b7 ` : '';
           tr.innerHTML = `
             <td class="col-box">${row.box}</td>
             <td class="col-pack">${fmtPackCell(row.pack)}</td>
-            <td class="col-game">${row.game} ${correctedBadge}${statusBadge}</td>
+            <td class="col-game">${gameNumLabel}${row.game} ${correctedBadge}${statusBadge}</td>
             <td class="col-open">${row.open}</td>
             <td class="col-close">${row.close}</td>
             <td class="col-sold">${row.sold}</td>
