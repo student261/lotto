@@ -10290,6 +10290,12 @@ export function handleActivateEndShiftSlot(slot) {
     return;
   }
 
+  if (!targetSlot.boxNumber) {
+    window.__activatingEndShiftSlot = null;
+    openSetBoxModal(barcode);
+    return;
+  }
+
   openSetTicketDetailsModal(barcode, targetSlot.pendingEndShiftEffectiveBarcode || matchingStock?.standardBarcode || barcode);
   if ((!setTicketDetailsModal || !setTicketDetailsModal.open) && (!setBoxModal || !setBoxModal.open)) {
     window.__activatingEndShiftSlot = null;
@@ -10727,18 +10733,29 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
 
   const eyebrowEl = document.getElementById('setTicketStepEyebrow');
   const btnAddStock = document.getElementById('btnTicketDetailsAddStock');
+  const actSummaryEl = document.getElementById('setTicketActivationSummary');
+  const actBoxEl = document.getElementById('setTicketActivationBoxDisplay');
+  const actOpenEl = document.getElementById('setTicketActivationOpenDisplay');
   const isEndShiftActivation = Boolean(window.__activatingEndShiftSlot && state.shiftStatus === 'SCANNING_END_SHIFT');
 
   if (isEndShiftActivation) {
-    if (eyebrowEl) eyebrowEl.textContent = 'END SHIFT · ACTIVATE TICKET';
-    if (headerSubtitle) headerSubtitle.textContent = 'Review ticket details. Click Add in Stock or Proceed to Box to activate.';
-    if (btnNext) btnNext.innerHTML = '<span>Proceed to Box</span> <span>&rarr;</span>';
-    if (btnAddStock) btnAddStock.style.display = 'inline-flex';
+    if (eyebrowEl) eyebrowEl.textContent = 'END SHIFT · CONFIRM ACTIVATION';
+    if (headerSubtitle) headerSubtitle.textContent = `Review details for Box #${activatingSlot.boxNumber} and confirm activation.`;
+    if (btnNext) btnNext.innerHTML = '<span>Confirm activation</span>';
+    if (btnAddStock) btnAddStock.style.display = 'none';
+    if (actBoxEl) actBoxEl.textContent = `#${activatingSlot.boxNumber}`;
+    if (actOpenEl) {
+      actOpenEl.textContent = (activatingSlot.startTicket !== undefined && activatingSlot.startTicket !== null)
+        ? `#${String(activatingSlot.startTicket).padStart(3, '0')}`
+        : '—';
+    }
+    if (actSummaryEl) actSummaryEl.style.display = 'flex';
   } else {
     if (eyebrowEl) eyebrowEl.textContent = 'NEW TICKET · ADD TO IN-STOCK';
     if (headerSubtitle) headerSubtitle.textContent = 'Check or set ticket details to add into In-Stock inventory.';
     if (btnNext) btnNext.innerHTML = '<span>Add to In-Stock</span> <span>&rarr;</span>';
     if (btnAddStock) btnAddStock.style.display = 'none';
+    if (actSummaryEl) actSummaryEl.style.display = 'none';
   }
 
   // Populate metadata line with clean 6-digit pack number
@@ -11069,9 +11086,190 @@ export function saveTicketDetailsToInStock() {
 }
 
 
+export function confirmEndShiftActivation() {
+  const activatingSlot = window.__activatingEndShiftSlot;
+  if (!activatingSlot || state.shiftStatus !== 'SCANNING_END_SHIFT') return false;
+  const targetSlot = (state.slots || []).find(s => Number(s.boxNumber) === Number(activatingSlot.boxNumber));
+  const barcode = pendingSetBoxBarcode || setTicketDetailsModal?.dataset.barcode || pendingNewTicketBarcode || targetSlot?.pendingEndShiftBarcode || '';
+  if (!targetSlot || !targetSlot.boxNumber) {
+    window.__activatingEndShiftSlot = null;
+    if (setTicketDetailsModal && setTicketDetailsModal.open) setTicketDetailsModal.close();
+    if (barcode) openSetBoxModal(barcode);
+    return false;
+  }
+
+  const nameInput = document.getElementById('setBoxGameNameInput');
+  const priceInput = document.getElementById('setBoxPriceInput');
+  const tixInput = document.getElementById('setBoxPackTicketsInput');
+  const activePill = document.querySelector('.set-box-price-pill.active');
+  const pillPrice = activePill ? parseFloat(activePill.getAttribute('data-price')) : Number(targetSlot.price || 1);
+  const customPrice = parseFloat(priceInput?.value);
+  const chosenPrice = (!isNaN(customPrice) && customPrice > 0) ? customPrice : (pillPrice || Number(targetSlot.price) || 1);
+  const std = getStandardPackDetails(chosenPrice);
+  const rawTixVal = tixInput?.value?.trim();
+  const hasExplicitPackSize = Boolean(rawTixVal && !isNaN(parseInt(rawTixVal, 10)) && parseInt(rawTixVal, 10) > 0);
+  const chosenPackSize = hasExplicitPackSize ? parseInt(rawTixVal, 10) : (Number(targetSlot.packSize) || std.packSize || 100);
+  const chosenName = cleanGameTitle(nameInput?.value?.trim() || pendingChosenName || targetSlot.gameName || 'Scratch-Off Game');
+
+  const activeEng = ensureActiveStoreEngine();
+  if (!activeEng) return false;
+  const actJur = activeEng.jurisdiction;
+  const parsed = barcode ? parseScAwareStoreBarcode(barcode, actJur) : null;
+  const realPackNumber = (actJur === 'GA' ? recoverSevenDigitPackFromSlot(targetSlot, state.customGames, actJur) : '')
+    || extractStorePackNumber(parsed, barcode, String(targetSlot.packNumber || ''), actJur, getCurrentStoreId(), getStoresList())
+    || String(targetSlot.packNumber || '');
+  const actRef = buildPackIdentityRef(parsed || targetSlot, realPackNumber, targetSlot.barcodePrefix || parsed?.gameNumber || '', actJur);
+
+  // Preserve staged opening # strictly (Issue 4: never default blank non-Safe mid-pack to closing ticket)
+  const stagedOpen = (targetSlot.startTicket !== undefined && targetSlot.startTicket !== null) ? Number(targetSlot.startTicket) : null;
+  const closingPos = (targetSlot.currentTicket !== undefined && targetSlot.currentTicket !== null) ? Number(targetSlot.currentTicket) : 0;
+  const matchingSafe = (state.inStockInventory || []).find(p =>
+    p && p.packNumber && (p.boxNumber === null || p.boxNumber === undefined) && isSamePhysicalPackInStore(p, actRef, actJur)
+  );
+  if (stagedOpen === null && !matchingSafe && closingPos > 0 && closingPos < chosenPackSize - 1) {
+    sfx.alert?.();
+    showToast('Please enter the Opening Ticket # before continuing.', 'error');
+    window.__activatingEndShiftSlot = null;
+    if (setTicketDetailsModal && setTicketDetailsModal.open) setTicketDetailsModal.close();
+    if (barcode) openSetBoxModal(barcode);
+    return false;
+  }
+
+  targetSlot.gameName = chosenName;
+  targetSlot.price = chosenPrice;
+  targetSlot.packSize = chosenPackSize;
+  const effectiveSecCode = pendingSetBoxSecurityCode || (parsed && parsed.securityCode) || targetSlot.securityCode || null;
+  if (effectiveSecCode) {
+    targetSlot.securityCode = effectiveSecCode;
+    targetSlot.startSecurityCode = effectiveSecCode;
+    targetSlot.currentSecurityCode = effectiveSecCode;
+  }
+  if (stagedOpen === null && matchingSafe) {
+    const safeOpen = matchingSafe.startTicket !== undefined && matchingSafe.startTicket !== null
+      ? Number(matchingSafe.startTicket)
+      : (matchingSafe.currentTicket !== undefined && matchingSafe.currentTicket !== null
+        ? Number(matchingSafe.currentTicket)
+        : (parseInt(matchingSafe.position, 10) || 0));
+    targetSlot.startTicket = safeOpen;
+    targetSlot.packStartTicket = safeOpen;
+  }
+
+  if (actJur === 'SC' && pendingScDetailsBaseline) {
+    persistManualScPackCorrection({
+      baseline: pendingScDetailsBaseline,
+      corrected: {
+        gameNumber: targetSlot.barcodePrefix || pendingScDetailsBaseline.gameNumber || '',
+        packNumber: realPackNumber || pendingScDetailsBaseline.packNumber || '',
+        checkDigit: targetSlot.checkDigit || '',
+        gameName: chosenName,
+        price: chosenPrice,
+        packSize: chosenPackSize
+      },
+      originalIdentity: pendingScDetailsBaseline.originalIdentity || resolveRecordOriginalScIdentity(targetSlot, parsed),
+      originalBarcode: pendingScDetailsBaseline.originalBarcode || barcode
+    });
+    pendingScDetailsBaseline = null;
+  } else if (actJur !== 'SC' && chosenName) {
+    if (!Array.isArray(state.customGames)) state.customGames = [];
+    const prefix = targetSlot.barcodePrefix || parsed?.gameNumber || '';
+    const hasGame = state.customGames.some(cg =>
+      (prefix && cg.barcodePrefix === prefix) ||
+      cleanGameTitle(cg.name).toLowerCase() === chosenName.toLowerCase()
+    );
+    if (!hasGame) {
+      state.customGames.push({
+        id: 'cg_' + Date.now(),
+        name: chosenName,
+        price: chosenPrice,
+        packSize: chosenPackSize,
+        barcodePrefix: prefix,
+        jurisdiction: actJur
+      });
+    }
+  }
+
+  targetSlot.needsActivation = false;
+  targetSlot.status = 'ACTIVE';
+  targetSlot.activatedThisShift = true;
+  targetSlot.daysActive = 1;
+  targetSlot.scannedInEndShift = true;
+  targetSlot.ticketsSold = calculateSlotSoldTickets(targetSlot);
+  targetSlot.soldBarcodes = [];
+  targetSlot.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  delete targetSlot.pendingEndShiftBarcode;
+  delete targetSlot.pendingEndShiftEffectiveBarcode;
+  delete targetSlot.pendingEndShiftParsed;
+  window.__activatingEndShiftSlot = null;
+
+  state.inventory = (state.inventory || []).filter(p => !isSamePhysicalPackInStore(p, actRef, actJur));
+  if (Array.isArray(state.inStockInventory)) {
+    state.inStockInventory = state.inStockInventory.filter(p => !isSamePhysicalPackInStore(p, actRef, actJur));
+  }
+  if (Array.isArray(state.pendingTickets)) {
+    const stdKey = parsed?.standardBarcode || barcode;
+    state.pendingTickets = state.pendingTickets.filter(pt =>
+      pt.barcode !== barcode && pt.barcode !== stdKey && !isSamePhysicalPackInStore(pt, actRef, actJur)
+    );
+  }
+  if (!state.inventoryBarcodes) state.inventoryBarcodes = {};
+  (targetSlot.scannedBarcodes || []).forEach(b => {
+    const code = typeof b === 'string' ? b : b.barcode;
+    if (code) {
+      state.inventoryBarcodes[code] = {
+        boxNumber: targetSlot.boxNumber,
+        barcode: code,
+        gameName: targetSlot.gameName,
+        price: targetSlot.price,
+        packNumber: realPackNumber,
+        scannedAt: (typeof b === 'object' && b.scannedAt) ? b.scannedAt : new Date().toISOString()
+      };
+    }
+  });
+  if (state.dataCleared) delete state.dataCleared;
+
+  const formattedDisplay = (parsed?.jurisdiction === 'SC' && parsed?.displayBarcode)
+    ? parsed.displayBarcode
+    : formatLotteryBarcode(barcode, state.customGames, effectiveSecCode, actJur);
+  state.lastScannedSlot = targetSlot.boxNumber;
+  bringBoxToVisibleRack(targetSlot.boxNumber);
+  state.lastScanData = {
+    barcode: formattedDisplay,
+    boxNumber: targetSlot.boxNumber,
+    gameName: chosenName,
+    price: chosenPrice,
+    packNumber: realPackNumber || '---',
+    ticketNumber: targetSlot.currentTicket || 0,
+    securityCode: effectiveSecCode,
+    action: 'ASSIGNED'
+  };
+  state.lastScannedBarcode = `[${formattedDisplay}] Box #${targetSlot.boxNumber}: $${Number(chosenPrice).toFixed(2)} · ${chosenName} (#${String(targetSlot.currentTicket || 0).padStart(3, '0')}${effectiveSecCode ? ' (' + effectiveSecCode + ')' : ''})`;
+
+  recordUndoAction({ type: 'ACTIVATION', boxNumber: targetSlot.boxNumber });
+  saveState(state);
+
+  if (setTicketDetailsModal && setTicketDetailsModal.open) {
+    setTicketDetailsModal.close();
+  }
+  if (setBoxModal && setBoxModal.open) {
+    setBoxModal.close();
+  }
+
+  sfx.success?.() || sfx.beep();
+  voice?.speakReadyToSell?.(targetSlot.boxNumber);
+  renderHeaderAndMetrics();
+  renderDispenserRack();
+  renderSlotsRibbon();
+  try {
+    if (typeof renderInventoryView === 'function') renderInventoryView();
+    if (typeof renderInventoryTable === 'function') renderInventoryTable();
+  } catch (_) {}
+  showToast(`✓ Box #${targetSlot.boxNumber} activated with ${chosenName}! Ready to sell.`, 'success');
+  return true;
+}
+
 export function handleTicketDetailsNextClick() {
   if (window.__activatingEndShiftSlot && state.shiftStatus === 'SCANNING_END_SHIFT') {
-    proceedToSetBoxStep();
+    confirmEndShiftActivation();
     return;
   }
   saveTicketDetailsToInStock();

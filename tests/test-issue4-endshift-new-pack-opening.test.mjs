@@ -245,19 +245,23 @@ async function run() {
     assert.ok(afterStage.oldPackSo && afterStage.oldPackSo.isSoldOut && afterStage.oldPackSo.ticketsSold === 30,
       `Old pack preserved as SOLD OUT with 30 sold (got ${JSON.stringify(afterStage.oldPackSo)})`);
 
-    // 3. Complete Activate -> Proceed to Box -> Confirm -> New pack shows 24 sold, Old pack stays SOLD OUT
+    // 3. Complete Activate directly -> Confirm activation (NO second Box number popup!) -> New pack shows 24 sold, Old pack stays SOLD OUT
     await realClick('.box-card[data-box="8"] .btn-card-activate');
+    const actModalCheck = await evalJs(`(() => ({
+      detailsOpen: Boolean(document.getElementById('setTicketDetailsModal')?.open),
+      setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
+      boxText: document.getElementById('setTicketActivationBoxDisplay')?.textContent?.trim(),
+      openText: document.getElementById('setTicketActivationOpenDisplay')?.textContent?.trim(),
+      btnText: document.getElementById('btnTicketDetailsNext')?.textContent?.trim()
+    }))()`);
+    assert.equal(actModalCheck.detailsOpen, true);
+    assert.equal(actModalCheck.setBoxOpen, false, 'Activate does NOT reopen Box number popup');
+    assert.equal(actModalCheck.boxText, '#8');
+    assert.equal(actModalCheck.openText, '#000');
+    assert.equal(actModalCheck.btnText, 'Confirm activation');
     await realClick('#btnTicketDetailsNext');
-    await sleep(450);
-
-    // Clearing Opening # during Activate step must also block continuing
-    await evalJs(`(() => { document.getElementById('setBoxOpenTicketInput').value = ''; })()`);
-    await realClick('#btnSetBoxConfirm');
-    const actBlankBlocked = await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`);
-    assert.equal(actBlankBlocked, true, 'Activate step also requires Opening Ticket # if cleared');
-
-    await evalJs(`(() => { document.getElementById('setBoxOpenTicketInput').value = '0'; })()`);
-    await realClick('#btnSetBoxConfirm');
+    await sleep(300);
+    assert.equal(await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`), false, 'Confirm activation finishes without Box number popup');
 
     // Run Get Report -> Step 1 -> Step 2 -> Finish & Generate Report
     await realClick('#mainShiftActionBtn');
@@ -310,8 +314,7 @@ async function run() {
     await realClick('#btnSetBoxConfirm');
     await realClick('.box-card[data-box="14"] .btn-card-activate');
     await realClick('#btnTicketDetailsNext');
-    await sleep(450);
-    await realClick('#btnSetBoxConfirm');
+    await sleep(300);
 
     const descRes = await evalJs(`(() => {
       const s14 = window.state.slots.find(s => s.boxNumber === 14);

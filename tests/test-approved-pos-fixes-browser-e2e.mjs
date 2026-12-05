@@ -210,15 +210,17 @@ async function run() {
     assert(stagedB.stagedStockCount === 1 && stagedB.stagedStockBox === 12,
       'Staging keeps one authoritative IN_STOCK record with boxNumber=12');
 
-    // Real mouse click on Activate -> must open Ticket Details activation popup
+    // Real mouse click on Activate -> must open Ticket Details confirmation popup (no second Box prompt!)
     const clickedAct = await realClick('.box-card[data-box="12"] .btn-card-activate');
     const actPopupState = await evalJs(`({
       detailsOpen: Boolean(document.getElementById('setTicketDetailsModal')?.open),
       reviewOpen: Boolean(document.getElementById('endShiftTicketReviewModal')?.open),
-      nextText: document.getElementById('btnTicketDetailsNext')?.textContent?.trim()
+      nextText: document.getElementById('btnTicketDetailsNext')?.textContent?.trim(),
+      boxText: document.getElementById('setTicketActivationBoxDisplay')?.textContent?.trim(),
+      openText: document.getElementById('setTicketActivationOpenDisplay')?.textContent?.trim()
     })`);
-    assert(clickedAct && actPopupState.detailsOpen && !actPopupState.reviewOpen && actPopupState.nextText?.includes('Proceed to Box'),
-      'Real click on Activate opens Ticket Details activation popup with Proceed to Box');
+    assert(clickedAct && actPopupState.detailsOpen && !actPopupState.reviewOpen && actPopupState.nextText === 'Confirm activation' && actPopupState.boxText === '#12' && actPopupState.openText === '#000',
+      'Real click on Activate opens direct Confirm activation popup showing Box #12 and Opening #000');
 
     // Click Cancel -> must close popup without activating pack or damaging staged inventory record
     await realClick('#btnCancelTicketDetails');
@@ -243,47 +245,39 @@ async function run() {
     const detailsFromReview = await evalJs(`Boolean(document.getElementById('setTicketDetailsModal')?.open && !document.getElementById('endShiftTicketReviewModal')?.open)`);
     assert(reviewHasActivate && detailsFromReview, 'Pending-activation review modal exposes Activate Pack button and opens Ticket Details popup');
 
-    // Edit ticket details -> Proceed to Box -> Set Box Cancel still keeps staged Box 12 intact
+    // Edit ticket details -> Cancel keeps staged Box 12 intact without reopening Box number popup
     await evalJs(`(() => {
       const nm = document.getElementById('setBoxGameNameInput');
       if (nm) nm.value = 'Edited 15XTRA';
     })()`);
-    await realClick('#btnTicketDetailsNext');
-    const step2FromDetails = await evalJs(`({
-      setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
-      preBox: document.getElementById('setBoxNumberInput')?.value
-    })`);
-    assert(step2FromDetails.setBoxOpen && step2FromDetails.preBox === '12',
-      'Proceed to Box opens box assignment modal pre-filled with Box 12');
-
-    const closedStep2 = await realClick('#closeSetBoxModalBtn');
+    await realClick('#btnCancelTicketDetails');
     const afterStep2Cancel = await evalJs(`(() => {
       const s12 = window.state.slots.find(s => s.boxNumber === 12);
       const stock = window.state.inStockInventory.filter(p => p.packNumber === '0025565');
       return {
+        detailsClosed: !document.getElementById('setTicketDetailsModal')?.open,
         setBoxClosed: !document.getElementById('setBoxModal')?.open,
         staleCleared: window.__activatingEndShiftSlot === null || window.__activatingEndShiftSlot === undefined,
         stillStaged: Boolean(s12?.needsActivation),
         stockIntact: stock.length === 1 && stock[0].boxNumber === 12
       };
     })()`);
-    assert(closedStep2 && afterStep2Cancel.setBoxClosed && afterStep2Cancel.staleCleared && afterStep2Cancel.stillStaged && afterStep2Cancel.stockIntact,
-      'Cancel/Close on Step 2 box assignment preserves staged Box 12 and IN_STOCK record');
+    assert(afterStep2Cancel.detailsClosed && afterStep2Cancel.setBoxClosed && afterStep2Cancel.staleCleared && afterStep2Cancel.stillStaged && afterStep2Cancel.stockIntact,
+      'Cancel on Confirm activation preserves staged Box 12 and IN_STOCK record');
 
-    // Complete activation via real clicks: Activate -> edit name -> Proceed to Box -> Confirm Box 12
+    // Complete activation via real clicks: Activate -> edit name -> Confirm activation (Box #12 activates directly)
     await realClick('.box-card[data-box="12"] .btn-card-activate');
     await evalJs(`(() => {
       const nm = document.getElementById('setBoxGameNameInput');
       if (nm) nm.value = 'Edited 15XTRA';
     })()`);
     await realClick('#btnTicketDetailsNext');
-    await sleep(450);
-    await realClick('#btnSetBoxConfirm');
     const completedActivation = await evalJs(`(() => {
       const s12 = window.state.slots.find(s => s.boxNumber === 12);
       const stock = window.state.inStockInventory.filter(p => p.packNumber === '0025565');
       const card12 = document.querySelector('.box-card[data-box="12"]');
       return {
+        detailsClosed: !document.getElementById('setTicketDetailsModal')?.open,
         setBoxClosed: !document.getElementById('setBoxModal')?.open,
         status: s12?.status,
         needsAct: Boolean(s12?.needsActivation),
@@ -293,7 +287,7 @@ async function run() {
         badge: card12?.querySelector('.card-scan-badge')?.textContent?.trim()
       };
     })()`);
-    assert(completedActivation.setBoxClosed && completedActivation.status === 'ACTIVE' && !completedActivation.needsAct && completedActivation.scanned && completedActivation.gameName === 'Edited 15XTRA' && completedActivation.stockRemoved && completedActivation.badge === '✓ SCANNED',
+    assert(completedActivation.detailsClosed && completedActivation.setBoxClosed && completedActivation.status === 'ACTIVE' && !completedActivation.needsAct && completedActivation.scanned && completedActivation.gameName === 'Edited 15XTRA' && completedActivation.stockRemoved && completedActivation.badge === '✓ SCANNED',
       `Completing activation activates Box 12, preserves edited details, removes IN_STOCK, and marks ✓ SCANNED (got ${JSON.stringify(completedActivation)})`);
 
     // Stage Box 13 & verify Start New Shift returns unactivated staged pack back to unassigned Safe IN_STOCK
@@ -336,9 +330,6 @@ async function run() {
       window.renderDispenserRack();
       document.querySelector('.box-card[data-box="8"] .btn-card-activate')?.click();
       document.getElementById('btnTicketDetailsNext')?.click();
-      const boxInput2 = document.getElementById('setBoxNumberInput');
-      if (boxInput2) boxInput2.value = '8';
-      window.confirmSetBoxForTicket(false);
 
       // Explicit zero-sales SOLD_OUT on Box 10
       const s10 = window.state.slots.find(s => s.boxNumber === 10);
