@@ -8052,11 +8052,15 @@ function confirmEndShift() {
   renderDispenserRack();
   renderSlotsRibbon();
   renderShiftClosedReportPreview();
+  if (typeof renderHistoryView === 'function') renderHistoryView();
+  if (typeof renderDailyReportTab === 'function') renderDailyReportTab();
+  if (typeof renderDayReportView === 'function') renderDayReportView();
   sfx.success();
 }
 
 function populateShiftReportBreakdown(prefix = '', customSales = null, customSold = null, customReport = null) {
   const { totalSold, totalRevenue } = getShiftSalesTotals();
+  const isCustomReport = Boolean(customReport);
   const salesVal = customSales !== null ? customSales : totalRevenue;
   const soldVal = customSold !== null ? customSold : totalSold;
 
@@ -8065,13 +8069,15 @@ function populateShiftReportBreakdown(prefix = '', customSales = null, customSol
 
   // Real terminal figures entered by user during shift close (or from shift history)
   const cashes = customReport?.cashes !== undefined ? Number(customReport.cashes) : Number(state.cashes || 0);
-  const online = (state.manualOnlineSales !== undefined && state.manualOnlineSales !== null && state.manualOnlineSales !== '')
-    ? Number(state.manualOnlineSales)
-    : (customReport?.onlineSales !== undefined ? Number(customReport.onlineSales) : Number(state.onlineSales || 0));
+  const online = isCustomReport
+    ? (customReport?.onlineSales !== undefined ? Number(customReport.onlineSales) : Number(state.onlineSales || 0))
+    : ((state.manualOnlineSales !== undefined && state.manualOnlineSales !== null && state.manualOnlineSales !== '')
+      ? Number(state.manualOnlineSales)
+      : Number(state.onlineSales || 0));
   const onlineCashes = customReport?.onlineCashes !== undefined ? Number(customReport.onlineCashes) : Number(state.onlineCashes || 0);
 
-  // Use manually entered scratch-off sales if provided, otherwise calculated salesVal (no double counting!)
-  const scratchTotal = (state.manualScratchOffSales !== undefined && state.manualScratchOffSales !== null && state.manualScratchOffSales !== '')
+  // Use manually entered scratch-off sales only for current session if provided, never overriding archived/custom report totals
+  const scratchTotal = (!isCustomReport && state.manualScratchOffSales !== undefined && state.manualScratchOffSales !== null && state.manualScratchOffSales !== '')
     ? Number(state.manualScratchOffSales)
     : (Number(salesVal) || 0);
   const totalSales = scratchTotal + online;
@@ -8150,9 +8156,12 @@ function populateShiftReportBreakdown(prefix = '', customSales = null, customSol
 
   // Activations Table
   const actBody = document.getElementById(getId('repDocActivationsBody'));
-  if (actBody && !actBody.children.length) {
-    if (realActivations.length > 0) {
-      actBody.innerHTML = realActivations.map(s => `
+  const reportActivations = (isCustomReport && Array.isArray(customReport?.slotsSnapshot))
+    ? customReport.slotsSnapshot.filter(s => isBoxActive(s) && s.activatedThisShift)
+    : realActivations;
+  if (actBody && (isCustomReport || !actBody.children.length)) {
+    if (reportActivations.length > 0) {
+      actBody.innerHTML = reportActivations.map(s => `
         <tr>
           <td>${s.boxNumber}</td>
           <td>${s.activatedAt || '-'}</td>
@@ -8178,10 +8187,10 @@ function populateShiftReportBreakdown(prefix = '', customSales = null, customSol
           <td>${so.boxNumber || ''}</td>
           <td>${formatDisplayPackNumber(so, '')}</td>
           <td>$${so.price ?? 0}</td>
-          <td>${cleanGameTitle(so.gameName || 'Scratch Off')}${so.isReturned ? ' (RETURNED)' : (calculateSoldOutRecordTickets(so) === 0 ? ' (Sold Out — 0 sold)' : '')}</td>
+          <td>${cleanGameTitle(so.gameName || 'Scratch Off')}${so.isReturned ? ' (RETURNED)' : (calculateSoldOutRecordTickets(so) === 0 ? ' (Sold Out (0 sold))' : ' (SOLD OUT)')}</td>
         </tr>
       `).join('');
-    } else if (!soldBody.children.length) {
+    } else if (isCustomReport || !soldBody.children.length) {
       soldBody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:#64748b;">No packs sold out this shift</td></tr>`;
     }
   }
@@ -8460,7 +8469,7 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
           closeTicket: closeNum,
           sold: sold,
           amount: amount,
-          statusTag: so.isReturned ? `RETURNED (${so.ticketsReturned || 0})` : (sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT'),
+          statusTag: so.isReturned ? 'RETURNED' : (sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT'),
           isReturned: Boolean(so.isReturned),
           isSoldOut: !so.isReturned
         });
@@ -9011,7 +9020,9 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
     totalSold > 0 ||
     totalRevenue > 0 ||
     (Array.isArray(state.soldOutThisShift) && state.soldOutThisShift.length > 0) ||
-    state.slots.some(s => isBoxActive(s) || (isBoxSoldOut(s) && !s.carriedOverSoldOut))
+    state.slots.some(s => isBoxActive(s) || (isBoxSoldOut(s) && !s.carriedOverSoldOut)) ||
+    Number(state.onlineSales || 0) > 0 ||
+    Number(state.cashes || 0) > 0
   );
   if (hasPreviousShiftToArchive) {
     const shiftRecord = {
@@ -20242,32 +20253,80 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             boxRows.forEach(r => {
               const startStr = String(r.startTicket !== undefined ? r.startTicket : 0).padStart(3, '0');
               const closeStr = String(r.closeTicket !== undefined ? r.closeTicket : 0).padStart(3, '0');
-              const tagHtml = r.statusTag ? ` <span style="font-size:0.75rem;color:${r.isReturned ? '#b45309' : (r.isSoldOut ? '#dc2626' : '#b45309')};font-weight:700;">(${r.statusTag})</span>` : '';
               const packFormatted = formatStorePackNumber(r.packNumber || '', '', targetJur, currentSid) || formatDisplayPackNumber(r.packNumber || '', '');
+              if (r.isDeclaredOutThere) {
+                rowsHtml += `
+                  <tr style="background-color: #fffbeb !important; color: #b45309 !important;">
+                    <td style="font-weight:700;">${box}</td>
+                    <td style="font-family:monospace;">${packFormatted}</td>
+                    <td>${cleanGameTitle(r.gameName)}</td>
+                    <td colspan="4" style="text-align:center; font-weight:700; color:#b45309; font-size:0.8rem;">
+                      MANUALLY DECLARED OUT THERE &mdash; NOT SCANNED
+                    </td>
+                  </tr>
+                `;
+              } else {
+                const tagHtml = r.statusTag ? ` <span style="font-size:0.75rem;color:${r.isReturned ? '#b45309' : (r.isSoldOut ? '#dc2626' : '#b45309')};font-weight:700;">(${r.statusTag})</span>` : '';
+                rowsHtml += `
+                  <tr>
+                    <td style="font-weight:700;">${box}</td>
+                    <td style="font-family:monospace;">${packFormatted}</td>
+                    <td>${cleanGameTitle(r.gameName)}${tagHtml}</td>
+                    <td class="td-rep-num">${startStr}</td>
+                    <td class="td-rep-num">${closeStr}</td>
+                    <td class="td-rep-num">$${r.price || 1}</td>
+                    <td class="td-rep-num" style="font-weight:700;">$${Number(r.amount || 0).toFixed(2)}</td>
+                  </tr>
+                `;
+              }
+            });
+          } else {
+            const snapSlot = liveSnapshot.find(s => s && Number(s.boxNumber) === box);
+            if (snapSlot && isBoxSoldOut(snapSlot) && snapSlot.carriedOverSoldOut) {
+              const packFormatted = formatStorePackNumber(snapSlot.packNumber || '', '', targetJur, currentSid) || formatDisplayPackNumber(snapSlot.packNumber || '', '');
+              rowsHtml += `
+                <tr style="background-color: #fff1f2 !important; color: #9f1239 !important;">
+                  <td style="font-weight:700;">${box}</td>
+                  <td style="font-family:monospace;">${packFormatted}</td>
+                  <td class="td-rep-empty" colspan="5" style="color:#9f1239; font-weight:600;">
+                    ${cleanGameTitle(snapSlot.gameName)} &mdash; SOLD OUT (Prior Shift)
+                  </td>
+                </tr>
+              `;
+            } else if (snapSlot && isBoxActive(snapSlot) && !snapSlot.scannedInEndShift && !snapSlot.declaredOutThere) {
+              rowsHtml += `
+                <tr style="opacity: 0.5;">
+                  <td style="font-weight:700;">${box}</td>
+                  <td></td>
+                  <td class="td-rep-empty" colspan="5" style="color:#94a3b8; font-style:italic;">
+                    EXCLUDED &mdash; NOT SCANNED
+                  </td>
+                </tr>
+              `;
+            } else if (snapSlot && isBoxPendingActivation(snapSlot)) {
+              const packFormatted = formatStorePackNumber(snapSlot.packNumber || '', '', targetJur, currentSid) || formatDisplayPackNumber(snapSlot.packNumber || '', '');
+              rowsHtml += `
+                <tr style="opacity: 0.7;">
+                  <td style="font-weight:700;">${box}</td>
+                  <td style="font-family:monospace;">${packFormatted}</td>
+                  <td class="td-rep-empty" colspan="5" style="color:#92400e; font-style:italic;">
+                    ${cleanGameTitle(snapSlot.gameName || 'Pack')} &mdash; PENDING ACTIVATION
+                  </td>
+                </tr>
+              `;
+            } else {
               rowsHtml += `
                 <tr>
                   <td style="font-weight:700;">${box}</td>
-                  <td style="font-family:monospace;">${packFormatted}</td>
-                  <td>${cleanGameTitle(r.gameName)}${tagHtml}</td>
-                  <td class="td-rep-num">${startStr}</td>
-                  <td class="td-rep-num">${closeStr}</td>
-                  <td class="td-rep-num">$${r.price || 1}</td>
-                  <td class="td-rep-num" style="font-weight:700;">$${Number(r.amount || 0).toFixed(2)}</td>
+                  <td></td>
+                  <td class="td-rep-empty">EMPTY</td>
+                  <td class="td-rep-empty">SLOT</td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
                 </tr>
               `;
-            });
-          } else {
-            rowsHtml += `
-              <tr>
-                <td style="font-weight:700;">${box}</td>
-                <td></td>
-                <td class="td-rep-empty">EMPTY</td>
-                <td class="td-rep-empty">SLOT</td>
-                <td></td>
-                <td></td>
-                <td></td>
-              </tr>
-            `;
+            }
           }
         }
         tbody.innerHTML = rowsHtml;
@@ -20876,15 +20935,36 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             <td class="col-price">$${row.price}</td>
             <td class="col-total">$${Number(row.total).toFixed(2)}</td>
           `;
+        } else if (row.isCarriedSoldOut) {
+          tr.className = 'dr-row-sold-out dr-row-carried-sold-out';
+          tr.style.cssText = 'background-color: #fff1f2; color: #9f1239;';
+          tr.innerHTML = `
+            <td class="col-box">${row.box}</td>
+            <td class="col-pack">${fmtPackCell(row.pack)}</td>
+            <td class="col-game">${row.game} <span class="dr-badge-sold-out" style="background:#ffe4e6;color:#9f1239;">${row.soldLabel || 'SOLD OUT (Prior Shift)'}</span></td>
+            <td class="col-open">${row.open}</td>
+            <td class="col-close">${row.close}</td>
+            <td class="col-sold">${row.sold}</td>
+            <td class="col-price">$${row.price}</td>
+            <td class="col-total">$0.00</td>
+          `;
         } else {
-          tr.className = row.isCorrected ? 'dr-row-corrected' : '';
+          tr.className = row.isCorrected ? 'dr-row-corrected' : (row.isUnscanned ? 'dr-row-unscanned' : '');
+          if (row.isDeclaredOutThere) {
+            tr.style.cssText = 'background-color: #fffbeb; color: #b45309;';
+          } else if (row.isUnscanned) {
+            tr.style.opacity = '0.7';
+          }
           const correctedBadge = row.isCorrected
             ? '<span class="dr-badge-corrected" style="margin-left:6px; font-size:0.68rem; background:#fef3c7; color:#b45309; padding:2px 6px; border-radius:4px; font-weight:700;">CORRECTED</span>'
+            : '';
+          const statusBadge = row.soldLabel
+            ? `<span style="margin-left:6px; font-size:0.72rem; font-weight:700; padding:2px 6px; border-radius:4px; background:${row.isDeclaredOutThere ? '#fef3c7' : '#f1f5f9'}; color:${row.isDeclaredOutThere ? '#b45309' : '#64748b'};">${row.soldLabel}</span>`
             : '';
           tr.innerHTML = `
             <td class="col-box">${row.box}</td>
             <td class="col-pack">${fmtPackCell(row.pack)}</td>
-            <td class="col-game">${row.game} ${correctedBadge}</td>
+            <td class="col-game">${row.game} ${correctedBadge}${statusBadge}</td>
             <td class="col-open">${row.open}</td>
             <td class="col-close">${row.close}</td>
             <td class="col-sold">${row.sold}</td>

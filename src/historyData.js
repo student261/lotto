@@ -2,7 +2,15 @@
 // Matches LottoTrack Reference UI Specification
 
 import { isSameBusinessDay } from './dayReportData.js';
-import { calculateSoldOutRecordTickets } from './data.js';
+import {
+  calculateSlotSoldTickets,
+  calculateSoldOutRecordTickets,
+  isBoxActive,
+  isBoxSoldOut,
+  isBoxEmpty,
+  isStrictPackCollision
+} from './data.js';
+import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords } from './lotteryEngine.js';
 
 export const REFERENCE_HISTORY_DAYS = [
   {
@@ -340,8 +348,106 @@ export const REFERENCE_CLOSED_SHIFTS = [
   }
 ];
 
+function buildCurrentClosedShiftRecord(state) {
+  if (!state || state.shiftStatus !== 'SHIFT_ENDED' || state.dataCleared) return null;
+  const slots = Array.isArray(state.slots) ? state.slots : [];
+  const eng = resolveStoreLotteryEngine({
+    customGames: state.customGames,
+    jurisdiction: state.lotteryJurisdiction,
+    storeId: state.storeId,
+    storesList: state.storesList || []
+  });
+  const jur = eng.ok ? eng.jurisdiction : (state.lotteryJurisdiction || null);
+
+  let totalSold = 0;
+  let totalRevenue = 0;
+  slots.forEach(s => {
+    if (isBoxActive(s)) {
+      const isCountable = Boolean(s.scannedInEndShift) || (s.ticketsSold !== undefined && s.ticketsSold > 0);
+      const sold = isCountable ? calculateSlotSoldTickets(s) : 0;
+      totalSold += sold;
+      totalRevenue += sold * (Number(s.price) || 0);
+    }
+  });
+
+  const dedupedSoldOut = deduplicateSoldOutRecords(state.soldOutThisShift || [], {
+    includeReturns: true,
+    customGames: state.customGames,
+    jurisdiction: jur,
+    storeId: state.storeId,
+    storesList: state.storesList || []
+  });
+  dedupedSoldOut.forEach(so => {
+    const sold = calculateSoldOutRecordTickets(so);
+    const amt = so.salesAmount !== undefined ? Number(so.salesAmount) : (sold * (Number(so.price) || 0));
+    totalSold += sold;
+    totalRevenue += amt;
+  });
+
+  slots.forEach(s => {
+    if (!isBoxSoldOut(s) || s.carriedOverSoldOut) return;
+    const alreadyListed = dedupedSoldOut.some(so =>
+      Number(so.boxNumber) === Number(s.boxNumber) && (
+        eng.ok
+          ? matchStoreLotteryPack(so, s, state.customGames, jur, state.storeId)
+          : isStrictPackCollision(so, s, state.customGames, null)
+      )
+    );
+    if (!alreadyListed) {
+      const sold = s.ticketsSold !== undefined ? Number(s.ticketsSold) : calculateSlotSoldTickets(s);
+      totalSold += sold;
+      totalRevenue += sold * (Number(s.price) || 0);
+    }
+  });
+
+  const hasActivity = (
+    totalSold > 0 ||
+    totalRevenue > 0 ||
+    dedupedSoldOut.length > 0 ||
+    slots.some(s => isBoxActive(s) || (isBoxSoldOut(s) && !s.carriedOverSoldOut)) ||
+    Number(state.onlineSales || 0) > 0 ||
+    Number(state.cashes || 0) > 0
+  );
+  if (!hasActivity) return null;
+
+  const shiftNum = state.shiftNumber || 1;
+  return {
+    id: `live_closed_shift_${shiftNum}`,
+    shiftNumber: shiftNum,
+    cashier: state.cashierName,
+    startedAt: state.shiftStartedAt || state.shiftEndedAt || new Date().toISOString(),
+    endedAt: state.shiftEndedAt || new Date().toISOString(),
+    totalTicketsSold: totalSold,
+    totalSalesRevenue: totalRevenue,
+    cashes: Number(state.cashes || 0),
+    onlineSales: Number(state.onlineSales || 0),
+    onlineCashes: Number(state.onlineCashes || 0),
+    drawerFloat: Number(state.drawerFloat || 0),
+    activationsCount: slots.filter(s => isBoxActive(s) && s.activatedThisShift).length,
+    emptySlotsCount: slots.filter(isBoxEmpty).length,
+    slotsSnapshot: JSON.parse(JSON.stringify(slots)),
+    soldOutSnapshot: JSON.parse(JSON.stringify(state.soldOutThisShift || [])),
+    storeName: state.storeName || '',
+    storeAddress: state.storeAddress || '',
+    storeId: state.storeId || null,
+    lotteryJurisdiction: state.lotteryJurisdiction || null,
+    isDayClose: state.settings?.operationMode !== 'SHIFTS',
+    isCurrentClosedShift: true
+  };
+}
+
 export function getHistoryScreenData(state) {
-  const rawHistory = Array.isArray(state?.shiftHistory) ? state.shiftHistory : [];
+  const rawHistory = Array.isArray(state?.shiftHistory) ? [...state.shiftHistory] : [];
+  const currentClosed = buildCurrentClosedShiftRecord(state);
+  if (currentClosed) {
+    const alreadyArchived = rawHistory.some(h =>
+      h && Number(h.shiftNumber) === Number(currentClosed.shiftNumber) &&
+      (!state.shiftStartedAt || h.startedAt === state.shiftStartedAt)
+    );
+    if (!alreadyArchived) {
+      rawHistory.unshift(currentClosed);
+    }
+  }
 
   if (rawHistory.length === 0) {
     return {

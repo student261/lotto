@@ -812,6 +812,10 @@ export function getScreenDayReportData(state, options = {}) {
           priceMap.set(price, pEntry);
 
           const gTitle = lastSlot.gameName || 'Scratch-off';
+          const isDeclaredOutHist = Boolean(lastSlot.declaredOutThere || lastSlot.endShiftResolution === 'CARRY_FORWARD');
+          const unscannedLabelHist = forceZero
+            ? (isDeclaredOutHist ? 'MANUALLY DECLARED OUT THERE — NOT SCANNED' : 'EXCLUDED — NOT SCANNED')
+            : '';
           boxes.push({
             box: b,
             pack: lastSlot.packNumber,
@@ -820,10 +824,35 @@ export function getScreenDayReportData(state, options = {}) {
             open: String(openTix).padStart(3, '0'),
             close: String(closeTix).padStart(3, '0'),
             sold,
-            highlight: '',
+            ...(forceZero ? {
+              isUnscanned: true,
+              isDeclaredOutThere: isDeclaredOutHist,
+              soldLabel: unscannedLabelHist,
+              highlight: isDeclaredOutHist ? 'amber' : 'muted'
+            } : {
+              highlight: ''
+            }),
             price,
             total: rowTotal,
             isSoldOut: false
+          });
+          boxHasRows = true;
+        } else if (!boxHasRows && isBoxSoldOut(latestSlotForBox) && latestSlotForBox.carriedOverSoldOut) {
+          const gTitle = latestSlotForBox.gameName || 'Scratch-off';
+          boxes.push({
+            box: b,
+            pack: latestSlotForBox.packNumber,
+            game: gTitle,
+            name: gTitle,
+            open: String(latestSlotForBox.startTicket || 0).padStart(3, '0'),
+            close: String(latestSlotForBox.currentTicket ?? latestSlotForBox.packSize ?? 0).padStart(3, '0'),
+            sold: 0,
+            soldLabel: 'SOLD OUT (Prior Shift)',
+            highlight: 'rose',
+            price: Number(latestSlotForBox.price) || 1,
+            total: 0,
+            isSoldOut: false,
+            isCarriedSoldOut: true
           });
           boxHasRows = true;
         } else if (!boxHasRows && showEmptyBoxes) {
@@ -1160,6 +1189,10 @@ export function getScreenDayReportData(state, options = {}) {
       priceMap.set(price, pEntry);
 
       const gTitle = slot.gameName || 'Scratch-off';
+      const isDeclaredOutLive = Boolean(slot.declaredOutThere || slot.endShiftResolution === 'CARRY_FORWARD');
+      const unscannedLabelLive = forceZero
+        ? (isDeclaredOutLive ? 'MANUALLY DECLARED OUT THERE — NOT SCANNED' : 'EXCLUDED — NOT SCANNED')
+        : '';
       boxes.push({
         box: b,
         pack: slot.packNumber,
@@ -1168,10 +1201,35 @@ export function getScreenDayReportData(state, options = {}) {
         open: String(openTix).padStart(3, '0'),
         close: String(closeTix).padStart(3, '0'),
         sold,
-        highlight: '',
+        ...(forceZero ? {
+          isUnscanned: true,
+          isDeclaredOutThere: isDeclaredOutLive,
+          soldLabel: unscannedLabelLive,
+          highlight: isDeclaredOutLive ? 'amber' : 'muted'
+        } : {
+          highlight: ''
+        }),
         price,
         total: rowTotal,
         isSoldOut: false
+      });
+      boxHasRows = true;
+    } else if (!boxHasRows && isBoxSoldOut(slot) && slot.carriedOverSoldOut) {
+      const gTitle = slot.gameName || 'Scratch-off';
+      boxes.push({
+        box: b,
+        pack: slot.packNumber,
+        game: gTitle,
+        name: gTitle,
+        open: String(slot.startTicket || 0).padStart(3, '0'),
+        close: String(slot.currentTicket ?? slot.packSize ?? 0).padStart(3, '0'),
+        sold: 0,
+        soldLabel: 'SOLD OUT (Prior Shift)',
+        highlight: 'rose',
+        price: Number(slot.price) || 1,
+        total: 0,
+        isSoldOut: false,
+        isCarriedSoldOut: true
       });
       boxHasRows = true;
     } else if (!boxHasRows && showEmptyBoxes) {
@@ -1216,15 +1274,19 @@ export function getScreenDayReportData(state, options = {}) {
     });
   }
 
-  // Current open shift
+  // Current open/closed shift
   const currentShiftNum = state?.shiftNumber || (shifts.length + 1);
   const currentShiftName = isDailyMode
     ? `Day · ${user}`
     : `Shift #${currentShiftNum} · ${user}`;
-  const currentShiftTime = `${openTime} – Present`;
+  const isCurrentEnded = state?.shiftStatus === 'SHIFT_ENDED';
+  const currentCloseTime = (isCurrentEnded && state?.shiftEndedAt)
+    ? new Date(state.shiftEndedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+    : (isCurrentEnded ? timeStr : 'Present');
+  const currentShiftTime = `${openTime} – ${currentCloseTime}`;
   const pastShiftsSales = shifts.reduce((acc, s) => acc + (s.total || 0), 0);
   const pastShiftsTickets = shifts.reduce((acc, s) => acc + (s.tickets || 0), 0);
-  const isShiftActive = state?.shiftStatus === 'IN_PROGRESS' || Boolean(state?.shiftStartedAt) || (totalInstantSales > 0 || totalTickets > 0);
+  const isShiftActive = state?.shiftStatus === 'IN_PROGRESS' || isCurrentEnded || Boolean(state?.shiftStartedAt) || (totalInstantSales > 0 || totalTickets > 0);
   if (isShiftActive) {
     shifts.push({
       id: currentShiftNum,
@@ -1233,7 +1295,7 @@ export function getScreenDayReportData(state, options = {}) {
       time: currentShiftTime,
       total: Math.max(0, totalInstantSales - pastShiftsSales),
       tickets: Math.max(0, totalTickets - pastShiftsTickets),
-      isOpen: true
+      isOpen: !isCurrentEnded
     });
   }
 
@@ -1332,12 +1394,18 @@ export function getTodayVsYesterdayComparison(state) {
   const todayPastActivations = todayPastShifts.reduce((acc, h) => acc + Number(h.activationsCount || 0), 0);
   const todayPastSoldOuts = todayPastShifts.reduce((acc, h) => acc + (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot.length : 0), 0);
 
-  // Current shift in-progress sales
+  // Current shift sales (unscanned/declared-out-there slots must never invent sales on closed/closing shifts)
   let currentShiftTickets = 0;
   let currentShiftRevenue = 0;
+  const isClosedOrClosingCmp = (state?.shiftStatus === 'SHIFT_ENDED' || state?.shiftStatus === 'SCANNING_END_SHIFT');
   (state?.slots || []).forEach(s => {
     if (isBoxActive(s)) {
-      const sSold = calculateSlotSoldTickets(s);
+      const isUnverifiedCmp = Boolean(
+        s.declaredOutThere ||
+        s.endShiftResolution === 'CARRY_FORWARD' ||
+        (isClosedOrClosingCmp && !s.scannedInEndShift && !(Number(s.ticketsSold) > 0))
+      );
+      const sSold = isUnverifiedCmp ? 0 : calculateSlotSoldTickets(s);
       currentShiftTickets += sSold;
       currentShiftRevenue += sSold * (s.price || 0);
     }
