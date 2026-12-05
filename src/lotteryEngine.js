@@ -18,6 +18,7 @@ import {
   formatGeorgiaPackNumber,
   extractGeorgiaPackNumber,
   extractGeorgiaCanonicalPackIdentity,
+  extractRecordGameNumber,
   matchGeorgiaPack,
   isStrictPackCollision
 } from './data.js';
@@ -266,6 +267,64 @@ export function isTrueSoldOutRecord(so) {
 }
 
 /**
+ * Report-only matching helper for sold-out/return records in the SAME box:
+ * collapses duplicate rows when a legacy 6-digit snapshot and a slot with recovered
+ * 7-digit barcode history refer to the same physical pack, without weakening scan-time
+ * pack collision checks.
+ */
+export function isSameSoldOutPackForBoxReport(
+  recA,
+  recB,
+  { customGames = [], jurisdiction = null, storeId = null, storesList = [] } = {}
+) {
+  if (!recA || !recB) return false;
+  if (Number(recA.boxNumber) !== Number(recB.boxNumber)) return false;
+
+  const recJur = parseStrictJurisdictionCode(recA.jurisdiction);
+  const tgtJur = parseStrictJurisdictionCode(recB.jurisdiction);
+  if (recJur && tgtJur && recJur !== tgtJur) return false;
+
+  const explicitJur = parseStrictJurisdictionCode(jurisdiction);
+  const res = resolveStoreLotteryEngine({
+    storeId,
+    explicitJurisdiction: explicitJur || recJur || tgtJur,
+    storesList
+  });
+  const effJur = res.ok ? res.jurisdiction : (explicitJur || recJur || tgtJur);
+
+  if (effJur
+    ? matchStoreLotteryPack(recA, recB, customGames, effJur, storeId, storesList)
+    : isStrictPackCollision(recA, recB, customGames, null)
+  ) {
+    return true;
+  }
+
+  if (!recA.packNumber || !recB.packNumber) return false;
+  const rawA = String(recA.packNumber || '').trim();
+  const rawB = String(recB.packNumber || '').trim();
+
+  if (effJur === 'SC') {
+    const idA = extractSouthCarolinaCanonicalPackIdentity(recA, customGames);
+    const idB = extractSouthCarolinaCanonicalPackIdentity(recB, customGames);
+    if (!idA.canonicalPack || !idB.canonicalPack) return false;
+    if (idA.gameNumber && idB.gameNumber && idA.gameNumber !== idB.gameNumber) return false;
+    if (idA.canonicalPack !== idB.canonicalPack) return false;
+    if (idA.checkDigit && idB.checkDigit && idA.checkDigit !== idB.checkDigit) return false;
+    return (!idA.isComplete || !idB.isComplete) && rawA === rawB;
+  }
+
+  const idA = extractGeorgiaCanonicalPackIdentity(recA, customGames);
+  const idB = extractGeorgiaCanonicalPackIdentity(recB, customGames);
+  if (!idA.basePack || !idB.basePack) return false;
+  if (idA.gameNumber && idB.gameNumber && idA.gameNumber !== idB.gameNumber) return false;
+  if (idA.isComplete && idB.isComplete) return false;
+  if (idA.basePack !== idB.basePack) return false;
+  const startA = Number(recA.startTicket ?? 0);
+  const startB = Number(recB.startTicket ?? 0);
+  return rawA === rawB || rawA === idB.basePack || rawB === idA.basePack || startA === startB;
+}
+
+/**
  * Deduplicates sold-out/return snapshot entries across multiple shift snapshots so a pack
  * is never double-counted while preserving genuine multi-pack replacements in the same box.
  */
@@ -289,9 +348,7 @@ export function deduplicateSoldOutRecords(
       if (!sameReturnKind) return false;
 
       const samePack = (existing.packNumber && raw.packNumber)
-        ? (effJur
-            ? matchStoreLotteryPack(existing, raw, customGames, effJur, storeId, storesList)
-            : isStrictPackCollision(existing, raw, customGames, null))
+        ? isSameSoldOutPackForBoxReport(existing, raw, { customGames, jurisdiction: effJur, storeId, storesList })
         : (String(existing.gameName || '') === String(raw.gameName || ''));
       if (!samePack) return false;
 
@@ -310,7 +367,9 @@ export function deduplicateSoldOutRecords(
       const prev = out[matchIdx];
       const prevSold = Number(prev.ticketsSold ?? 0);
       const curSold = Number(raw.ticketsSold ?? 0);
-      if (curSold > prevSold || (Boolean(raw.isSoldOut) && !Boolean(prev.isSoldOut))) {
+      const prevLen = String(prev.packNumber || '').replace(/\D/g, '').length;
+      const curLen = String(raw.packNumber || '').replace(/\D/g, '').length;
+      if (curSold > prevSold || (Boolean(raw.isSoldOut) && !Boolean(prev.isSoldOut)) || (curSold === prevSold && curLen > prevLen)) {
         out[matchIdx] = { ...prev, ...raw };
       } else {
         out[matchIdx] = { ...raw, ...prev };

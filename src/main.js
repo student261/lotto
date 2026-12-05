@@ -35,6 +35,7 @@ import {
   getCanonicalPackIdentity,
   isLegacySixDigitWarningCandidate,
   isTrueSoldOutRecord,
+  isSameSoldOutPackForBoxReport,
   deduplicateSoldOutRecords
 } from './lotteryEngine.js';
 
@@ -1050,11 +1051,28 @@ export function getShiftSalesTotals() {
     }
   });
 
-  (state.soldOutThisShift || []).forEach(so => {
+  const ctx = getStoreEngineCtx();
+  const dedupedSoldOut = deduplicateSoldOutRecords(state.soldOutThisShift || [], {
+    includeReturns: true,
+    ...ctx
+  });
+  dedupedSoldOut.forEach(so => {
     const sold = calculateSoldOutRecordTickets(so);
     const amt = so.salesAmount !== undefined ? so.salesAmount : (sold * (so.price || 0));
     totalSold += sold;
     totalRevenue += amt;
+  });
+
+  (state.slots || []).forEach(s => {
+    if (!isBoxSoldOut(s) || s.carriedOverSoldOut) return;
+    const alreadyInSoldOut = dedupedSoldOut.some(so =>
+      isSameSoldOutPackForBoxReport(so, s, { ...ctx, jurisdiction: s.jurisdiction || ctx.jurisdiction })
+    );
+    if (!alreadyInSoldOut) {
+      const sold = s.ticketsSold !== undefined ? Number(s.ticketsSold) : calculateSlotSoldTickets(s);
+      totalSold += sold;
+      totalRevenue += sold * (s.price || 0);
+    }
   });
 
   return { totalSold, totalRevenue };
@@ -1077,9 +1095,13 @@ export function recordSoldOutPack(slot, closeOverride = null) {
   const amount = sold * (slot.price || 0);
   const activeEng = ensureActiveStoreEngine({ silent: true });
   const slotJur = activeEng?.jurisdiction || parseStrictJurisdictionCode(slot.jurisdiction || state.lotteryJurisdiction) || 'GA';
+  const recovered7 = slotJur === 'GA' ? recoverSevenDigitPackFromSlot(slot, state.customGames, slotJur) : '';
+  const storedPackNumber = recovered7 || slot.packNumber;
+  const storedCheckDigit = slot.checkDigit || (recovered7 ? recovered7.slice(6) : null);
 
+  const reportMatchCtx = { ...getStoreEngineCtx(), jurisdiction: slotJur };
   const existingIdx = state.soldOutThisShift.findIndex(
-    so => Number(so.boxNumber) === Number(slot.boxNumber) && matchStoreLotteryPack(so, slot, state.customGames, slotJur, getCurrentStoreId(), getStoresList())
+    so => isSameSoldOutPackForBoxReport(so, slot, reportMatchCtx)
   );
 
   // Business Rule 3: Preserve explicitly confirmed SOLD_OUT records even when 0 tickets were sold.
@@ -1100,10 +1122,10 @@ export function recordSoldOutPack(slot, closeOverride = null) {
     gameId: slot.gameId || null,
     barcodePrefix: slot.barcodePrefix || '',
     price: slot.price || 0,
-    packNumber: slot.packNumber,
-    basePackNumber: slot.basePackNumber || formatDisplayPackNumber(slot.packNumber),
-    packCombined: slot.packCombined || slot.packNumber,
-    checkDigit: slot.checkDigit || null,
+    packNumber: storedPackNumber,
+    basePackNumber: slot.basePackNumber || formatDisplayPackNumber(storedPackNumber),
+    packCombined: slot.packCombined || storedPackNumber,
+    checkDigit: storedCheckDigit,
     jurisdiction: slotJur,
     ...(typeof slot.isCountdown === 'boolean' ? { isCountdown: slot.isCountdown } : {}),
     packSize: packSize,
@@ -7857,11 +7879,11 @@ function openEndShiftConfirmation() {
     });
   });
 
+  const engineCtx = getStoreEngineCtx();
   state.slots.forEach(s => {
     if (isBoxSoldOut(s) && !s.carriedOverSoldOut) {
       const alreadyListed = soldOutItems.some(item =>
-        Number(item.boxNumber) === Number(s.boxNumber) &&
-        isSamePhysicalPackInStore(item, s, s.jurisdiction || state.lotteryJurisdiction)
+        isSameSoldOutPackForBoxReport(item, s, { ...engineCtx, jurisdiction: s.jurisdiction || engineCtx.jurisdiction })
       );
       if (!alreadyListed) {
         soldOutItems.push({
@@ -7879,6 +7901,7 @@ function openEndShiftConfirmation() {
       }
     }
   });
+  soldOutItems.sort((a, b) => Number(a.boxNumber || 0) - Number(b.boxNumber || 0));
 
   // Switch to Step 1 view by default
   const step1View = document.getElementById('endShiftStep1View');
@@ -8289,8 +8312,8 @@ function renderShiftClosedReportPreview() {
       `;
     });
 
-    // Also include slot itself if unreplaced current-shift SOLD_OUT and not already in boxSoldOuts (strict pack comparison)
-    if (isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isStrictPackCollision(so, slot, state.customGames, slot.jurisdiction || state.lotteryJurisdiction))) {
+    // Also include slot itself if unreplaced current-shift SOLD_OUT and not already in boxSoldOuts
+    if (isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction }))) {
       const sold = slot.ticketsSold !== undefined ? slot.ticketsSold : calculateSlotSoldTickets(slot);
       const amount = sold * (slot.price || 0);
       const startStr = String(slot.startTicket !== undefined ? slot.startTicket : 0).padStart(3, '0');
@@ -8480,7 +8503,7 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
     const slot = (slots || []).find(s => s && Number(s.boxNumber) === Number(boxNum));
     if (slot && isBoxActive(slot)) {
       // Deduplicate ONLY if active slot has strictly the same physical pack as a sold-out entry
-      const alreadyAsSoldOut = boxSoldOuts.some(so => isStrictPackCollision(so, slot, state.customGames, slot.jurisdiction || state.lotteryJurisdiction));
+      const alreadyAsSoldOut = boxSoldOuts.some(so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction }));
       if (!alreadyAsSoldOut) {
         if (slot.scannedInEndShift || (includeHistoricalSold && Number(slot.ticketsSold) > 0 && slot.scannedInEndShift !== false)) {
           const sold = calculateSlotSoldTickets(slot);
@@ -8528,7 +8551,7 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
         }
         // Untouched unscanned slot: completely excluded from report rows
       }
-    } else if (slot && isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isStrictPackCollision(so, slot, state.customGames, slot.jurisdiction || state.lotteryJurisdiction))) {
+    } else if (slot && isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction }))) {
       const sold = slot.ticketsSold !== undefined ? slot.ticketsSold : calculateSlotSoldTickets(slot);
       const amount = sold * (slot.price || 0);
       const startNum = slot.startTicket !== undefined ? slot.startTicket : 0;
@@ -8929,7 +8952,10 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
   const { totalSold, totalRevenue } = getShiftSalesTotals();
   const shiftActivations = state.slots.filter(s => isBoxActive(s) && s.activatedThisShift).length;
   const shiftSlotsSnapshot = JSON.parse(JSON.stringify(state.slots));
-  const shiftSoldOutSnapshot = JSON.parse(JSON.stringify(state.soldOutThisShift || []));
+  const shiftSoldOutSnapshot = JSON.parse(JSON.stringify(deduplicateSoldOutRecords(state.soldOutThisShift || [], {
+    includeReturns: true,
+    ...getStoreEngineCtx()
+  })));
 
   // Carry over every active slot into the new shift / day:
   // Previous closing ticket becomes new opening ticket.
@@ -11745,7 +11771,7 @@ export function resolveBoxConflict(action) {
 
       if (!state.soldOutThisShift) state.soldOutThisShift = [];
       const existingSoIdx = state.soldOutThisShift.findIndex(
-        so => Number(so.boxNumber) === Number(slot.boxNumber) && isStrictPackCollision(so, slot, state.customGames, slot.jurisdiction || state.lotteryJurisdiction)
+        so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction })
       );
       const soRecord = {
         boxNumber: slot.boxNumber,

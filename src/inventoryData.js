@@ -1,7 +1,7 @@
 // Inventory & Audit Screen Data Model & Reconciler
 // Matches LottoTrack Reference UI Specification
 import { calculateSlotRemainingTickets, calculateSlotSoldTickets, isBoxActive, isBoxEmpty, isBoxPendingActivation, isBoxSoldOut, getConfiguredTotalBoxes, getDispenserBoxCounts, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails, formatDisplayPackNumber } from './data.js';
-import { resolveStoreLotteryEngine, matchStoreLotteryPack, formatStorePackNumber, deduplicateSoldOutRecords, isTrueSoldOutRecord } from './lotteryEngine.js';
+import { resolveStoreLotteryEngine, matchStoreLotteryPack, formatStorePackNumber, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 
 export const REFERENCE_INVENTORY_ITEMS = [
   {
@@ -578,7 +578,7 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
     });
   }
   (state?.slots || []).forEach(s => {
-    if (isBoxSoldOut(s) && !completedItems.some(c => Number(c.boxNumber) === Number(s.boxNumber) && (engineResolution.ok ? matchStoreLotteryPack(c, s, state?.customGames, activeEngineJur, state?.storeId) : isStrictPackCollision(c, s, state?.customGames, null)))) {
+    if (isBoxSoldOut(s) && !completedItems.some(c => isSameSoldOutPackForBoxReport(c, s, { customGames: state?.customGames, jurisdiction: activeEngineJur, storeId: state?.storeId }))) {
       const unitPrice = Number(s.price ?? 0);
       const sz = Number(s.packSize) || getStandardPackDetails(unitPrice || 1).packSize;
       completedItems.push({

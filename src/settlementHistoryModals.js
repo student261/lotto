@@ -4,7 +4,7 @@
 // =============================================================
 
 import { toTitleCaseGameName, calculateSlotSoldTickets, calculateSoldOutRecordTickets, isBoxActive, isBoxSoldOut, isStrictPackCollision } from './data.js';
-import { deduplicateSoldOutRecords, isTrueSoldOutRecord } from './lotteryEngine.js';
+import { deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 import { sfx } from './audio.js';
 
 // Default reference data matching Image 1
@@ -123,10 +123,7 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
 
   (state?.slots || []).forEach(s => {
     if (!isBoxSoldOut(s) || s.carriedOverSoldOut) return;
-    const alreadyInList = todaySoldOuts.some(sp =>
-      Number(sp.boxNumber) === Number(s.boxNumber) &&
-      isStrictPackCollision(sp, s, state?.customGames, s.jurisdiction || state?.lotteryJurisdiction || null)
-    );
+    const alreadyInList = todaySoldOuts.some(sp => isSameSoldOutPackForBoxReport(sp, s, engineCtx));
     if (alreadyInList) return;
     const sold = s.ticketsSold !== undefined ? Number(s.ticketsSold) : calculateSlotSoldTickets(s);
     const price = Number(s.price) || 1;

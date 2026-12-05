@@ -10,7 +10,7 @@ import {
   isBoxEmpty,
   isStrictPackCollision
 } from './data.js';
-import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords } from './lotteryEngine.js';
+import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 
 export const REFERENCE_HISTORY_DAYS = [
   {
@@ -387,11 +387,12 @@ function buildCurrentClosedShiftRecord(state) {
   slots.forEach(s => {
     if (!isBoxSoldOut(s) || s.carriedOverSoldOut) return;
     const alreadyListed = dedupedSoldOut.some(so =>
-      Number(so.boxNumber) === Number(s.boxNumber) && (
-        eng.ok
-          ? matchStoreLotteryPack(so, s, state.customGames, jur, state.storeId)
-          : isStrictPackCollision(so, s, state.customGames, null)
-      )
+      isSameSoldOutPackForBoxReport(so, s, {
+        customGames: state.customGames,
+        jurisdiction: jur,
+        storeId: state.storeId,
+        storesList: state.storesList || []
+      })
     );
     if (!alreadyListed) {
       const sold = s.ticketsSold !== undefined ? Number(s.ticketsSold) : calculateSlotSoldTickets(s);
@@ -426,7 +427,7 @@ function buildCurrentClosedShiftRecord(state) {
     activationsCount: slots.filter(s => isBoxActive(s) && s.activatedThisShift).length,
     emptySlotsCount: slots.filter(isBoxEmpty).length,
     slotsSnapshot: JSON.parse(JSON.stringify(slots)),
-    soldOutSnapshot: JSON.parse(JSON.stringify(state.soldOutThisShift || [])),
+    soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut)),
     storeName: state.storeName || '',
     storeAddress: state.storeAddress || '',
     storeId: state.storeId || null,
@@ -542,7 +543,14 @@ export function getHistoryScreenData(state) {
     dayObj.sales += s.sales;
     dayObj.newPacksCount += Number(s.activationsCount || 0);
     if (Array.isArray(s.soldOutSnapshot)) {
-      dayObj.soldOutCount += s.soldOutSnapshot.filter(so => so && !so.isReturned && !so.isPartialTakeOut && (so.isSoldOut || calculateSoldOutRecordTickets(so) > 0)).length;
+      const uniqueSnapSoldOut = deduplicateSoldOutRecords(s.soldOutSnapshot, {
+        includeReturns: false,
+        customGames: state?.customGames,
+        jurisdiction: s.lotteryJurisdiction || state?.lotteryJurisdiction || null,
+        storeId: s.storeId || state?.storeId || null,
+        storesList: state?.storesList || []
+      });
+      dayObj.soldOutCount += uniqueSnapSoldOut.filter(isTrueSoldOutRecord).length;
     }
   });
 

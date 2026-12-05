@@ -1,7 +1,7 @@
 // Official Georgia Lottery Retailer Day Report Data Model
 // Exact Match to LT System Software Georgia Lottery Specification
 import { calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateSlotRemainingTickets, isBoxActive, isBoxSoldOut, getConfiguredTotalBoxes, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails } from './data.js';
-import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord } from './lotteryEngine.js';
+import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 
 export const AMIGO_DAY_REPORT_REFERENCE = {
   isLive: false,
@@ -734,11 +734,12 @@ export function getScreenDayReportData(state, options = {}) {
         if (
           isBoxSoldOut(latestSlotForBox) &&
           !latestSlotForBox.carriedOverSoldOut &&
-          !soldPacks.some(sp => (
-            histEng.ok
-              ? matchStoreLotteryPack(sp, latestSlotForBox, state?.customGames, histJur, state?.storeId)
-              : isStrictPackCollision(sp, latestSlotForBox, state?.customGames, null)
-          ))
+          !soldPacks.some(sp => isSameSoldOutPackForBoxReport(sp, latestSlotForBox, {
+            customGames: state?.customGames,
+            jurisdiction: histJur,
+            storeId: state?.storeId,
+            storesList: state?.storesList || []
+          }))
         ) {
           const sSold = latestSlotForBox.ticketsSold !== undefined ? Number(latestSlotForBox.ticketsSold) : calculateSlotSoldTickets(latestSlotForBox);
           const price = Number(latestSlotForBox.price) || 1;
@@ -1121,11 +1122,12 @@ export function getScreenDayReportData(state, options = {}) {
     }
 
     // 2. Include slot itself if explicitly SOLD_OUT this shift (not carriedOverSoldOut) and not already in soldPacks
-    const alreadyInSoldPacks = slot ? soldPacks.some(sp => (
-      reportEng.ok
-        ? matchStoreLotteryPack(sp, slot, state?.customGames, reportJur, state?.storeId)
-        : isStrictPackCollision(sp, slot, state?.customGames, null)
-    )) : false;
+    const alreadyInSoldPacks = slot ? soldPacks.some(sp => isSameSoldOutPackForBoxReport(sp, slot, {
+      customGames: state?.customGames,
+      jurisdiction: reportJur,
+      storeId: state?.storeId,
+      storesList: state?.storesList || []
+    })) : false;
     if (isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !alreadyInSoldPacks) {
       const sSold = slot.ticketsSold !== undefined ? Number(slot.ticketsSold) : calculateSlotSoldTickets(slot);
       const price = Number(slot.price) || 1;
@@ -1384,6 +1386,16 @@ export function getTodayVsYesterdayComparison(state) {
   yDate.setDate(now.getDate() - 1);
   const yesterdayDateStr = yDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
+  const cmpEng = resolveStateEngineCtx(state);
+  const cmpJur = cmpEng.ok ? cmpEng.jurisdiction : (state?.lotteryJurisdiction || null);
+  const dedupOpts = {
+    includeReturns: true,
+    customGames: state?.customGames,
+    jurisdiction: cmpJur,
+    storeId: state?.storeId,
+    storesList: state?.storesList || []
+  };
+
   // 1. TODAY'S TOTALS (past closed shifts of today + current shift)
   const todayPastShifts = (state?.shiftHistory || []).filter(h => isToday(h.endedAt || h.startedAt));
   const todayPastTickets = todayPastShifts.reduce((acc, h) => acc + Number(h.totalTicketsSold || 0), 0);
@@ -1392,7 +1404,10 @@ export function getTodayVsYesterdayComparison(state) {
   const todayPastOnline = todayPastShifts.reduce((acc, h) => acc + Number(h.onlineSales || 0), 0);
   const todayPastOnlineCashes = todayPastShifts.reduce((acc, h) => acc + Number(h.onlineCashes || 0), 0);
   const todayPastActivations = todayPastShifts.reduce((acc, h) => acc + Number(h.activationsCount || 0), 0);
-  const todayPastSoldOuts = todayPastShifts.reduce((acc, h) => acc + (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot.length : 0), 0);
+  const todayPastSoldOuts = todayPastShifts.reduce(
+    (acc, h) => acc + deduplicateSoldOutRecords(Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : [], { ...dedupOpts, includeReturns: false }).length,
+    0
+  );
 
   // Current shift sales (unscanned/declared-out-there slots must never invent sales on closed/closing shifts)
   let currentShiftTickets = 0;
@@ -1410,7 +1425,8 @@ export function getTodayVsYesterdayComparison(state) {
       currentShiftRevenue += sSold * (s.price || 0);
     }
   });
-  (state?.soldOutThisShift || []).forEach(so => {
+  const dedupedCurrentSoldOut = deduplicateSoldOutRecords(state?.soldOutThisShift || [], dedupOpts);
+  dedupedCurrentSoldOut.forEach(so => {
     const sSold = calculateSoldOutRecordTickets(so);
     currentShiftTickets += sSold;
     currentShiftRevenue += so.salesAmount !== undefined ? so.salesAmount : (sSold * (so.price || 0));
@@ -1420,7 +1436,7 @@ export function getTodayVsYesterdayComparison(state) {
   const currentOnline = Number(state?.onlineSales || 0);
   const currentOnlineCashes = Number(state?.onlineCashes || 0);
   const currentActivations = (state?.slots || []).filter(s => isBoxActive(s) && s.activatedThisShift).length;
-  const currentSoldOuts = (state?.soldOutThisShift || []).length;
+  const currentSoldOuts = dedupedCurrentSoldOut.filter(isTrueSoldOutRecord).length;
 
   const todayTotalTickets = todayPastTickets + currentShiftTickets;
   const todayTotalSales = todayPastRevenue + currentShiftRevenue;
