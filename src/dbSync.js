@@ -156,6 +156,17 @@ export async function saveShiftReportToDB(shiftData) {
   return false;
 }
 
+// Identifies this browser so the server can tell its own back-to-back saves from another device's
+export function getDeviceId() {
+  if (typeof localStorage === 'undefined') return 'node';
+  let id = localStorage.getItem('lotto_device_id');
+  if (!id) {
+    id = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2);
+    localStorage.setItem('lotto_device_id', id);
+  }
+  return id;
+}
+
 /**
  * Full POS state backup sync to MySQL (Isolated per storeId)
  */
@@ -172,7 +183,7 @@ export async function syncPOSStateToDB(state, immediate = false) {
         return { ok: false, offline: true, error: 'Browser offline' };
       }
       const headers = getAuthHeaders({ 'x-store-id': storeId });
-      const body = JSON.stringify({ storeId, state });
+      const body = JSON.stringify({ storeId, state, deviceId: getDeviceId() });
       const res = await fetch(`/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
         method: 'POST',
         headers,
@@ -186,6 +197,11 @@ export async function syncPOSStateToDB(state, immediate = false) {
         const errData = await res.clone().json().catch(() => null);
         return { ok: false, offline: false, status: 403, error: errData?.message || 'Store access denied' };
       }
+      if (res.status === 409) {
+        // Another device saved newer data; this copy is stale, so pull the server copy instead of overwriting it
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('lotto:server-state-newer', { detail: { storeId } }));
+        return { ok: false, offline: false, conflict: true, status: 409, error: 'Newer data saved from another device' };
+      }
       if (res.status === 502 || res.status === 504) {
         return { ok: false, offline: true, status: res.status, error: 'Backend server unreachable' };
       }
@@ -193,6 +209,8 @@ export async function syncPOSStateToDB(state, immediate = false) {
         const errData = await res.clone().json().catch(() => null);
         return { ok: false, offline: false, status: res.status, error: errData?.message || errData?.error || `Server error (${res.status})` };
       }
+      const okData = await res.json().catch(() => null);
+      if (okData?.serverRevision) state.serverRevision = okData.serverRevision;
       return { ok: true, offline: false, status: res.status };
     } catch (e) {
       return { ok: false, offline: true, error: e?.message || 'Network offline' };

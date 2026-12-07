@@ -2716,15 +2716,7 @@ function initPOS() {
           serverState.retailerNumber = 'GA-ADM01';
           if (serverState.cashierName === 'master') serverState.cashierName = 'Platform Administrator';
         }
-        const serverTime = serverState.lastSavedAt ? new Date(serverState.lastSavedAt).getTime() : 0;
-        const localTime = state.lastSavedAt ? new Date(state.lastSavedAt).getTime() : 0;
-        const isServerNewer = serverTime > localTime;
-        const isDifferent = JSON.stringify(serverState.slots) !== JSON.stringify(state.slots) ||
-          (serverState.shiftNumber || 1) !== (state.shiftNumber || 1) ||
-          (serverState.soldBarcodes || []).length !== (state.soldBarcodes || []).length ||
-          (serverState.inStockInventory || []).length !== (state.inStockInventory || []).length;
-
-        if (isServerNewer || (isDifferent && serverTime >= localTime)) {
+        if (shouldUseServerState(serverState, state)) {
           Object.assign(state, serverState);
           state.storeId = activeSid;
           state.dataCleared = Boolean(serverState.dataCleared);
@@ -2751,6 +2743,8 @@ function initPOS() {
   }
 
   window.addEventListener('focus', syncWithServerIfActive);
+  // shortcut: a device whose save was rejected (another device saved first) takes the server copy and drops its unsent edits; merge per box if two devices ever edit the same shift at once
+  window.addEventListener('lotto:server-state-newer', syncWithServerIfActive);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) syncWithServerIfActive();
   });

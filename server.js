@@ -1404,9 +1404,9 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
       stateObj.retailerNumber = 'GA-ADM01';
       stateObj.cashierName = 'Platform Administrator';
     }
-    const stateJson = JSON.stringify(stateObj);
-
     const targetFile = getPosStateFilePath(storeId);
+    const baseRevision = Number(stateObj.serverRevision) || 0;
+    let nextRevision = baseRevision + 1;
 
     // Safety guard against uninitialized blank clients wiping active store data,
     // while ALWAYS preserving legitimate SHIFT_ENDED closes (even when all active boxes were marked SOLD_OUT)
@@ -1427,8 +1427,18 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
         if (incomingActive === 0 && !incomingHasCommittedState && existingActive > 0 && !stateObj.__explicitWipe && !stateObj.dataCleared) {
           return res.json({ success: true, storeId, message: 'Existing active dispenser state preserved (client uninitialized).' });
         }
+        // Reject a copy older than what another device already saved (states saved before revisions count as 1)
+        const existingRevision = Number(existingObj.serverRevision) || 1;
+        const sameDevice = baseRevision > 0 && raw.deviceId && raw.deviceId === existingObj.lastWriterDeviceId;
+        if (baseRevision < existingRevision && !sameDevice && !stateObj.__explicitWipe && !stateObj.dataCleared) {
+          return res.status(409).json({ success: false, code: 'STALE_STATE', storeId, serverRevision: existingRevision, message: 'Newer data was saved from another device. Reload to continue.' });
+        }
+        nextRevision = Math.max(existingRevision, baseRevision) + 1;
       } catch (_) { }
     }
+    stateObj.serverRevision = nextRevision;
+    stateObj.lastWriterDeviceId = typeof raw.deviceId === 'string' ? raw.deviceId.slice(0, 64) : null;
+    const stateJson = JSON.stringify(stateObj);
 
     let diskWriteOk = false;
     try {
@@ -1469,7 +1479,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
       });
     }
 
-    res.json({ success: true, storeId, message: `Active dispensers and state synchronized for store ${storeId}!` });
+    res.json({ success: true, storeId, serverRevision: nextRevision, message: `Active dispensers and state synchronized for store ${storeId}!` });
   } catch (err) {
     console.error('Error synchronizing POS state:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -1497,6 +1507,7 @@ app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
           storesList: getAdminState()?.stores || []
         });
         obj.lotteryJurisdiction = loadJurRes.ok ? loadJurRes.jurisdiction : (parseStrictJurisdictionCode(obj.lotteryJurisdiction) || null);
+        obj.serverRevision = Number(obj.serverRevision) || 1;
       }
       return obj;
     };

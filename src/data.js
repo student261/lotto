@@ -1,5 +1,5 @@
 // State Management & Lottery POS Data Model
-import { syncPOSStateToDB, clearPOSStateOnDB } from './dbSync.js';
+import { syncPOSStateToDB, clearPOSStateOnDB, getDeviceId } from './dbSync.js';
 
 const STORAGE_KEY = 'lotto_track_pos_data_v3';
 
@@ -2857,11 +2857,15 @@ export function loadState(targetStoreId = null) {
  * Only a server copy saved at the same time or later wins: a newer local copy (e.g. a shift whose
  * saves never reached the server) must never be overwritten just because the two differ.
  */
-export function shouldUseServerState(serverState, localState) {
+// Decided by the server's save counter, not lastSavedAt: every local save (including ones during boot,
+// before the server copy arrives) re-stamps lastSavedAt, which let a stale PC overwrite the store's rack.
+export function shouldUseServerState(serverState, localState, deviceId = getDeviceId()) {
   if (!serverState || !Array.isArray(serverState.slots)) return false;
-  const serverTime = serverState.lastSavedAt ? new Date(serverState.lastSavedAt).getTime() : 0;
-  const localTime = localState?.lastSavedAt ? new Date(localState.lastSavedAt).getTime() : 0;
-  return serverTime >= localTime;
+  const serverRev = Number(serverState.serverRevision) || 1;
+  const localRev = Number(localState?.serverRevision) || 0;
+  if (serverRev <= localRev) return false;
+  // This device's own last save: the local copy is the same or has newer unsent edits
+  return !(localRev > 0 && serverState.lastWriterDeviceId === deviceId);
 }
 
 export function saveState(state, targetStoreId = null, options = {}) {
