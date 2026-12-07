@@ -3,7 +3,7 @@
 // Exact Match to User-Provided Reference Designs
 // =============================================================
 
-import { toTitleCaseGameName, calculateSlotSoldTickets, calculateSoldOutRecordTickets, isBoxActive, isBoxSoldOut, isStrictPackCollision } from './data.js';
+import { toTitleCaseGameName, calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateExpectedDrawerCash, isBoxActive, isBoxSoldOut, isStrictPackCollision } from './data.js';
 import { deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 import { sfx } from './audio.js';
 
@@ -173,10 +173,18 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   if (startingInput) startingInput.value = '0.00';
   if (countedInput) countedInput.value = '';
 
+  const onlineSalesTotal = Number(state?.onlineSales || 0);
+  const onlineCashesTotal = Number(state?.onlineCashes || 0);
   const updateExpectedAndDiscrepancy = () => {
     const prizes = parseFloat(prizesInput?.value) || 0;
     const starting = parseFloat(startingInput?.value) || 0;
-    const expected = totalSales - prizes + starting;
+    const expected = calculateExpectedDrawerCash({
+      drawerFloat: starting,
+      scratchSales: totalSales,
+      onlineSales: onlineSalesTotal,
+      scratchCashes: prizes,
+      onlineCashes: onlineCashesTotal
+    });
 
     if (expectedCashVal) {
       expectedCashVal.textContent = `$${Number(expected).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

@@ -15,7 +15,8 @@ const lockStorage = new AsyncLocalStorage();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.join(__dirname, 'server_data');
+const REAL_SERVER_DATA_DIR = path.join(__dirname, 'server_data');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : REAL_SERVER_DATA_DIR;
 if (!fs.existsSync(DATA_DIR)) {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) {}
 }
@@ -276,8 +277,11 @@ export function initInventoryService(pool, connected = false) {
   }
 }
 
-// Reset state (useful for test isolation)
+// Reset state (useful for test isolation — never wipe real server_data)
 export function resetInventoryForTesting() {
+  if (path.resolve(DATA_DIR) === path.resolve(REAL_SERVER_DATA_DIR)) {
+    throw new Error('Refusing resetInventoryForTesting() against real server_data directory; set process.env.DATA_DIR to an isolated temporary directory.');
+  }
   inventoryState = {
     centralWarehouse: [],
     storePacks: [],

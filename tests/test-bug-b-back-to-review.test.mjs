@@ -145,12 +145,11 @@ async function run() {
       window.renderDispenserRack();
     })()`);
 
-    // 1. Confirm unscanned modal -> MUST NOT mutate boxes yet; must preview "will be sold out" and leave dashboard at 1 of 4 scanned
+    // 1. Opening consolidated modal & selecting boxes MUST NOT mutate slots yet; previews "will be sold out" and leaves dashboard at 1 of 4 scanned
     const afterUnscannedConfirm = await evalJs(`(() => {
       const initialBtnText = document.getElementById('mainShiftActionBtn')?.textContent?.replace(/\\s+/g, ' ').trim();
       document.getElementById('mainShiftActionBtn')?.click();
       document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
-      document.getElementById('btnUnscannedConfirmSoldOut')?.click();
       const s1 = window.state.slots.find(s => s.boxNumber === 1);
       const s2 = window.state.slots.find(s => s.boxNumber === 2);
       const s4 = window.state.slots.find(s => s.boxNumber === 4);
@@ -206,12 +205,10 @@ async function run() {
     assert.deepEqual(afterBackToReview.scannedFlags, [false, false, false]);
     console.log('  PASS: 2. "Back to Review" leaves all boxes active, unscanned, and dashboard "1 of 4 scanned"');
 
-    // 3. Re-open, go to Step 2, close with X button -> still leaves everything ACTIVE and unscanned
+    // 3. Re-open, select boxes, close with X button -> still leaves everything ACTIVE and unscanned
     const afterCloseX = await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
       document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
-      document.getElementById('btnUnscannedConfirmSoldOut')?.click();
-      document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('closeEndShiftConfirmBtn')?.click();
       const s1 = window.state.slots.find(s => s.boxNumber === 1);
       const s2 = window.state.slots.find(s => s.boxNumber === 2);
@@ -227,14 +224,12 @@ async function run() {
     assert.equal(afterCloseX.btnText, 'Get Report 1 of 4 scanned');
     assert.equal(afterCloseX.soldOutLen, 0);
     assert.deepEqual(afterCloseX.statuses, ['ACTIVE', 'ACTIVE', 'ACTIVE']);
-    console.log('  PASS: 3. Closing popup with X after Step 1 Next still leaves boxes ACTIVE and unscanned');
+    console.log('  PASS: 3. Closing popup with X after selecting unscanned boxes still leaves boxes ACTIVE and unscanned');
 
     // 4. Final Confirm -> NOW marks Boxes 1, 2, 4 as SOLD_OUT cleanly and persists across New Shift
     await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
       document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
-      document.getElementById('btnUnscannedConfirmSoldOut')?.click();
-      document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('confConfirmBtn')?.click();
     })()`);
     let ended = false;

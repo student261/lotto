@@ -1886,3 +1886,87 @@ html:not([data-theme="dark"]):not([data-admin-theme="dark"]) .admin-modal,
   border: none;
   border-radius: 6px;
 }
+
+/* ==========================================================================
+   PHASE B RESPONSIVE SCOPED OVERRIDES (Admin Portal Mobile & Tablet)
+   ========================================================================== */
+@media (max-width: 768px) {
+  #viewAdminDashboard .admin-sidebar {
+    overflow-x: hidden !important;
+    box-sizing: border-box !important;
+    max-width: 85vw !important;
+  }
+
+  #viewAdminDashboard .admin-sidebar-header,
+  #viewAdminDashboard .admin-sidebar-nav {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+
+  #viewAdminDashboard .admin-topbar {
+    height: auto !important;
+    min-height: 56px !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    padding: 10px 12px !important;
+  }
+
+  #viewAdminDashboard .admin-topbar-actions,
+  #viewAdminDashboard .admin-topbar-right,
+  #viewAdminDashboard .admin-topbar-pills {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 6px !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  #btnAdminTopSwitchPos,
+  #viewAdminDashboard .btn-admin-pill-secondary,
+  #viewAdminDashboard .admin-theme-toggle-btn {
+    white-space: nowrap !important;
+    height: 34px !important;
+    min-height: 34px !important;
+    padding: 0 10px !important;
+    font-size: 0.78rem !important;
+    line-height: 1 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    flex-shrink: 0 !important;
+  }
+
+  #viewAdminDashboard .admin-table-wrapper,
+  #viewAdminDashboard .admin-table-wrap,
+  #viewAdminDashboard .table-responsive {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #viewAdminDashboard .admin-card-surface {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+  }
+}
+
+@media (max-width: 640px) {
+  #viewAdminDashboard [style*="minmax(320px"] {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 12px !important;
+  }
+
+  #viewAdminDashboard .admin-card-header {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  #viewAdminDashboard dialog[open],
+  .admin-modal-card {
+    max-width: calc(100vw - 16px) !important;
+    box-sizing: border-box !important;
+  }
+}

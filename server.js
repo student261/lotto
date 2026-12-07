@@ -10,7 +10,7 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import * as inventoryService from './inventoryService.js';
 import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction } from './src/scel.js';
-import { computeReportBoxSoldCount, isStrictPackCollision } from './src/data.js';
+import { computeReportBoxSoldCount, isStrictPackCollision, calculateExpectedDrawerCash, calculateSlotRemainingTickets } from './src/data.js';
 
 dotenv.config();
 
@@ -39,6 +39,64 @@ const parseIntSafe = (val, defaultVal = 0) => {
   if (val === null || val === undefined || val === '' || val === '-') return defaultVal;
   const n = parseInt(String(val).replace(/[^0-9-]/g, ''), 10);
   return isNaN(n) ? defaultVal : n;
+};
+
+// Format a timestamp/ISO string into the store host's local YYYY-MM-DD business date
+// (avoids UTC midnight rollover pushing late-evening sales to the next calendar day).
+const formatLocalBusinessDate = (val = null) => {
+  const d = val ? new Date(val) : new Date();
+  if (isNaN(d.getTime())) {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const buildShiftReportPersistencePayload = (h = {}, targetStoreId = 'store_amigo', fallbackStoreJur = null) => {
+  const floatVal = parseNum(h.drawerFloat, 0);
+  const lottoSales = parseNum(h.totalSalesRevenue, 0);
+  const onlineSales = parseNum(h.onlineSales, 0);
+  const cashes = parseNum(h.cashes, 0);
+  const onlineCashes = parseNum(h.onlineCashes, 0);
+  const expectedCash = calculateExpectedDrawerCash({
+    drawerFloat: floatVal,
+    scratchSales: lottoSales,
+    onlineSales,
+    scratchCashes: cashes,
+    onlineCashes
+  });
+  const actualCash = parseNum(h.actualCashCounted, expectedCash);
+  const overShort = Number((actualCash - expectedCash).toFixed(2));
+  const shiftDate = h.endedAt
+    ? formatLocalBusinessDate(h.endedAt)
+    : (h.startedAt ? formatLocalBusinessDate(h.startedAt) : formatLocalBusinessDate());
+  const effectiveJur = parseStrictJurisdictionCode(h.lotteryJurisdiction || fallbackStoreJur) || null;
+  const snapshotSlots = Array.isArray(h.slots) && h.slots.length > 0
+    ? h.slots
+    : (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : []);
+  const soldOutRows = Array.isArray(h.soldOutThisShift)
+    ? h.soldOutThisShift
+    : (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : []);
+  return {
+    storeId: targetStoreId,
+    shiftNumber: parseIntSafe(h.shiftNumber, 1),
+    shiftDate,
+    cashier: h.cashier || 'master',
+    totalTicketsSold: parseIntSafe(h.totalTicketsSold, 0),
+    totalSalesRevenue: lottoSales,
+    onlineSales,
+    cashes,
+    onlineCashes,
+    drawerFloat: floatVal,
+    actualCashCounted: actualCash,
+    expectedCash,
+    drawerOverShort: overShort,
+    lotteryJurisdiction: effectiveJur,
+    startedAt: h.startedAt || null,
+    endedAt: h.endedAt || null,
+    snapshotSlots,
+    soldOutRows
+  };
 };
 
 // Database configuration - Supports Railway MYSQL_URL/DATABASE_URL & individual DB_* / MYSQL* variables
@@ -379,7 +437,19 @@ async function migrateCleanData(db) {
     await ensureColumn(db, 'active_dispensers', 'date', "DATE NOT NULL DEFAULT (CURRENT_DATE)");
     await ensureColumn(db, 'store_inventory', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
     await ensureColumn(db, 'daily_reports', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
+    await ensureColumn(db, 'daily_reports', 'online_cashes', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+    await ensureColumn(db, 'daily_reports', 'lottery_jurisdiction', 'VARCHAR(10) NULL');
     await ensureColumn(db, 'shift_reports', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
+    await ensureColumn(db, 'shift_reports', 'online_sales', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+    await ensureColumn(db, 'shift_reports', 'online_cashes', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+    await ensureColumn(db, 'shift_reports', 'lottery_jurisdiction', 'VARCHAR(10) NULL');
+    await ensureColumn(db, 'shift_reports', 'sold_out_snapshot', 'LONGTEXT NULL');
+    await ensureColumn(db, 'shift_reports', 'started_at', 'VARCHAR(40) NULL');
+    await ensureColumn(db, 'shift_reports', 'ended_at', 'VARCHAR(40) NULL');
+    await ensureColumn(db, 'shift_box_sales', 'game_number', "VARCHAR(20) NOT NULL DEFAULT ''");
+    await ensureColumn(db, 'shift_box_sales', 'is_countdown', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'shift_box_sales', 'is_sold_out', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'shift_box_sales', 'is_returned', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn(db, 'ticket_scans_log', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
 
     await db.query(`
@@ -609,7 +679,7 @@ async function migrateCleanData(db) {
       if (existing[0].c === 0 && sr.slots_snapshot) {
         let slots = [];
         try { slots = JSON.parse(sr.slots_snapshot); } catch (_) { }
-        const sDate = sr.shift_date || (sr.started_at ? String(sr.started_at).slice(0, 10) : new Date().toLocaleDateString('en-US'));
+        const sDate = sr.shift_date || (sr.started_at ? formatLocalBusinessDate(sr.started_at) : formatLocalBusinessDate());
         for (const s of slots) {
           // SKIP EMPTY OR PENDING BOXES
           if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || s.status === 'PENDING_ACTIVATION' || s.isEmpty || !s.gameName || s.gameName === 'Empty Slot') continue;
@@ -618,13 +688,16 @@ async function migrateCleanData(db) {
           const amt = sold * parseNum(s.price, 0);
           await db.query(
             `INSERT INTO shift_box_sales (
-              shift_id, shift_number, date, box_number, game_name, pack_number,
-              ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
+              ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
+              is_countdown, is_sold_out, is_returned
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               sr.id, sr.shift_number, sDate, s.boxNumber, s.gameName,
+              String(s.barcodePrefix || s.gameNumber || ''),
               s.packNumber, parseNum(s.price, 0), s.startTicket || 0,
-              s.currentTicket || 0, sold, amt
+              s.currentTicket ?? 0, sold, amt,
+              s.isCountdown ? 1 : 0, s.status === 'SOLD_OUT' || s.isSoldOut ? 1 : 0, s.isReturned ? 1 : 0
             ]
           );
         }
@@ -702,11 +775,7 @@ async function syncStateToNormalizedTables(state, db) {
       } else {
         activeBoxNums.push(s.boxNumber);
         const sold = computeReportBoxSoldCount(s);
-        const rem = s.status === 'SOLD_OUT'
-          ? 0
-          : (s.isCountdown
-            ? Math.max(0, parseIntSafe(s.currentTicket, 0))
-            : Math.max(0, parseIntSafe(s.packSize, 0) - parseIntSafe(s.currentTicket, 0)));
+        const rem = calculateSlotRemainingTickets(s);
         const amt = sold * parseNum(s.price, 0);
 
         await db.query(
@@ -846,33 +915,41 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
   if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
 
   try {
-    const reportDate = d.reportDate || new Date().toLocaleDateString('en-US');
+    const reportDate = d.reportDate || formatLocalBusinessDate();
     const reportTime = d.reportTime || new Date().toLocaleTimeString('en-US');
-    const net = (parseNum(d.totalSales, 0) || (parseNum(d.totalScratcherSales, 0) + parseNum(d.onlineSales, 0))) -
-      (parseNum(d.totalCashes, 0) || (parseNum(d.cashes, 0) + parseNum(d.onlineCashes, 0)));
+    const scratchSales = parseNum(d.totalScratcherSales, 0);
+    const onlineSales = parseNum(d.onlineSales, 0);
+    const scratchCashes = parseNum(d.cashes, 0);
+    const onlineCashes = parseNum(d.onlineCashes, 0);
+    const net = (parseNum(d.totalSales, 0) || (scratchSales + onlineSales)) -
+      (parseNum(d.totalCashes, 0) || (scratchCashes + onlineCashes));
 
     const targetStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
       : (d.storeId || req.authorizedStoreId || 'store_amigo');
+    const dayStoreRecord = (getAdminState()?.stores || []).find(s => s.storeId === targetStoreId) || req.storeRecord;
+    const dayJur = parseStrictJurisdictionCode(d.lotteryJurisdiction || dayStoreRecord?.lotteryJurisdiction) || null;
     const query = `
       INSERT INTO daily_reports (
         report_date, report_time, user_id, store_name, total_scratcher_sales,
-        online_sales, cashes, total_sales, net_balance, boxes_data, store_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        online_sales, cashes, online_cashes, total_sales, net_balance, boxes_data, store_id, lottery_jurisdiction
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
     const [result] = await pool.query(query, [
       reportDate,
       reportTime,
       d.userId || d.cashier || 'master',
-      d.storeName || 'AMIGO FOOD MART',
-      parseNum(d.totalScratcherSales, 0),
-      parseNum(d.onlineSales, 0),
-      parseNum(d.cashes, 0) + parseNum(d.onlineCashes, 0),
-      parseNum(d.totalSales, 0),
+      d.storeName || dayStoreRecord?.storeName || '',
+      scratchSales,
+      onlineSales,
+      scratchCashes,
+      onlineCashes,
+      parseNum(d.totalSales, 0) || (scratchSales + onlineSales),
       net,
       JSON.stringify(d.boxes || []),
-      targetStoreId
+      targetStoreId,
+      dayJur
     ]);
 
     const reportId = result.insertId;
@@ -981,63 +1058,80 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
   if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
 
   try {
-    const floatVal = parseNum(h.drawerFloat, 0);
-    const lottoSales = parseNum(h.totalSalesRevenue, 0);
-    const cashes = parseNum(h.cashes, 0);
-    const expectedCash = floatVal + lottoSales - cashes;
-    const actualCash = parseNum(h.actualCashCounted, expectedCash);
-    const overShort = actualCash - expectedCash;
-    const shiftDate = h.endedAt ? String(h.endedAt).slice(0, 10) : (h.startedAt ? String(h.startedAt).slice(0, 10) : new Date().toLocaleDateString('en-US'));
-
     const targetStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
       : (h.storeId || req.authorizedStoreId || 'store_amigo');
+    const shiftStoreRecord = (getAdminState()?.stores || []).find(s => s.storeId === targetStoreId) || req.storeRecord;
+    const payload = buildShiftReportPersistencePayload(h, targetStoreId, shiftStoreRecord?.lotteryJurisdiction || null);
+    const {
+      shiftNumber,
+      shiftDate,
+      cashier,
+      totalTicketsSold,
+      totalSalesRevenue: lottoSales,
+      onlineSales,
+      cashes,
+      onlineCashes,
+      drawerFloat: floatVal,
+      actualCashCounted: actualCash,
+      expectedCash,
+      drawerOverShort: overShort,
+      lotteryJurisdiction: effectiveJur,
+      startedAt,
+      endedAt,
+      snapshotSlots,
+      soldOutRows
+    } = payload;
+    const shiftCustomGames = Array.isArray(h.customGames) ? h.customGames : [];
+
     const query = `
       INSERT INTO shift_reports (
         shift_number, shift_date, cashier, total_tickets_sold, total_sales_revenue,
-        cashes, drawer_float, actual_cash_counted, expected_cash,
-        drawer_over_short, slots_snapshot, store_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        online_sales, cashes, online_cashes, drawer_float, actual_cash_counted, expected_cash,
+        drawer_over_short, slots_snapshot, sold_out_snapshot, lottery_jurisdiction, started_at, ended_at, store_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
-    const snapshotSlots = Array.isArray(h.slots) && h.slots.length > 0
-      ? h.slots
-      : (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : []);
-
     const [result] = await pool.query(query, [
-      parseIntSafe(h.shiftNumber, 1),
+      shiftNumber,
       shiftDate,
-      h.cashier || 'master',
-      parseIntSafe(h.totalTicketsSold, 0),
+      cashier,
+      totalTicketsSold,
       lottoSales,
+      onlineSales,
       cashes,
+      onlineCashes,
       floatVal,
       actualCash,
       expectedCash,
       overShort,
       JSON.stringify(snapshotSlots),
+      JSON.stringify(soldOutRows),
+      effectiveJur,
+      startedAt,
+      endedAt,
       targetStoreId
     ]);
 
     const shiftId = result.insertId;
 
     // Insert Itemized Shift Box Sales (NO EMPTY BOXES, includes sold-out/replaced rolls & countdown sales)
-    const soldOutRows = Array.isArray(h.soldOutThisShift)
-      ? h.soldOutThisShift
-      : (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : []);
     for (const so of soldOutRows) {
       if (!so || !so.packNumber || so.packNumber === '---' || !so.gameName) continue;
       const sold = computeReportBoxSoldCount(so);
       const amt = so.salesAmount !== undefined ? parseNum(so.salesAmount, sold * parseNum(so.price, 0)) : (sold * parseNum(so.price, 0));
       await pool.query(
         `INSERT INTO shift_box_sales (
-          shift_id, shift_number, date, box_number, game_name, pack_number,
-          ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
+          ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
+          is_countdown, is_sold_out, is_returned
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          shiftId, parseIntSafe(h.shiftNumber, 1), shiftDate, so.boxNumber,
-          so.gameName, so.packNumber, parseNum(so.price, 0),
-          so.startTicket || 0, so.closeTicket ?? so.currentTicket ?? 0, sold, amt
+          shiftId, shiftNumber, shiftDate, so.boxNumber,
+          so.gameName, String(so.barcodePrefix || so.gameNumber || ''),
+          so.packNumber, parseNum(so.price, 0),
+          so.startTicket || 0, so.closeTicket ?? so.currentTicket ?? 0, sold, amt,
+          so.isCountdown ? 1 : 0, so.isReturned ? 0 : 1, so.isReturned ? 1 : 0
         ]
       );
     }
@@ -1048,7 +1142,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
         // Skip if identical physical pack for this box already recorded in soldOutRows
         const dupSoldOut = soldOutRows.some(so =>
           so && Number(so.boxNumber) === Number(s.boxNumber) &&
-          isStrictPackCollision(so, s, [], s.jurisdiction || h.lotteryJurisdiction || null)
+          isStrictPackCollision(so, s, shiftCustomGames, s.jurisdiction || effectiveJur)
         );
         if (dupSoldOut) continue;
 
@@ -1056,19 +1150,22 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
         const amt = sold * parseNum(s.price, 0);
         await pool.query(
           `INSERT INTO shift_box_sales (
-            shift_id, shift_number, date, box_number, game_name, pack_number,
-            ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
+            ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
+            is_countdown, is_sold_out, is_returned
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            shiftId, parseIntSafe(h.shiftNumber, 1), shiftDate, s.boxNumber,
-            s.gameName, s.packNumber, parseNum(s.price, 0),
-            s.startTicket || 0, s.currentTicket || 0, sold, amt
+            shiftId, shiftNumber, shiftDate, s.boxNumber,
+            s.gameName, String(s.barcodePrefix || s.gameNumber || ''),
+            s.packNumber, parseNum(s.price, 0),
+            s.startTicket || 0, s.currentTicket ?? 0, sold, amt,
+            s.isCountdown ? 1 : 0, (s.status === 'SOLD_OUT' || s.isSoldOut) ? 1 : 0, 0
           ]
         );
       }
     }
 
-    res.json({ success: true, insertId: shiftId, message: 'Shift report saved with date and active boxes!' });
+    res.json({ success: true, insertId: shiftId, expectedCash, shiftDate, message: 'Shift report saved with date and active boxes!' });
   } catch (err) {
     console.error('Error saving shift report to MySQL:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -2301,8 +2398,8 @@ async function persistStoreComplianceToMySQL(store, dbOverride = null) {
       store.lotteryJurisdiction = updateJurisdiction;
     } else if (existingStore && existingStore.lotteryJurisdiction) {
       store.lotteryJurisdiction = existingStore.lotteryJurisdiction;
-    } else if (!store.lotteryJurisdiction) {
-      store.lotteryJurisdiction = 'GA';
+    } else {
+      store.lotteryJurisdiction = parseStrictJurisdictionCode(store.lotteryJurisdiction) || null;
     }
   } catch (dbErr) {
     console.warn('MySQL persistStoreCompliance error:', dbErr.message);
@@ -2427,13 +2524,16 @@ function recordAuditEvent(st, { adminUsername = 'system', actorRole = 'ADMIN', a
   }
 }
 
-function buildCleanStorePosState({ storeId, storeName, address = '', retailerNumber = '', ownerName = '', ownerEmail = '' }) {
+function buildCleanStorePosState({ storeId, storeName, address = '', retailerNumber = '', ownerName = '', ownerEmail = '', totalBoxes = 65, lotteryJurisdiction = null }) {
+  const boxCount = Math.max(1, Number(totalBoxes) || 65);
+  const strictJur = parseStrictJurisdictionCode(lotteryJurisdiction) || null;
   return {
     storeId,
     storeName,
     storeAddress: address,
     retailerNumber,
-    totalSlots: 65,
+    totalSlots: boxCount,
+    ...(strictJur ? { lotteryJurisdiction: strictJur } : {}),
     shiftNumber: 1,
     shiftStatus: 'SHIFT_NOT_STARTED',
     settings: {
@@ -2442,7 +2542,7 @@ function buildCleanStorePosState({ storeId, storeName, address = '', retailerNum
       cashierName: ownerName || 'Owner',
       reportEmail: ownerEmail || ''
     },
-    slots: Array.from({ length: 65 }, (_, i) => ({
+    slots: Array.from({ length: boxCount }, (_, i) => ({
       boxNumber: i + 1,
       gameName: '',
       price: 1,
@@ -4066,7 +4166,9 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
       address,
       retailerNumber: newStore.retailerNumber,
       ownerName: applicantName,
-      ownerEmail: applicantEmail
+      ownerEmail: applicantEmail,
+      totalBoxes: newStore.totalBoxes,
+      lotteryJurisdiction: newStore.lotteryJurisdiction
     });
     ensureStorePosStateFile({
       storeId,
@@ -4074,7 +4176,9 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
       address,
       retailerNumber: newStore.retailerNumber,
       ownerName: applicantName,
-      ownerEmail: applicantEmail
+      ownerEmail: applicantEmail,
+      totalBoxes: newStore.totalBoxes,
+      lotteryJurisdiction: newStore.lotteryJurisdiction
     });
 
     // Consume verified payment reference atomically so duplicate callbacks cannot create duplicate subscriptions
@@ -4520,7 +4624,14 @@ async function finalizeLifetimePurchase(paymentRef) {
   st.storeSessions.push(storeSession);
   saveAdminState(st);
 
-  ensureStorePosStateFile({ storeId, storeName, ownerName: storeName, ownerEmail: email });
+  ensureStorePosStateFile({
+    storeId,
+    storeName,
+    ownerName: storeName,
+    ownerEmail: email,
+    totalBoxes: newStore.totalBoxes,
+    lotteryJurisdiction: stateEntry.barcodeRule
+  });
   await upsertPaymentTransaction({
     paymentRef: ref, provider: verification.provider, storeId, planId: LIFETIME_LICENSE.id, billingCycle: 'one_time',
     amountCents: LIFETIME_LICENSE.amountCents, currency: 'usd', paymentStatus: 'PAID', consumed: true, consumedAt: nowIso
@@ -4532,7 +4643,7 @@ async function finalizeLifetimePurchase(paymentRef) {
       await pool.query(
         `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
          ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
-        [storeId, JSON.stringify(buildCleanStorePosState({ storeId, storeName, ownerName: storeName, ownerEmail: email }))]
+        [storeId, JSON.stringify(buildCleanStorePosState({ storeId, storeName, ownerName: storeName, ownerEmail: email, totalBoxes: newStore.totalBoxes, lotteryJurisdiction: stateEntry.barcodeRule }))]
       );
       await pool.query(
         `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
@@ -7239,5 +7350,7 @@ export {
   revokedAdminTokens,
   activeAdminSessions,
   requireAdminRole,
-  computeReportBoxSoldCount
+  computeReportBoxSoldCount,
+  buildShiftReportPersistencePayload,
+  formatLocalBusinessDate
 };

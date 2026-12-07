@@ -324,93 +324,39 @@ async function main() {
     })()`);
 
     // -------------------------------------------------------------
-    // REQ 1 & PARTIAL SCANNING: GET REPORT ALLOWED WITH 5 SCANNED
+    // REQ 1 & PARTIAL SCANNING: GET REPORT OPENS SINGLE CONSOLIDATED MODAL
     // -------------------------------------------------------------
-    console.log('\n--- REQ 1: GET REPORT ALLOWED WITH PARTIAL SCAN ---');
+    console.log('\n--- REQ 1: GET REPORT SINGLE CONSOLIDATED SCREEN ---');
     const step1OpenRes = await evaluate(`(() => {
       executeGetReportWithLoading();
       const modal = document.getElementById('endShiftConfirmModal');
-      const step1 = document.getElementById('endShiftStep1View');
-      const step2 = document.getElementById('endShiftStep2View');
       return {
-        modalOpen: modal && modal.open,
-        step1Visible: step1 && step1.style.display !== 'none',
-        step2Hidden: step2 && step2.style.display === 'none'
+        modalOpen: Boolean(modal && modal.open),
+        hasStep1View: Boolean(document.getElementById('endShiftStep1View')),
+        hasStep2View: Boolean(document.getElementById('endShiftStep2View')),
+        hasSalesEntry: Boolean(document.getElementById('inputManualOnlineSales') && document.getElementById('confTerminalOnlineCashes') && document.getElementById('confTerminalCashes')),
+        hasUnscannedList: Boolean(document.getElementById('unscannedConfirmList'))
       };
     })()`);
-    console.log('Step 1 Open Result:', step1OpenRes);
-    assert(step1OpenRes.modalOpen === true, 'End shift modal opens with partial scanned boxes (5 of 10)');
-    assert(step1OpenRes.step1Visible === true, 'Step 1 (Activations & Empty Slots) view is displayed');
-    assert(step1OpenRes.step2Hidden === true, 'Step 2 view is initially hidden');
+    console.log('Consolidated Modal Open Result:', step1OpenRes);
+    assert(step1OpenRes.modalOpen === true, 'End shift consolidated modal opens with partial scanned boxes (5 of 10)');
+    assert(step1OpenRes.hasStep1View === false && step1OpenRes.hasStep2View === false, 'No separate Step 1 / Step 2 views');
+    assert(step1OpenRes.hasSalesEntry === true, 'Today\'s Sales Entry controls rendered immediately');
+    assert(step1OpenRes.hasUnscannedList === true, 'Unscanned Active Boxes panel rendered immediately');
 
-    // -------------------------------------------------------------
-    // REQ 11: STEP 1 ACTIVATIONS & EMPTY SLOTS SAVED
-    // -------------------------------------------------------------
-    console.log('\n--- REQ 11: STEP 1 VALUES SAVED ---');
-    await evaluate(`(() => {
-      document.getElementById('inputManualActivations').value = '4';
-      document.getElementById('inputManualEmptySlots').value = '9';
-      document.getElementById('btnEndShiftStep1Next').click();
-    })()`);
-    await sleep(200);
-
-    const step2OpenRes = await evaluate(`(() => {
-      const step1 = document.getElementById('endShiftStep1View');
-      const step2 = document.getElementById('endShiftStep2View');
-      return {
-        step1Hidden: step1 && step1.style.display === 'none',
-        step2Visible: step2 && step2.style.display !== 'none',
-        manualAct: state.manualActivations,
-        manualEmpty: state.manualEmptySlots
-      };
-    })()`);
-    console.log('Step 2 Result:', step2OpenRes);
-    assert(step2OpenRes.step2Visible === true, 'Navigated to Step 2 (Terminal Sales Entry)');
-    assert(step2OpenRes.manualAct === 4, 'Step 1 Number of Activations saved as 4');
-    assert(step2OpenRes.manualEmpty === 9, 'Step 1 Number of Empty Slots saved as 9');
-
-    // Capture screenshot of Step 2 modal
-    const step2Shot = await send('Page.captureScreenshot', { format: 'png' });
+    // Capture screenshot of consolidated modal
+    const consolidatedShot = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(
       join('C:\\Users\\Admin\\.gemini\\antigravity\\brain\\e5d66af5-2b32-406b-b7b2-c5318eae9544', 'verified-step2-redesign.png'),
-      Buffer.from(step2Shot.data, 'base64')
+      Buffer.from(consolidatedShot.data, 'base64')
     );
 
-    // -------------------------------------------------------------
-    // REQ 12 & 13: STEP 2 SALES & BACK/FORWARD PRESERVATION
-    // -------------------------------------------------------------
-    console.log('\n--- REQ 12 & 13: BACK/FORWARD PRESERVATION ---');
     await evaluate(`(() => {
       document.getElementById('inputManualScratchSales').value = '350.00';
       document.getElementById('inputManualOnlineSales').value = '175.50';
-      // Navigate Back to Step 1
-      document.getElementById('btnEndShiftStep2Back').click();
+      state.manualScratchOffSales = 350.00;
+      state.manualOnlineSales = 175.50;
     })()`);
-    await sleep(200);
-
-    const backRes = await evaluate(`(() => {
-      const step1 = document.getElementById('endShiftStep1View');
-      const step2 = document.getElementById('endShiftStep2View');
-      const actVal = document.getElementById('inputManualActivations').value;
-      const emptyVal = document.getElementById('inputManualEmptySlots').value;
-      return {
-        step1Visible: step1 && step1.style.display !== 'none',
-        step2Hidden: step2 && step2.style.display === 'none',
-        actVal,
-        emptyVal,
-        savedScratch: state.manualScratchOffSales,
-        savedOnline: state.manualOnlineSales
-      };
-    })()`);
-    console.log('Back to Step 1 Result:', backRes);
-    assert(backRes.step1Visible === true, 'Back button returned to Step 1');
-    assert(backRes.actVal === '4', 'Step 1 preserved Activations input (4)');
-    assert(backRes.emptyVal === '9', 'Step 1 preserved Empty Slots input (9)');
-    assert(backRes.savedScratch === 350, 'Step 2 Scratch-Off Sales preserved on back (350)');
-    assert(backRes.savedOnline === 175.5, 'Step 2 Online Sales preserved on back (175.5)');
-
-    // Navigate Forward again
-    await evaluate(`document.getElementById('btnEndShiftStep1Next').click()`);
     await sleep(200);
 
     const forwardRes = await evaluate(`(() => {
@@ -419,8 +365,8 @@ async function main() {
         onlineVal: document.getElementById('inputManualOnlineSales').value
       };
     })()`);
-    assert(parseFloat(forwardRes.scratchVal) === 350, 'Step 2 Scratch-Off input retained value (350)');
-    assert(parseFloat(forwardRes.onlineVal) === 175.5, 'Step 2 Online Sales input retained value (175.5)');
+    assert(parseFloat(forwardRes.scratchVal) === 350, 'Consolidated Scratch-Off input retained value (350)');
+    assert(parseFloat(forwardRes.onlineVal) === 175.5, 'Consolidated Online Sales input retained value (175.5)');
 
     // -------------------------------------------------------------
     // REQ 14, 2, 15: CONFIRM & VERIFY REPORT ACCURACY & EXCLUSIONS

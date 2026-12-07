@@ -4,7 +4,7 @@
 // =============================================================
 
 import { getDayReportData, generateLiveDayReport } from './dayReportData.js';
-import { saveState, formatDisplayPackNumber } from './data.js';
+import { saveState, formatDisplayPackNumber, formatScratchProfitDisplay } from './data.js';
 import { formatStorePackNumber } from './lotteryEngine.js';
 import { saveDayReportToDB } from './dbSync.js';
 
@@ -199,7 +199,7 @@ export function populateDayReportDOM(reportData, rootElement = document) {
   setEl('#drFinTotalSales', fmt(reportData.totalSales));
   setEl('#drFinTotalCashes', fmt(reportData.totalCashes));
   setEl('#drFinTotalDrop', fmt(reportData.totalDrop));
-  setEl('#drFinScratchProfit', fmt(reportData.scratchProfit));
+  setEl('#drFinScratchProfit', formatScratchProfitDisplay(reportData.scratchProfit));
 
   // 5. Inventory Stats
   const inv = reportData.inventoryStats || {};

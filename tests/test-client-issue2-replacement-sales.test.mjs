@@ -51,7 +51,7 @@ test('Unit 1: Reload preservation keeps startTicket=0 -> currentTicket=24 across
     slots: [
       // Box 8: ascending $2 150-pack carried into next shift / manual sells (ticketsSold=0, activatedThisShift=false)
       { boxNumber: 8, status: 'ACTIVE', gameId: '1411', barcodePrefix: '1411', price: 2, packSize: 150, packNumber: '1834806', startTicket: 0, currentTicket: 24, ticketsSold: 0, activatedThisShift: false, isCountdown: false },
-      // Box 38: countdown $10 30-pack sold 24 from 0 -> 6 (or 29 -> 5) after reload without soldBarcodes
+      // Box 38: countdown $10 30-pack (#029 is first ticket) sold 23 from 0 -> 6 (next=#006, 7 remaining) under Owner Decision #4
       { boxNumber: 38, status: 'ACTIVE', gameId: '1422', barcodePrefix: '1422', price: 10, packSize: 30, packNumber: '4358989', startTicket: 0, currentTicket: 6, ticketsSold: 0, activatedThisShift: false, isCountdown: true },
       // Unstarted legacy full countdown roll (0 -> 149) with no progress MUST still heal startTicket -> 149
       { boxNumber: 12, status: 'ACTIVE', gameId: '1904', barcodePrefix: '1904', price: 2, packSize: 150, packNumber: '0025565', startTicket: 0, currentTicket: 149, ticketsSold: 0, activatedThisShift: false }
@@ -69,7 +69,7 @@ test('Unit 1: Reload preservation keeps startTicket=0 -> currentTicket=24 across
 
   assert.strictEqual(b38.startTicket, 0, 'Box 38 countdown opening 0 preserved on reload');
   assert.strictEqual(b38.currentTicket, 6);
-  assert.strictEqual(calculateSlotSoldTickets(b38), 24);
+  assert.strictEqual(calculateSlotSoldTickets(b38), 23);
 
   assert.strictEqual(b12.startTicket, 149, 'Legacy unstarted countdown boundary 149 heals cleanly');
   assert.strictEqual(calculateSlotSoldTickets(b12), 0);

@@ -128,6 +128,13 @@ class SoundFX {
 
 export const sfx = new SoundFX();
 
+function formatVoiceCountSentence(count, singularNoun, pluralNoun) {
+  const n = Math.max(0, Number(count) || 0);
+  if (n === 0) return `There are zero ${pluralNoun}.`;
+  if (n === 1) return `There is 1 ${singularNoun}.`;
+  return `There are ${n} ${pluralNoun}.`;
+}
+
 // -------------------------------------------------------------
 // Voice Guidance Speech Engine (HTML5 Web Speech API)
 // -------------------------------------------------------------
@@ -155,11 +162,14 @@ class VoiceGuide {
     if (!this.enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
-      const utt = new SpeechSynthesisUtterance(text);
-      if (this.voice) utt.voice = this.voice;
-      utt.rate = rate;
-      utt.pitch = 1.0;
-      window.speechSynthesis.speak(utt);
+      const phrases = Array.isArray(text) ? text.filter(Boolean) : [text];
+      for (const phrase of phrases) {
+        const utt = new SpeechSynthesisUtterance(phrase);
+        if (this.voice) utt.voice = this.voice;
+        utt.rate = rate;
+        utt.pitch = 1.0;
+        window.speechSynthesis.speak(utt);
+      }
     } catch (e) {
       console.warn('Speech synthesis error:', e);
     }
@@ -209,8 +219,13 @@ class VoiceGuide {
     this.speak("Ticket", 1.0);
   }
 
-  speakEmptySlotCheck(activations, emptySlots) {
-    this.speak(`You have ${activations} Activation and ${emptySlots} Empty Slots. Please check the number of empty slots.`, 1.0);
+  speakEmptySlotCheck(activations, emptySlots, unscannedBoxes = 0) {
+    // Queue three separate utterances so TTS engines pause naturally and never run counts together.
+    this.speak([
+      formatVoiceCountSentence(activations, 'activation', 'activations'),
+      formatVoiceCountSentence(emptySlots, 'empty rack box', 'empty rack boxes'),
+      formatVoiceCountSentence(unscannedBoxes, 'unscanned box', 'unscanned boxes')
+    ], 0.94);
   }
 
   speakMissedTicketFixed() {

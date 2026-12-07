@@ -426,12 +426,18 @@ function buildCurrentClosedShiftRecord(state) {
     onlineCashes: Number(state.onlineCashes || 0),
     drawerFloat: Number(state.drawerFloat || 0),
     activationsCount: slots.filter(s => isBoxActive(s) && s.activatedThisShift).length,
+    openingActiveCount: typeof state.shiftOpeningActiveCount === 'number'
+      ? Number(state.shiftOpeningActiveCount)
+      : slots.filter(s => (isBoxActive(s) || (isBoxSoldOut(s) && !s.carriedOverSoldOut)) && !s.activatedThisShift).length,
+    inStockSafeCount: Array.isArray(state.inStockInventory) ? state.inStockInventory.length : 0,
+    removedCount: Array.isArray(state.partialTakeOuts) ? state.partialTakeOuts.length : 0,
     emptySlotsCount: getDispenserBoxCounts(state, state.storeId, state.storesList || []).empty,
     slotsSnapshot: JSON.parse(JSON.stringify(slots)),
     soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut)),
     storeName: state.storeName || '',
     storeAddress: state.storeAddress || '',
     storeId: state.storeId || null,
+    reportEmail: state.settingsReportEmails?.[0] || state.reportEmail || state.settings?.targetEmails || '',
     lotteryJurisdiction: state.lotteryJurisdiction || null,
     isDayClose: state.settings?.operationMode !== 'SHIFTS',
     isCurrentClosedShift: true
@@ -509,10 +515,14 @@ export function getHistoryScreenData(state) {
       onlineCashes: h.onlineCashes,
       drawerFloat: h.drawerFloat,
       activationsCount: h.activationsCount,
+      openingActiveCount: h.openingActiveCount,
+      inStockSafeCount: h.inStockSafeCount,
+      removedCount: h.removedCount,
       emptySlotsCount: h.emptySlotsCount,
       storeName: h.storeName || state?.storeName || '',
       storeAddress: h.storeAddress || state?.storeAddress || '',
       storeId: h.storeId || state?.storeId || null,
+      reportEmail: h.reportEmail || state?.settingsReportEmails?.[0] || state?.reportEmail || '',
       lotteryJurisdiction: h.lotteryJurisdiction || state?.lotteryJurisdiction || null,
       isDayClose: Boolean(h.isDayClose)
     };

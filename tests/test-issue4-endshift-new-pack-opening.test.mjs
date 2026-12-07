@@ -266,10 +266,9 @@ async function run() {
     await sleep(300);
     assert.equal(await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`), false, 'Confirm activation finishes without Box number popup');
 
-    // Run Get Report -> Step 1 -> Step 2 -> Finish & Generate Report
+    // Run Get Report -> Consolidated Modal -> Confirm & Generate Report
     await realClick('#mainShiftActionBtn');
     const step1SoldOutText = await evalJs(`document.getElementById('soldOutListContainer')?.textContent || ''`);
-    await realClick('#btnEndShiftStep1Next');
     await realClick('#confConfirmBtn');
 
     let ended = false;

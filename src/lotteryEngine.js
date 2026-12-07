@@ -292,8 +292,9 @@ export function isSameSoldOutPackForBoxReport(
   });
   const effJur = res.ok ? res.jurisdiction : (explicitJur || recJur || tgtJur);
 
-  if (effJur
-    ? matchStoreLotteryPack(recA, recB, customGames, effJur, storeId, storesList)
+  const effEngine = effJur ? getLotteryEngine(effJur) : null;
+  if (effEngine
+    ? effEngine.matchPack(recA, recB, customGames)
     : isStrictPackCollision(recA, recB, customGames, null)
   ) {
     return true;

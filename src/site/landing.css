@@ -1408,3 +1408,27 @@ html:not(.js-enabled) .talk-to-us-btn {
   display: none;
 }
 
+/* ==========================================================================
+   PHASE B RESPONSIVE SCOPED OVERRIDES (320px-360px Problem Points Overflow)
+   ========================================================================== */
+@media (max-width: 480px) {
+  .section-problem-open {
+    overflow-x: clip;
+  }
+
+  .problem-layout-open > *,
+  .problem-points-col,
+  .problem-point,
+  .problem-point-text {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: break-word;
+  }
+
+  .problem-points-col {
+    padding-left: 16px;
+    padding-right: 12px;
+    box-sizing: border-box;
+  }
+}
+

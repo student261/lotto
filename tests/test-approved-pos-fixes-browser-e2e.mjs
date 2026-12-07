@@ -348,24 +348,22 @@ async function run() {
       };
     })()`);
 
-    // Click Get Report button directly in browser -> Unscanned Confirm (Box 9) -> Step 1 -> Next -> Step 2 -> Confirm (with calculating spinner -> Shift Ended report)
+    // Click Get Report button directly in browser -> consolidated modal opens with Box 9 unscanned, read-only counts, & Today's Sales Entry -> check Box 9 -> Confirm (with calculating spinner -> Shift Ended report)
     await realClick('#mainShiftActionBtn');
     const unscannedConfirmRes = await evalJs(`({
-      modalOpen: Boolean(document.getElementById('endShiftUnscannedConfirmModal')?.open),
+      modalOpen: Boolean(document.getElementById('endShiftConfirmModal')?.open),
       subtitle: document.getElementById('unscannedConfirmSubtitle')?.textContent?.trim(),
       listText: document.getElementById('unscannedConfirmList')?.textContent || ''
     })`);
     await evalJs(`(() => {
       document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
     })()`);
-    await realClick('#btnUnscannedConfirmSoldOut');
     const step1Opened = await evalJs(`({
       modalOpen: Boolean(document.getElementById('endShiftConfirmModal')?.open),
-      step1Visible: document.getElementById('endShiftStep1View')?.style.display !== 'none',
+      step1Visible: !document.getElementById('endShiftStep1View') && !document.getElementById('endShiftStep2View'),
       hasCarryAllBtn: Boolean(document.getElementById('btnEsStep1CarryForwardAll'))
     })`);
-    await realClick('#btnEndShiftStep1Next');
-    const step2Visible = await evalJs(`document.getElementById('endShiftStep2View')?.style.display !== 'none'`);
+    const step2Visible = await evalJs(`Boolean(document.getElementById('inputManualOnlineSales') && document.getElementById('confTerminalOnlineCashes') && document.getElementById('confTerminalCashes'))`);
     await realClick('#confConfirmBtn');
     // Wait for calculating spinner workflow to finish transitioning shift to SHIFT_ENDED
     let reportEnded = false;

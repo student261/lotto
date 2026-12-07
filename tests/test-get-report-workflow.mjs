@@ -1,13 +1,12 @@
 // ============================================================================
 // LOTTO TRACK PRO — GET REPORT & END SHIFT WORKFLOW REGRESSION TEST SUITE
 // Permanently protects:
-// 1. Two-phase sequential workflow: Phase 1 -> Phase 2 -> Animation -> Final Report
-// 2. Exact preservation of all 3 Step 2 values (including explicit 0 values)
+// 1. Consolidated single-screen End Shift modal (no Step 1 / Step 2 nav or separate unscanned popup)
+// 2. Read-only Activations & Empty Slots cards + Today's Sales Entry exact 3 values (including 0)
 // 3. Jurisdiction-specific calculating subtext (GA vs SC)
 // 4. Delayed execution of confirmEndShift (strictly after spinner completes)
 // 5. Concurrency protection (no duplicate report generation)
-// 6. Cancellation behavior preservation
-// 7. Static binding guard against accidental revert to direct confirmEndShift
+// 6. Static binding guard against accidental revert to direct confirmEndShift
 // ============================================================================
 
 import assert from 'assert';
@@ -80,9 +79,11 @@ runTest('1.4: Double-click concurrency guard exists in executeEndShiftFinalRepor
 });
 
 // -------------------------------------------------------------
-// Group 2: Behavioral Mock Simulation of the Workflow
+// Group 2: Single-Screen Consolidation & Delayed Execution
 // -------------------------------------------------------------
-console.log('\n--- Group 2: Two-Phase Sequence & Delayed Execution ---');
+console.log('\n--- Group 2: Consolidated Single-Screen Review & Delayed Execution ---');
+
+const indexHtmlSource = fs.readFileSync(path.join(__dirname, '..', 'app', 'index.html'), 'utf8');
 
 function createMockEnvironment(jurisdiction = 'GA') {
   const elements = new Map();
@@ -103,15 +104,15 @@ function createMockEnvironment(jurisdiction = 'GA') {
     return elements.get(id);
   }
 
-  // Pre-seed known modal elements
+  // Pre-seed known consolidated modal elements
   getOrCreateElement('endShiftConfirmModal');
-  getOrCreateElement('endShiftStep1View');
-  getOrCreateElement('endShiftStep2View');
   getOrCreateElement('calculatingSpinnerModal');
   getOrCreateElement('calculatingSpinnerText');
   getOrCreateElement('calculatingSubText');
-  getOrCreateElement('inputManualActivations');
-  getOrCreateElement('inputManualEmptySlots');
+  getOrCreateElement('confActivationCount');
+  getOrCreateElement('confEmptySlotsCount');
+  getOrCreateElement('confTotalSlots');
+  getOrCreateElement('unscannedConfirmList');
   getOrCreateElement('inputManualOnlineSales');
   getOrCreateElement('confTerminalOnlineCashes');
   getOrCreateElement('confTerminalCashes');
@@ -156,46 +157,29 @@ function createMockEnvironment(jurisdiction = 'GA') {
   };
 }
 
-runTest('2.1: Phase 1 navigation opens Phase 2 without triggering animation', () => {
-  const env = createMockEnvironment('GA');
-  const step1 = env.getOrCreateElement('endShiftStep1View');
-  const step2 = env.getOrCreateElement('endShiftStep2View');
-
-  // Step 1 open
-  step1.style.display = 'block';
-  step2.style.display = 'none';
-
-  // Cashier enters activations and empty slots
-  env.getOrCreateElement('inputManualActivations').value = '4';
-  env.getOrCreateElement('inputManualEmptySlots').value = '12';
-
-  // Next clicked
-  step1.style.display = 'none';
-  step2.style.display = 'block';
-
-  assert.strictEqual(step1.style.display, 'none');
-  assert.strictEqual(step2.style.display, 'block');
-  assert.strictEqual(env.spinnerCalls.length, 0, 'No animation allowed during Phase 1 -> Phase 2 transition');
-  assert.strictEqual(env.getConfirmEndShiftCalled(), false, 'Report cannot generate on Step 1');
+runTest('2.1: Consolidated End Shift modal contains Today\'s Sales Entry, read-only counts, and unscanned list without Step 1/Step 2 nav', () => {
+  assert.strictEqual(indexHtmlSource.includes('endShiftStep1View'), false, 'Step 1 view must be removed');
+  assert.strictEqual(indexHtmlSource.includes('endShiftStep2View'), false, 'Step 2 view must be removed');
+  assert.strictEqual(indexHtmlSource.includes('btnEndShiftStep1Next'), false, 'Step 1 Next button must be removed');
+  assert.strictEqual(indexHtmlSource.includes('btnEndShiftStep2Back'), false, 'Step 2 Back button must be removed');
+  assert.strictEqual(indexHtmlSource.includes('endShiftUnscannedConfirmModal'), false, 'Separate unscanned popup must be consolidated');
+  assert.strictEqual(indexHtmlSource.includes('inputManualActivations'), false, 'Activations must be read-only (no input)');
+  assert.strictEqual(indexHtmlSource.includes('inputManualEmptySlots'), false, 'Empty slots must be read-only (no input)');
+  assert.ok(indexHtmlSource.includes("Today's Sales Entry"), "Heading must be Today's Sales Entry");
+  assert.ok(indexHtmlSource.includes('id="unscannedConfirmList"'), 'Right-side unscanned panel must be in consolidated modal');
 });
 
-runTest('2.2: Phase 2 back button returns to Phase 1 preserving entered values', () => {
+runTest('2.2: Opening consolidated modal renders slot counts cleanly without triggering animation or close', () => {
   const env = createMockEnvironment('GA');
-  const step1 = env.getOrCreateElement('endShiftStep1View');
-  const step2 = env.getOrCreateElement('endShiftStep2View');
+  const modal = env.getOrCreateElement('endShiftConfirmModal');
+  env.getOrCreateElement('confActivationCount').textContent = '2';
+  env.getOrCreateElement('confEmptySlotsCount').textContent = '54';
+  env.getOrCreateElement('confTotalSlots').textContent = '65';
+  modal.showModal();
 
-  // In Step 2, cashier enters manual online sale
-  env.getOrCreateElement('inputManualOnlineSales').value = '125.50';
-
-  // Cashier clicks Back to Step 1
-  step2.style.display = 'none';
-  step1.style.display = 'block';
-
-  assert.strictEqual(step1.style.display, 'block');
-  assert.strictEqual(step2.style.display, 'none');
-  assert.strictEqual(env.getOrCreateElement('inputManualOnlineSales').value, '125.50', 'Values must be preserved on Back');
-  assert.strictEqual(env.spinnerCalls.length, 0);
-  assert.strictEqual(env.getConfirmEndShiftCalled(), false);
+  assert.strictEqual(modal.open, true);
+  assert.strictEqual(env.spinnerCalls.length, 0, 'No animation allowed when opening consolidated modal');
+  assert.strictEqual(env.getConfirmEndShiftCalled(), false, 'Report cannot generate before clicking Confirm');
 });
 
 runTest('2.3: Clicking Finish & Generate Report closes modal, starts animation, delays confirmEndShift', () => {

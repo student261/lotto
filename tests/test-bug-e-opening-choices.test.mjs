@@ -138,10 +138,6 @@ async function run() {
     const closeShiftClean = async () => {
       await evalJs(`(() => {
         document.getElementById('mainShiftActionBtn')?.click();
-        if (document.getElementById('endShiftUnscannedConfirmModal')?.open) {
-          document.getElementById('btnUnscannedConfirmSoldOut')?.click();
-        }
-        document.getElementById('btnEndShiftStep1Next')?.click();
         document.getElementById('confConfirmBtn')?.click();
       })()`);
       for (let i = 0; i < 35; i++) {

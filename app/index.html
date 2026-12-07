@@ -3116,8 +3116,16 @@
                   <span class="dr-recon-val" id="drSheetReconTicketSales">$1,237.00</span>
                 </div>
                 <div class="dr-recon-row">
+                  <span class="dr-recon-lbl">Online sales</span>
+                  <span class="dr-recon-val" id="drSheetReconOnlineSales">+ $0.00</span>
+                </div>
+                <div class="dr-recon-row">
                   <span class="dr-recon-lbl">Prizes paid out</span>
                   <span class="dr-recon-val" id="drSheetReconPrizes">- $0.00</span>
+                </div>
+                <div class="dr-recon-row">
+                  <span class="dr-recon-lbl">Online cashes</span>
+                  <span class="dr-recon-val" id="drSheetReconOnlineCashes">- $0.00</span>
                 </div>
                 <div class="dr-recon-row">
                   <span class="dr-recon-lbl">Starting cash</span>
@@ -3170,11 +3178,27 @@
                 </div>
 
                 <div class="dr-cash-math-row">
+                  <label class="dr-math-lbl" for="drInputOnlineSales"><span class="dr-math-op">+</span> Online sales</label>
+                  <div class="dr-mini-input-wrap">
+                    <span class="dr-input-pfx">$</span>
+                    <input type="number" step="0.01" min="0" class="dr-mini-input" id="drInputOnlineSales" value="0.00">
+                  </div>
+                </div>
+
+                <div class="dr-cash-math-row">
                   <label class="dr-math-lbl" for="drInputPrizesPaid"><span class="dr-math-op">-</span> Prizes paid
                     out</label>
                   <div class="dr-mini-input-wrap">
                     <span class="dr-input-pfx">$</span>
                     <input type="number" step="0.01" min="0" class="dr-mini-input" id="drInputPrizesPaid" value="0.00">
+                  </div>
+                </div>
+
+                <div class="dr-cash-math-row">
+                  <label class="dr-math-lbl" for="drInputOnlineCashes"><span class="dr-math-op">-</span> Online cashes</label>
+                  <div class="dr-mini-input-wrap">
+                    <span class="dr-input-pfx">$</span>
+                    <input type="number" step="0.01" min="0" class="dr-mini-input" id="drInputOnlineCashes" value="0.00">
                   </div>
                 </div>
 
@@ -3780,7 +3804,7 @@
           <input type="text" id="rptFilterFrom" value="01-10-2026">
           <input type="text" id="rptFilterTo" value="08-10-2026">
           <select id="rptFilterStore">
-            <option value="amigo" selected>Amigo Food Mart</option>
+            <option value="all" selected>All stores</option>
           </select>
           <select id="rptFilterEmployee">
             <option value="everyone" selected>Everyone</option>
@@ -3846,27 +3870,39 @@
               </div>
             </div>
 
-            <!-- Right Card: Email reports to -->
-            <div class="settings-white-card">
-              <h2 class="settings-card-title">
-                <span style="display: inline-flex; align-items: center; gap: 8px;">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                    stroke-linecap="round" stroke-linejoin="round" style="color: #1e293b;">
-                    <rect width="20" height="16" x="2" y="4" rx="2" />
-                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                  </svg>
-                  Email reports to
-                </span>
-              </h2>
-              <div class="settings-email-recipients-list" id="settingsEmailRecipientsList">
-                <!-- Dynamically populated by renderSettingsStoreEmail() -->
+            <!-- Right Column: Email reports to + Add New Store -->
+            <div class="settings-right-column">
+              <!-- Right Card: Email reports to -->
+              <div class="settings-white-card">
+                <h2 class="settings-card-title">
+                  <span style="display: inline-flex; align-items: center; gap: 8px;">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                      stroke-linecap="round" stroke-linejoin="round" style="color: #1e293b;">
+                      <rect width="20" height="16" x="2" y="4" rx="2" />
+                      <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                    </svg>
+                    Email reports to
+                  </span>
+                </h2>
+                <div class="settings-email-recipients-list" id="settingsEmailRecipientsList">
+                  <!-- Dynamically populated by renderSettingsStoreEmail() -->
+                </div>
+                <div class="settings-add-email-row">
+                  <input type="email" id="inputNewReportEmail" class="settings-input-control"
+                    placeholder="name@example.com">
+                  <button type="button" class="btn-add-report-email" id="btnAddReportEmail">Add</button>
+                </div>
+                <span class="settings-field-caption">Every closed shift report is emailed here as a PDF.</span>
               </div>
-              <div class="settings-add-email-row">
-                <input type="email" id="inputNewReportEmail" class="settings-input-control"
-                  placeholder="name@example.com">
-                <button type="button" class="btn-add-report-email" id="btnAddReportEmail">Add</button>
+
+              <!-- Add New Store Card -->
+              <div class="settings-white-card settings-add-store-card">
+                <div class="settings-add-store-copy">
+                  <h2 class="settings-card-title settings-add-store-title">Add new store</h2>
+                  <span class="settings-field-caption">Purchase a license and set up another store account.</span>
+                </div>
+                <button type="button" class="btn-add-new-store" id="btnSettingsAddNewStore">Add New Store</button>
               </div>
-              <span class="settings-field-caption">Every closed shift report is emailed here as a PDF.</span>
             </div>
           </div>
         </div>
@@ -5949,267 +5985,156 @@
     </div>
   </dialog>
 
-  <!-- MODAL: Confirm Unscanned Active Boxes Before End Shift Report -->
-  <dialog id="endShiftUnscannedConfirmModal" class="check-close-shift-dialog">
-    <div class="check-close-modal-content">
-      <div class="check-close-header" style="position: relative;">
-        <div class="check-close-icon-box" aria-hidden="true" style="background: #fef2f2; border-color: #fecaca;">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-            <line x1="12" y1="9" x2="12" y2="13"></line>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+  <!-- MODAL: Consolidated End Shift & Get Report Review -->
+  <dialog id="endShiftConfirmModal" class="check-close-shift-dialog es-consolidated-dialog">
+    <div class="check-close-modal-content es-consolidated-shell">
+      <!-- Header -->
+      <div class="check-close-header es-consolidated-header">
+        <div class="check-close-icon-box" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
         </div>
         <div class="check-close-header-text">
-          <h2 class="check-close-title">Unscanned Active Boxes</h2>
-          <p class="check-close-subtitle" id="unscannedConfirmSubtitle" style="color: #475569; font-weight: 600;">Select only boxes that are SOLD OUT. Unchecked boxes stay active and unchanged.</p>
+          <h2 class="check-close-title" id="endShiftModalTitleText">End Shift &amp; Get Report</h2>
+          <p class="check-close-subtitle" id="endShiftModalSubtitle">Verify slot counts, select any sold-out unscanned boxes, and enter Today's Sales Entry.</p>
         </div>
-        <button type="button" class="modal-close-btn" id="closeUnscannedConfirmBtn" aria-label="Close" style="position: absolute; right: 0; top: 0; background: none; border: none; font-size: 1.5rem; color: #64748b; cursor: pointer; line-height: 1;">&times;</button>
+        <button type="button" class="modal-close-btn es-close-x-btn" id="closeEndShiftConfirmBtn"
+          aria-label="Close dialog">&times;</button>
       </div>
 
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
-        <div style="font-size: 0.85rem; color: #475569;">
-          Unscanned &amp; unresolved active boxes (<strong id="unscannedBoxesCount">0</strong>) &bull;
-          <span id="unscannedSelectedSummary" style="font-weight: 700; color: #0f172a;">0 selected ($0.00)</span>
-        </div>
-        <button type="button" id="btnUnscannedToggleAll" style="background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 6px; cursor: pointer;">Select All</button>
-      </div>
-
-      <div id="unscannedConfirmList" style="max-height: 280px; overflow-y: auto; border: 1.5px solid #cbd5e1; background: #f8fafc; border-radius: 10px; padding: 6px 10px; margin-bottom: 16px;"></div>
-
-      <div class="check-close-footer">
-        <button type="button" class="btn-check-cancel" id="btnUnscannedCancel">Back to Scan</button>
-        <button type="button" class="btn-check-confirm" id="btnUnscannedConfirmSoldOut" style="background: #dc2626;">Continue Without Sold Out (0)</button>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- MODAL 2: Check before closing the shift (2-Step Manual Entry Workflow) -->
-  <dialog id="endShiftConfirmModal" class="check-close-shift-dialog">
-    <div class="check-close-modal-content">
-      <!-- ================= STEP 1: ACTIVATIONS & EMPTY SLOTS ================= -->
-      <div id="endShiftStep1View">
-        <!-- Header -->
-        <div class="check-close-header">
-          <div class="check-close-icon-box" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.5"
-              stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12"></polyline>
-            </svg>
-          </div>
-          <div class="check-close-header-text">
-            <h2 class="check-close-title" id="endShiftModalTitleText">Step 1 of 2: Activations &amp; Empty Slots</h2>
-            <p class="check-close-subtitle" id="endShiftModalSubtitle">Count the boxes on your dispenser that are not green. It should match Empty slots.</p>
-          </div>
-          <button type="button" class="modal-close-btn check-close-top-x" id="closeEndShiftConfirmBtn"
-            aria-label="Close dialog" style="display: none !important; visibility: hidden !important;"></button>
-        </div>
-
-        <!-- Two-column Grid -->
-        <div class="check-close-grid">
-          <!-- Left Column -->
-          <div class="check-close-col-left">
-            <!-- Card 1: Activations -->
-            <div class="check-close-card card-activations">
-              <div class="check-card-info">
-                <strong class="check-card-title">Activations</strong>
-                <span class="check-card-desc">new books put in a box this shift</span>
+      <!-- Scrollable Two-Column Consolidated Body -->
+      <div class="es-consolidated-body">
+        <div class="es-consolidated-grid">
+          <!-- LEFT COLUMN: Read-Only Dispenser Counts, Sold-Out Summary & Today's Sales Entry -->
+          <div class="es-col-left">
+            <!-- Read-Only Dispenser Slot Metrics -->
+            <div class="es-stats-row" aria-label="Dispenser slot summary (read-only)">
+              <div class="es-stat-card es-stat-activations">
+                <span class="es-stat-label">Activations</span>
+                <strong class="es-stat-num" id="confActivationCount">0</strong>
+                <span class="es-stat-hint">New books &middot; Read-only</span>
               </div>
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <input type="number" id="inputManualActivations" min="0" class="terminal-input"
-                  style="width: 75px; text-align: center; font-size: 1.3rem; font-weight: 800; padding: 6px; border-radius: 8px; border: 1.5px solid #93c5fd; background: #fff;" value="0">
-                <span id="confActivationCount" style="display: none;">0</span>
+              <div class="es-stat-card es-stat-empty">
+                <span class="es-stat-label">Empty Slots</span>
+                <strong class="es-stat-num" id="confEmptySlotsCount">0</strong>
+                <span class="es-stat-hint">Not green &middot; Read-only</span>
+              </div>
+              <div class="es-stat-card es-stat-total">
+                <span class="es-stat-label">Total Slots</span>
+                <strong class="es-stat-num" id="confTotalSlots">0</strong>
+                <span class="es-stat-hint">Dispenser total</span>
               </div>
             </div>
+            <span id="confActiveSlotsCount" style="display: none;">0</span>
 
-            <!-- Card 2: Empty slots -->
-            <div class="check-close-card card-empty-slots">
-              <div class="check-card-info">
-                <strong class="check-card-title">Empty slots</strong>
-                <span class="check-card-desc">boxes that are not green</span>
-              </div>
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <input type="number" id="inputManualEmptySlots" min="0" class="terminal-input"
-                  style="width: 75px; text-align: center; font-size: 1.3rem; font-weight: 800; padding: 6px; border-radius: 8px; border: 1.5px solid #cbd5e1; background: #fff;" value="65">
-                <span id="confEmptySlotsCount" style="display: none;">65</span>
-              </div>
-            </div>
-
-            <!-- Row: Total slots -->
-            <div class="check-close-row-total">
-              <span class="total-slots-label">Total slots</span>
-              <strong class="total-slots-val" id="confTotalSlots">65</strong>
-            </div>
-          </div>
-
-          <!-- Right Column: Sold out tickets -->
-          <div class="check-close-col-right">
-            <div class="check-sold-out-card">
-              <div class="check-sold-out-header">
+            <!-- Already Sold Out & Selected Sold-Out Preview Card -->
+            <div class="check-sold-out-card es-soldout-card">
+              <div class="check-sold-out-header es-soldout-header">
                 <span class="sold-out-header-title">Sold out tickets</span>
                 <strong class="sold-out-header-count" id="confSoldOutCount">0</strong>
               </div>
-              <div class="check-sold-out-body" id="soldOutListContainer">
+              <div class="check-sold-out-body es-soldout-body" id="soldOutListContainer">
                 <div class="sold-out-empty-msg">No packs sold out this shift.</div>
               </div>
             </div>
+
+            <!-- Today's Sales Entry (Terminal Inputs + Keypad) -->
+            <section class="es-sales-entry-card" aria-labelledby="esSalesEntryHeading">
+              <div class="es-sales-entry-header">
+                <div class="es-sales-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.5"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="1" x2="12" y2="23"></line>
+                    <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <h3 class="es-sales-title" id="esSalesEntryHeading">Today's Sales Entry</h3>
+                  <p class="es-sales-subtitle">Enter Online Sale, Online Cash Out, and Scratch Off Cash from your lottery terminal.</p>
+                </div>
+              </div>
+
+              <!-- Auto-calculated Scratch-Off Sales (live synced with scanned + checked sold-out boxes) -->
+              <input type="hidden" id="inputManualScratchSales">
+              <input type="hidden" id="confTerminalOnline">
+
+              <!-- Three Horizontal Sales Entry Boxes -->
+              <div class="es-sales-boxes-row">
+                <!-- Card 1: Online Sale -->
+                <div class="check-close-card terminal-input-card es-input-card es-input-online" data-target="inputManualOnlineSales">
+                  <strong class="check-card-title">Online Sale</strong>
+                  <div class="es-currency-wrap">
+                    <span class="es-currency-prefix">$</span>
+                    <input type="number" step="0.01" min="0" id="inputManualOnlineSales" placeholder="0.00" inputmode="decimal" class="es-currency-input">
+                  </div>
+                </div>
+
+                <!-- Card 2: Online Cash Out -->
+                <div class="check-close-card terminal-input-card es-input-card es-input-ocash" data-target="confTerminalOnlineCashes">
+                  <strong class="check-card-title">Online Cash Out</strong>
+                  <div class="es-currency-wrap">
+                    <span class="es-currency-prefix">$</span>
+                    <input type="number" step="0.01" min="0" id="confTerminalOnlineCashes" placeholder="0.00" inputmode="decimal" class="es-currency-input">
+                  </div>
+                </div>
+
+                <!-- Card 3: Scratch Off Cash -->
+                <div class="check-close-card terminal-input-card es-input-card es-input-scash" data-target="confTerminalCashes">
+                  <strong class="check-card-title">Scratch Off Cash</strong>
+                  <div class="es-currency-wrap">
+                    <span class="es-currency-prefix">$</span>
+                    <input type="number" step="0.01" min="0" id="confTerminalCashes" placeholder="0.00" inputmode="decimal" class="es-currency-input">
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
-        </div>
 
-        <!-- Hidden compatibility element -->
-        <span id="confActiveSlotsCount" style="display: none;">0</span>
+          <!-- RIGHT PANEL: Unscanned Active Boxes & Selective Sold-Out -->
+          <div class="es-col-right">
+            <section class="es-unscanned-panel" aria-labelledby="unscannedPanelHeading">
+              <div class="es-unscanned-header">
+                <div class="es-unscanned-title-wrap">
+                  <span class="es-unscanned-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                      <line x1="12" y1="9" x2="12" y2="13"></line>
+                      <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                  </span>
+                  <h3 class="es-unscanned-title" id="unscannedPanelHeading">Unscanned Active Boxes</h3>
+                  <strong class="es-unscanned-badge" id="unscannedBoxesCount">0</strong>
+                </div>
+                <button type="button" id="btnUnscannedToggleAll" class="es-toggle-all-btn">Select All</button>
+              </div>
 
-        <!-- Footer Buttons: Step 1 -->
-        <div class="check-close-footer">
-          <button type="button" class="btn-check-cancel" id="confCancelBtn">Back to Review</button>
-          <button type="button" class="btn-check-confirm" id="btnEndShiftStep1Next">
-            <span>Next: Sales Entry</span>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-              stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="9 18 15 12 9 6"></polyline>
-            </svg>
-          </button>
+              <div class="es-unscanned-meta">
+                <p class="es-unscanned-subtitle" id="unscannedConfirmSubtitle">Select only boxes that are SOLD OUT. Unchecked boxes stay active and unchanged.</p>
+                <div class="es-unscanned-summary" id="unscannedSelectedSummary">0 of 0 selected ($0.00) &middot; 0 kept ACTIVE</div>
+              </div>
+
+              <div id="unscannedConfirmList" class="es-unscanned-list"></div>
+            </section>
+          </div>
         </div>
       </div>
 
-      <!-- ================= STEP 2: MANUAL SALES ENTRY ================= -->
-      <div id="endShiftStep2View" style="display: none;">
-        <!-- Header -->
-        <div class="check-close-header">
-          <div class="check-close-icon-box" aria-hidden="true" style="background: #ecfdf5; border-color: #a7f3d0;">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.5"
-              stroke-linecap="round" stroke-linejoin="round">
-              <line x1="12" y1="1" x2="12" y2="23"></line>
-              <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
-            </svg>
-          </div>
-          <div class="check-close-header-text">
-            <h2 class="check-close-title">Step 2 of 2: Terminal Sales Entry</h2>
-            <p class="check-close-subtitle">Enter Online Sale, Online Cash Out, and Scratch Off Cash from your lottery terminal.</p>
-          </div>
-        </div>
-
-        <!-- Hidden: Scratch-Off Sales auto-calculated from scanned boxes -->
-        <input type="hidden" id="inputManualScratchSales">
-
-        <!-- 2-Column Layout: Inputs on Left, Numeric Keypad on Right -->
-        <div style="display: grid; grid-template-columns: 1fr 200px; gap: 14px; margin-bottom: 14px; align-items: start;">
-
-          <!-- Left: 3 Terminal Input Cards + Live Summary -->
-          <div style="display: flex; flex-direction: column; gap: 8px;">
-
-            <!-- Card 1: Online Sale -->
-            <div class="check-close-card terminal-input-card" data-target="inputManualOnlineSales"
-              style="border: 1.5px solid #bfdbfe !important; background: #f8faff !important; padding: 10px 14px !important; display: flex; justify-content: space-between; align-items: center; border-radius: 10px; cursor: pointer; transition: all 0.15s ease;">
-              <strong class="check-card-title" style="font-size: 0.95rem; color: #1e40af; font-weight: 700; user-select: none;">Online Sale</strong>
-              <div style="display: flex; align-items: center; background: #ffffff; border: 1.5px solid #93c5fd; border-radius: 8px; padding: 4px 8px; gap: 4px; box-shadow: 0 1px 2px rgba(0,0,0,0.04); flex-shrink: 0;">
-                <span style="font-weight: 800; color: #2563eb; font-size: 1.15rem; user-select: none;">$</span>
-                <input type="number" step="0.01" min="0" id="inputManualOnlineSales" placeholder="0.00"
-                  style="border: none !important; outline: none !important; width: 95px; font-size: 1.15rem; font-weight: 800; color: #0f172a; text-align: right; background: transparent; padding: 2px 0 !important; margin: 0 !important; box-shadow: none !important;">
-              </div>
-            </div>
-
-            <!-- Card 2: Online Cash Out -->
-            <div class="check-close-card terminal-input-card" data-target="confTerminalOnlineCashes"
-              style="border: 1.5px solid #e9d5ff !important; background: #faf5ff !important; padding: 10px 14px !important; display: flex; justify-content: space-between; align-items: center; border-radius: 10px; cursor: pointer; transition: all 0.15s ease;">
-              <strong class="check-card-title" style="font-size: 0.95rem; color: #6b21a8; font-weight: 700; user-select: none;">Online Cash Out</strong>
-              <div style="display: flex; align-items: center; background: #ffffff; border: 1.5px solid #d8b4fe; border-radius: 8px; padding: 4px 8px; gap: 4px; box-shadow: 0 1px 2px rgba(0,0,0,0.04); flex-shrink: 0;">
-                <span style="font-weight: 800; color: #9333ea; font-size: 1.15rem; user-select: none;">$</span>
-                <input type="number" step="0.01" min="0" id="confTerminalOnlineCashes" placeholder="0.00"
-                  style="border: none !important; outline: none !important; width: 95px; font-size: 1.15rem; font-weight: 800; color: #0f172a; text-align: right; background: transparent; padding: 2px 0 !important; margin: 0 !important; box-shadow: none !important;">
-              </div>
-            </div>
-
-            <!-- Card 3: Scratch Off Cash -->
-            <div class="check-close-card terminal-input-card" data-target="confTerminalCashes"
-              style="border: 1.5px solid #fed7aa !important; background: #fffaf5 !important; padding: 10px 14px !important; display: flex; justify-content: space-between; align-items: center; border-radius: 10px; cursor: pointer; transition: all 0.15s ease;">
-              <strong class="check-card-title" style="font-size: 0.95rem; color: #9a3412; font-weight: 700; user-select: none;">Scratch Off Cash</strong>
-              <div style="display: flex; align-items: center; background: #ffffff; border: 1.5px solid #fdba74; border-radius: 8px; padding: 4px 8px; gap: 4px; box-shadow: 0 1px 2px rgba(0,0,0,0.04); flex-shrink: 0;">
-                <span style="font-weight: 800; color: #ea580c; font-size: 1.15rem; user-select: none;">$</span>
-                <input type="number" step="0.01" min="0" id="confTerminalCashes" placeholder="0.00"
-                  style="border: none !important; outline: none !important; width: 95px; font-size: 1.15rem; font-weight: 800; color: #0f172a; text-align: right; background: transparent; padding: 2px 0 !important; margin: 0 !important; box-shadow: none !important;">
-              </div>
-            </div>
-
-            <!-- Live 3-Pillar Summary Row -->
-            <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 7px 10px; background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 10px; margin-top: 2px;">
-              <div style="display: flex; flex-direction: column;">
-                <span style="font-size: 0.65rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Total Sales</span>
-                <strong id="manualTotalSalesPreview" style="font-size: 1.05rem; font-weight: 800; color: #0f172a;">$0.00</strong>
-              </div>
-              <div style="display: flex; flex-direction: column; border-left: 1px solid #cbd5e1; padding-left: 8px;">
-                <span style="font-size: 0.65rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Total Cashes</span>
-                <strong id="manualTotalCashesPreview" style="font-size: 1.05rem; font-weight: 800; color: #dc2626;">$0.00</strong>
-              </div>
-              <div style="display: flex; flex-direction: column; border-left: 1px solid #cbd5e1; padding-left: 8px;">
-                <span style="font-size: 0.65rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Net Drop</span>
-                <strong id="manualNetDropPreview" style="font-size: 1.05rem; font-weight: 800; color: #059669;">$0.00</strong>
-              </div>
-            </div>
-
-          </div>
-
-          <!-- Right: Touch Keypad Matching LTSYSTEM Terminal -->
-          <div class="terminal-keypad" id="terminalStep2Keypad"
-            style="background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 12px; padding: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.03);">
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 5px;">
-              <button type="button" class="term-key-btn fn-key" data-key="clear"
-                style="height: 32px; font-size: 0.8rem; font-weight: 700; color: #dc2626; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; cursor: pointer;">Clear</button>
-              <button type="button" class="term-key-btn fn-key" data-key="backspace"
-                style="height: 32px; font-size: 0.95rem; font-weight: 700; color: #475569; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; cursor: pointer;">&#x232B;</button>
-            </div>
-            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;">
-              <button type="button" class="term-key-btn" data-key="7"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">7</button>
-              <button type="button" class="term-key-btn" data-key="8"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">8</button>
-              <button type="button" class="term-key-btn" data-key="9"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">9</button>
-              <button type="button" class="term-key-btn" data-key="4"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">4</button>
-              <button type="button" class="term-key-btn" data-key="5"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">5</button>
-              <button type="button" class="term-key-btn" data-key="6"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">6</button>
-              <button type="button" class="term-key-btn" data-key="1"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">1</button>
-              <button type="button" class="term-key-btn" data-key="2"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">2</button>
-              <button type="button" class="term-key-btn" data-key="3"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">3</button>
-              <button type="button" class="term-key-btn" data-key="0"
-                style="height: 36px; font-size: 1.15rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">0</button>
-              <button type="button" class="term-key-btn" data-key="."
-                style="height: 36px; font-size: 1.25rem; font-weight: 800; color: #0f172a; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; cursor: pointer;">.</button>
-              <button type="button" class="term-key-btn fn-key" data-key="next"
-                style="height: 36px; font-size: 0.78rem; font-weight: 700; color: #2563eb; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; cursor: pointer;">Next &#x21B5;</button>
-            </div>
-          </div>
-
-        </div>
-
-        <!-- Hidden compatibility inputs -->
-        <input type="hidden" id="confTerminalOnline">
-
-        <!-- Footer Buttons: Step 2 -->
-        <div class="check-close-footer">
-          <button type="button" class="btn-check-cancel" id="btnEndShiftStep2Back">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-              stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="15 18 9 12 15 6"></polyline>
-            </svg>
-            <span>Back to Step 1</span>
-          </button>
+      <!-- Single Consolidated Footer -->
+      <div class="check-close-footer es-consolidated-footer">
+        <span class="es-footer-note">Unchecked unscanned boxes stay <strong>ACTIVE</strong> with existing ticket positions unchanged.</span>
+        <div class="es-footer-actions">
+          <button type="button" class="btn-check-cancel" id="confCancelBtn">Back to Scan</button>
           <button type="button" class="btn-check-confirm" id="confConfirmBtn">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
               stroke-linecap="round" stroke-linejoin="round">
               <polyline points="20 6 9 17 4 12"></polyline>
             </svg>
-            <span>Finish &amp; Generate Report</span>
+            <span>Confirm &amp; Generate Report</span>
           </button>
         </div>
       </div>
-
     </div>
   </dialog>
 
@@ -6809,22 +6734,12 @@
         <div class="set-ticket-barcode-card">
           <div class="set-ticket-card-header-row">
             <span class="set-ticket-card-tag">SCANNED BARCODE</span>
-            <span class="set-ticket-game-badge" id="setTicketKnownGameBadge">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"
-                stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              <span>Known game &mdash; filled in for you</span>
-            </span>
           </div>
           <div class="set-ticket-barcode-number" id="setTicketBarcodeDisplay">1417-067017-0-000(299)</div>
           <div class="set-ticket-barcode-meta" id="setTicketBarcodeMetaLine">
             <span>Game # <strong id="setTicketMetaGameNum">1417</strong></span>
             <span>Pack # <strong id="setTicketMetaPackNum">067017</strong></span>
-            <span>First ticket # <strong id="setTicketMetaFirstTicket" title="Click to edit bracket PIN">000</strong>
-              <button type="button" id="btnEditTicketPin" class="btn-edit-pin"
-                style="background:none;border:none;color:#2563eb;font-size:12px;font-weight:600;cursor:pointer;padding:0 4px;text-decoration:underline;">Edit
-                PIN</button></span>
+            <span>First ticket # <strong id="setTicketMetaFirstTicket">000</strong></span>
           </div>
           <div class="set-ticket-barcode-meta" id="setTicketActivationSummary" style="display:none; margin-top:8px; padding-top:8px; border-top:1px dashed #cbd5e1; gap:16px;">
             <span>Box <strong id="setTicketActivationBoxDisplay">—</strong></span>
@@ -6975,16 +6890,6 @@
 
         <!-- Safe Known Opening Banner -->
         <div id="setBoxSafeOpenBanner" style="display: none; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; border-radius: 8px; padding: 8px 12px; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px;"></div>
-
-        <!-- Opening Ticket Position Row (auto-filled with scanned ticket or Safe opening; editable) -->
-        <div class="setbox-input-row" id="setBoxOpenTicketRow" style="display: none; margin-top: -4px;">
-          <span class="setbox-input-label" style="font-size: 0.72rem; color: #475569;">OPEN #</span>
-          <div class="setbox-input-wrap" style="border-color: #cbd5e1; max-width: 150px;">
-            <input type="number" id="setBoxOpenTicketInput" class="setbox-number-input" min="0" max="500"
-              placeholder="Enter #" autocomplete="off" style="font-size: 1.05rem;">
-          </div>
-          <span id="setBoxOpenTicketHint" style="font-size: 0.76rem; color: #64748b;">Opening ticket # for this shift</span>
-        </div>
         <div id="setBoxOpenPreviewBox" style="display: none; font-size: 0.82rem; font-weight: 700; padding: 6px 10px; border-radius: 8px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; margin-top: 2px; margin-bottom: 6px;"></div>
 
         <!-- State 1B: Inline Conflict Resolution Card (3 Options) -->
@@ -8440,9 +8345,9 @@
   <!-- Print-Only 80mm Thermal Slip Receipt Layout -->
   <div class="print-receipt-section" id="printReceiptSection">
     <div class="receipt-header">
-      <div class="receipt-brand">ELTE LOTTO EXPRESS #402</div>
+      <div class="receipt-brand" id="prStoreName">LOTTERY POS STORE</div>
       <div class="receipt-subbrand">LOTTERY POS RECONCILIATION</div>
-      <div class="receipt-addr">1044 CENTRAL AVE · SUITE B</div>
+      <div class="receipt-addr" id="prStoreAddr"></div>
       <div class="receipt-stars">******************************************</div>
       <div class="receipt-title" id="prReceiptTitle">SHIFT SETTLEMENT AUDIT</div>
       <div class="receipt-stars">******************************************</div>
@@ -9360,7 +9265,7 @@
                   id="modalRepStatClosingCount">43</span></div>
               <div class="rep-stat-row"><span class="rep-stat-lbl">Activations</span><span class="rep-stat-val"
                   id="modalRepStatActivations">1</span></div>
-              <div class="rep-stat-row"><span class="rep-stat-lbl">Sold</span><span class="rep-stat-val"
+              <div class="rep-stat-row"><span class="rep-stat-lbl">Tickets Sold</span><span class="rep-stat-val"
                   id="modalRepStatSold">0</span></div>
               <div class="rep-stat-row"><span class="rep-stat-lbl">Transferred In</span><span class="rep-stat-val"
                   id="modalRepStatTransferred">0</span></div>

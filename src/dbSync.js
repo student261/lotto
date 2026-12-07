@@ -211,7 +211,7 @@ export async function syncPOSStateToDB(state, immediate = false) {
       }
       const okData = await res.json().catch(() => null);
       if (okData?.serverRevision) state.serverRevision = okData.serverRevision;
-      return { ok: true, offline: false, status: res.status };
+      return { ok: true, offline: false, status: res.status, serverRevision: okData?.serverRevision };
     } catch (e) {
       return { ok: false, offline: true, error: e?.message || 'Network offline' };
     }

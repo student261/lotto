@@ -184,27 +184,23 @@ async function run() {
     assert.ok(unscannedAmounts[2].includes('53 tickets ($159.00)'));
     console.log('  PASS: 1. Unscanned confirm popup sums $242 + $202 + $159 = $603.00');
 
-    // 2. Confirm unscanned popup -> Step 1 clears stale manualEmptySlots (shows 61, NOT 60!), count 3, Step 2 shows $609.00 ($603 sold-out + $6 scanned)
+    // 2. Check unscanned boxes -> read-only Empty slots shows 61 (NOT stale 60!), count 3, live Scratch sales shows $609.00 ($603 sold-out + $6 scanned)
     const modalsCheck = await evalJs(`(() => {
       document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
-      document.getElementById('btnUnscannedConfirmSoldOut')?.click();
-      const emptyInputVal = document.getElementById('inputManualEmptySlots')?.value;
+      const hasEmptyInput = Boolean(document.getElementById('inputManualEmptySlots'));
       const emptyLabel = document.getElementById('confEmptySlotsCount')?.textContent?.trim();
       const totalLabel = document.getElementById('confTotalSlots')?.textContent?.trim();
       const soldCountHeader = document.getElementById('confSoldOutCount')?.textContent?.trim();
-      document.getElementById('btnEndShiftStep1Next')?.click();
       const scratchStep2 = document.getElementById('inputManualScratchSales')?.value;
-      document.getElementById('btnEndShiftStep2Back')?.click();
-      document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('confConfirmBtn')?.click();
-      return { emptyInputVal, emptyLabel, totalLabel, soldCountHeader, scratchStep2 };
+      return { hasEmptyInput, emptyLabel, totalLabel, soldCountHeader, scratchStep2 };
     })()`);
-    assert.equal(modalsCheck.emptyInputVal, '61', `Expected Empty slots 61 (stale 60 cleared), got ${modalsCheck.emptyInputVal}`);
-    assert.equal(modalsCheck.emptyLabel, '61');
+    assert.equal(modalsCheck.hasEmptyInput, false, 'Empty slots is read-only');
+    assert.equal(modalsCheck.emptyLabel, '61', `Expected Empty slots 61 (stale 60 cleared), got ${modalsCheck.emptyLabel}`);
     assert.equal(modalsCheck.totalLabel, '65');
     assert.equal(modalsCheck.soldCountHeader, '3');
-    assert.equal(modalsCheck.scratchStep2, '609.00', 'Step 2 shows $603 sold-out + $6 active scanned = 609.00');
-    console.log('  PASS: 2. Step 1 shows Empty slots 61 (not 60) & count 3; Step 2 shows $609.00');
+    assert.equal(modalsCheck.scratchStep2, '609.00', 'Today sales entry shows $603 sold-out + $6 active scanned = 609.00');
+    console.log('  PASS: 2. Consolidated modal shows read-only Empty slots 61 (not 60), count 3, and live scratch total $609.00');
 
     let ended = false;
     for (let i = 0; i < 30; i++) {

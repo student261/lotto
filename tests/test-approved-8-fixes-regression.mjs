@@ -185,13 +185,15 @@ test('2.1: Example A (149 -> 140) counts 9 sold in Day Report live and historica
   assert.strictEqual(b1Hist.sold, 9, `Historical Day Report Example A must be 9, got ${b1Hist?.sold}`);
 });
 
-test('2.2: Opening position 0 (new 150 pack), closing 145 counts 5 sold across live Day Report & Today vs Yesterday', () => {
+// Verified under Owner Decision #4: scanned ticket is NEXT ticket to sell on countdown packs
+// (new 150-pack: #149 is first ticket, so current=144 => 5 sold & 145 remaining; current=145 => 4 sold & 146 remaining).
+test('2.2: Opening position 0 (new 150 pack), closing 145 counts 4 sold and 146 remaining; closing 144 counts 5 sold', () => {
   const today = new Date();
   const yest = new Date(today.getTime() - 86400000);
   const state = {
     cashierName: 'Tester',
     slots: [
-      { boxNumber: 2, status: 'ACTIVE', gameName: 'Test 150', price: 2, packSize: 150, packNumber: '222222', startTicket: 0, currentTicket: 145, ticketsSold: 5 }
+      { boxNumber: 2, status: 'ACTIVE', gameName: 'Test 150', price: 2, packSize: 150, packNumber: '222222', startTicket: 0, currentTicket: 145, ticketsSold: 4 }
     ],
     soldOutThisShift: [],
     shiftHistory: [{
@@ -209,15 +211,15 @@ test('2.2: Opening position 0 (new 150 pack), closing 145 counts 5 sold across l
   };
   const rep = getScreenDayReportData(state);
   const b2 = rep.boxes.find(b => b.box === 2);
-  assert.strictEqual(b2.sold, 5, `Day Report Example B (0 -> 145 on 150-pack) must be 5, got ${b2?.sold}`);
-  assert.strictEqual(rep.totalInstantSales, 10);
+  assert.strictEqual(b2.sold, 4, `Day Report countdown (0 -> 145 on 150-pack) must be 4, got ${b2?.sold}`);
+  assert.strictEqual(rep.totalInstantSales, 8);
 
   const cmp = getTodayVsYesterdayComparison(state);
   assert.strictEqual(cmp.yesterday.totalTickets, 9, `Yesterday countdown 149->140 must be 9, got ${cmp.yesterday.totalTickets}`);
-  assert.strictEqual(cmp.today.totalTickets, 5, `Today countdown 0->145 must be 5, got ${cmp.today.totalTickets}`);
+  assert.strictEqual(cmp.today.totalTickets, 4, `Today countdown 0->145 must be 4, got ${cmp.today.totalTickets}`);
 });
 
-test('2.3: Multi-shift cumulative countdown without double-counting (149->140=9 + 140->132=8 => 17; 0->145=5 + 145->132=13 => 18)', () => {
+test('2.3: Multi-shift cumulative countdown without double-counting (149->140=9 + 140->132=8 => 17; 0->145=4 + 145->132=13 => 17)', () => {
   const nowIso = new Date().toISOString();
   const stateA = {
     cashierName: 'Tester',
@@ -253,18 +255,18 @@ test('2.3: Multi-shift cumulative countdown without double-counting (149->140=9 
       startedAt: nowIso,
       endedAt: nowIso,
       slotsSnapshot: [
-        { boxNumber: 1, status: 'ACTIVE', gameName: 'CD Pack B', price: 2, packSize: 150, packNumber: '444444', startTicket: 0, currentTicket: 145, ticketsSold: 5 }
+        { boxNumber: 1, status: 'ACTIVE', gameName: 'CD Pack B', price: 2, packSize: 150, packNumber: '444444', startTicket: 0, currentTicket: 145, ticketsSold: 4 }
       ],
       soldOutSnapshot: []
     }]
   };
   const repB = getScreenDayReportData(stateB);
   const b1B = repB.boxes.find(b => b.box === 1);
-  assert.strictEqual(b1B.sold, 18, `Cumulative countdown (0->145=5 + 145->132=13) must be 18, got ${b1B?.sold}`);
-  assert.strictEqual(b1B.total, 36);
+  assert.strictEqual(b1B.sold, 17, `Cumulative countdown (0->145=4 + 145->132=13) must be 17, got ${b1B?.sold}`);
+  assert.strictEqual(b1B.total, 34);
 });
 
-test('2.4: Day Settlement modal calculates countdown (149->140=9 & 0->145=5 on 150-pack) and excludes needsActivation', () => {
+test('2.4: Day Settlement modal calculates countdown (149->140=9 & 0->145=4 on 150-pack) and excludes needsActivation', () => {
   const els = new Map();
   const makeEl = (id) => {
     if (!els.has(id)) {
@@ -282,14 +284,14 @@ test('2.4: Day Settlement modal calculates countdown (149->140=9 & 0->145=5 on 1
       cashierName: 'Tester',
       slots: [
         { boxNumber: 1, status: 'ACTIVE', packNumber: '111111', gameName: 'CD Pack A', price: 2, packSize: 150, startTicket: 149, currentTicket: 140 },
-        { boxNumber: 2, status: 'ACTIVE', packNumber: '222222', gameName: 'CD Pack B', price: 5, packSize: 150, startTicket: 0, currentTicket: 145, ticketsSold: 5 },
+        { boxNumber: 2, status: 'ACTIVE', packNumber: '222222', gameName: 'CD Pack B', price: 5, packSize: 150, startTicket: 0, currentTicket: 145, ticketsSold: 4 },
         { boxNumber: 3, status: 'PENDING_ACTIVATION', packNumber: '333333', needsActivation: true, gameName: 'Staged', price: 10, packSize: 30, startTicket: 0, currentTicket: 1 }
       ],
       soldOutThisShift: [],
       shiftHistory: []
     });
-    assert.strictEqual(els.get('dsKpiTickets').textContent, '14', `Expected 9+5=14 sold, got ${els.get('dsKpiTickets').textContent}`);
-    assert.strictEqual(els.get('dsKpiTotalSales').textContent, '$43.00', `Expected $18+$25=$43.00, got ${els.get('dsKpiTotalSales').textContent}`);
+    assert.strictEqual(els.get('dsKpiTickets').textContent, '13', `Expected 9+4=13 sold, got ${els.get('dsKpiTickets').textContent}`);
+    assert.strictEqual(els.get('dsKpiTotalSales').textContent, '$38.00', `Expected $18+$20=$38.00, got ${els.get('dsKpiTotalSales').textContent}`);
 
     openDaySettlementModal({ cashierName: '', slots: [], soldOutThisShift: [], shiftHistory: [] });
     assert.notStrictEqual(els.get('dsKpiCashier').textContent, 'master');
@@ -303,14 +305,15 @@ test('2.4: Day Settlement modal calculates countdown (149->140=9 & 0->145=5 on 1
 test('2.5: Countdown sold, remaining & full-pack sell-out edge cases', () => {
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 140, packSize: 150 }), 9);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 140, currentTicket: 132, packSize: 150 }), 8);
-  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 145, packSize: 150 }), 5);
-  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 145, packSize: 150, isCountdown: true }), 5);
+  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 145, packSize: 150 }), 4);
+  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 145, packSize: 150, isCountdown: true }), 4);
+  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 144, packSize: 150, isCountdown: true }), 5);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 150, currentTicket: 145, packSize: 150 }), 5);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 149, packSize: 150 }), 0);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 150, packSize: 150, status: 'SOLD_OUT' }), 150);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 150, packSize: 150, status: 'SOLD_OUT' }), 150);
   assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 150, packSize: 150, price: 2 }), 150);
-  assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 0, currentTicket: 145, packSize: 150, price: 2 }), 145);
+  assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 0, currentTicket: 145, packSize: 150, price: 2 }), 146);
   assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 149, currentTicket: 140, packSize: 150, price: 2 }), 141);
 
   const invData = getInventoryScreenData({
@@ -318,8 +321,8 @@ test('2.5: Countdown sold, remaining & full-pack sell-out edge cases', () => {
     inStockInventory: [],
     soldOutThisShift: []
   });
-  assert.strictEqual(invData.kpis.ticketsOnRackCount, 145, `Inventory remaining for 0->145 on 150-pack must be 145, got ${invData.kpis.ticketsOnRackCount}`);
-  assert.strictEqual(invData.kpis.rackValue, 290, `Inventory value must be 145*$2=$290, got ${invData.kpis.rackValue}`);
+  assert.strictEqual(invData.kpis.ticketsOnRackCount, 146, `Inventory remaining for 0->145 on 150-pack must be 146, got ${invData.kpis.ticketsOnRackCount}`);
+  assert.strictEqual(invData.kpis.rackValue, 292, `Inventory value must be 146*$2=$292, got ${invData.kpis.rackValue}`);
 });
 
 console.log('\n=== SECTION 4, 5 & 6: ZERO FALLBACKS & HONEST EMPTY STATES ===');

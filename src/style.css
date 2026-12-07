@@ -23262,6 +23262,49 @@ dialog#modalShiftReportViewer[open] {
   background: #1d4ed8 !important;
 }
 
+.settings-right-column {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 24px !important;
+  min-width: 0 !important;
+}
+
+.settings-add-store-card {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  flex-wrap: wrap !important;
+}
+
+.settings-add-store-copy {
+  min-width: 0 !important;
+  flex: 1 1 200px !important;
+}
+
+.settings-add-store-title {
+  margin-bottom: 4px !important;
+}
+
+.btn-add-new-store {
+  height: 40px !important;
+  padding: 0 18px !important;
+  background: #2563eb !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 8px !important;
+  font-size: 0.88rem !important;
+  font-weight: 700 !important;
+  font-family: inherit !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+  transition: background 0.15s ease !important;
+}
+
+.btn-add-new-store:hover {
+  background: #1d4ed8 !important;
+}
+
 /* Tab 2: Dispenser Boxes Stepper & Matrix */
 .settings-dispenser-section {
   margin-top: 14px !important;
@@ -25334,6 +25377,78 @@ dialog#modalShiftReportViewer[open] {
   white-space: nowrap !important;
   padding: 0 22px !important;
   text-align: center !important;
+}
+
+@media (min-width: 769px) {
+  .setbox-modal-modern .setbox-modal-body {
+    align-items: stretch !important;
+  }
+  .setbox-modal-modern .setbox-main-col {
+    justify-content: space-between !important;
+    gap: 16px !important;
+  }
+  .setbox-modal-modern .setbox-ticket-summary-card {
+    padding: 18px 20px !important;
+    min-height: 100px !important;
+    box-sizing: border-box !important;
+  }
+  .setbox-modal-modern .setbox-ticket-price-badge {
+    font-size: 30px !important;
+  }
+  .setbox-modal-modern .setbox-ticket-gamename {
+    font-size: 17px !important;
+  }
+  .setbox-modal-modern .setbox-ticket-gamepack {
+    font-size: 13.5px !important;
+  }
+  .setbox-modal-modern .setbox-ticket-count-text {
+    font-size: 13px !important;
+  }
+  .setbox-modal-modern .setbox-new-book-badge {
+    font-size: 13px !important;
+    padding: 6px 12px !important;
+  }
+  .setbox-modal-modern .setbox-input-label {
+    font-size: 24px !important;
+  }
+  .setbox-modal-modern .setbox-input-wrap {
+    height: 72px !important;
+  }
+  .setbox-modal-modern .setbox-number-input {
+    font-size: 30px !important;
+  }
+  .setbox-modal-modern .setbox-stepper-btns {
+    width: 44px !important;
+  }
+  .setbox-modal-modern .setbox-modal-footer {
+    padding: 0 !important;
+  }
+  .setbox-modal-modern .setbox-btn-not-in-box,
+  .setbox-modal-modern .setbox-btn-action-primary,
+  .setbox-modal-modern .setbox-btn-undo,
+  .setbox-modal-modern .setbox-btn-done-green {
+    height: 48px !important;
+    font-size: 15px !important;
+  }
+  .setbox-modal-modern .setbox-main-col:has(#setBoxConflictCard[style*="block"], #setBoxReturnCard[style*="block"], #setBoxChangeBoxCard[style*="block"]) {
+    justify-content: flex-start !important;
+    gap: 12px !important;
+  }
+  .setbox-modal-modern .setbox-main-col:has(#setBoxConflictCard[style*="block"], #setBoxReturnCard[style*="block"], #setBoxChangeBoxCard[style*="block"]) .setbox-ticket-summary-card {
+    padding: 12px 16px !important;
+    min-height: 0 !important;
+  }
+  .setbox-modal-modern .setbox-main-col:has(#setBoxConflictCard[style*="block"], #setBoxReturnCard[style*="block"], #setBoxChangeBoxCard[style*="block"]) .setbox-input-wrap {
+    height: 52px !important;
+  }
+  .setbox-modal-modern .setbox-main-col:has(#setBoxConflictCard[style*="block"], #setBoxReturnCard[style*="block"], #setBoxChangeBoxCard[style*="block"]) .setbox-number-input {
+    font-size: 22px !important;
+  }
+  .setbox-modal-modern .setbox-main-col:has(#setBoxConflictCard[style*="block"], #setBoxReturnCard[style*="block"], #setBoxChangeBoxCard[style*="block"]) .setbox-btn-not-in-box,
+  .setbox-modal-modern .setbox-main-col:has(#setBoxConflictCard[style*="block"], #setBoxReturnCard[style*="block"], #setBoxChangeBoxCard[style*="block"]) .setbox-btn-action-primary {
+    height: 44px !important;
+    font-size: 14px !important;
+  }
 }
 
 /* Override global dialog input / focus rules inside Set Box modal */

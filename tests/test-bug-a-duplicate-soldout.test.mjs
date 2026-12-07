@@ -247,7 +247,6 @@ async function runBrowserTest() {
 
     // Finish closing shift -> check Get Report preview, Day Report, and Reports (History + View Report)
     await evalJs(`(() => {
-      document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('confConfirmBtn')?.click();
     })()`);
     for (let i = 0; i < 30; i++) {

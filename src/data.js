@@ -626,6 +626,56 @@ export function shouldBackfillSlotStartTicket(s, shiftStatus = 'IN_PROGRESS') {
   return false;
 }
 
+export function resolvePackSizeForRecord(record = null, customGames = [], jurisdiction = null) {
+  if (record && typeof record === 'object') {
+    const direct = Number(record.packSize ?? record.packSizeNum ?? record.totalTickets ?? 0);
+    if (direct > 0 && !Number.isNaN(direct)) return direct;
+    const gNum = String(record.barcodePrefix || record.gameCode || record.gameNumber || '').replace(/[^0-9]/g, '');
+    const gid = record.gameId ? String(record.gameId).trim() : '';
+    const effJur = parseStrictJurisdictionCode(jurisdiction || record.jurisdiction);
+    if (effJur === 'SC') {
+      const scMatch = (gNum && findScCatalogGame(gNum, customGames))
+        || (gid && findScCatalogGame(gid, customGames));
+      if (scMatch && Number(scMatch.packSize) > 0) return Number(scMatch.packSize);
+    } else if (effJur === 'GA') {
+      const gaMatch = (gNum && findGeorgiaCatalogGameStrict(gNum, customGames))
+        || (gid && findGeorgiaCatalogGameStrict(gid, customGames));
+      if (gaMatch && Number(gaMatch.packSize) > 0) return Number(gaMatch.packSize);
+    }
+    const price = Number(record.price || 1);
+    return getStandardPackDetails(price).packSize;
+  }
+  return getStandardPackDetails(1).packSize;
+}
+
+export function calculateScratchProfit(scratchSales, jurisdiction = null) {
+  const cleanJur = parseStrictJurisdictionCode(jurisdiction);
+  if (cleanJur !== 'GA') return null; // SC/unknown show N/A until SC commission & terminal fee rates are verified
+  const amt = Number(scratchSales) || 0;
+  return amt > 0 ? Math.max(0, Number(((amt * 0.06) - 1.30).toFixed(2))) : 0;
+}
+
+export function formatScratchProfitDisplay(profit) {
+  if (profit === null || profit === undefined || Number.isNaN(Number(profit))) return 'N/A';
+  return `$${Number(profit).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export function calculateExpectedDrawerCash({
+  drawerFloat = 0,
+  scratchSales = 0,
+  onlineSales = 0,
+  scratchCashes = 0,
+  onlineCashes = 0
+} = {}) {
+  return Number((
+    (Number(drawerFloat) || 0) +
+    (Number(scratchSales) || 0) +
+    (Number(onlineSales) || 0) -
+    (Number(scratchCashes) || 0) -
+    (Number(onlineCashes) || 0)
+  ).toFixed(2));
+}
+
 export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecurityCode = null) {
   if (!slot || slot.carriedOverSoldOut) return 0;
   const start = (slot.startTicket !== undefined && slot.startTicket !== null)
@@ -636,8 +686,7 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
     : ((slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : slot.closeTicket);
   const current = (rawCurr !== undefined && rawCurr !== null) ? Number(rawCurr) : start;
 
-  const std = getStandardPackDetails(slot.price || 1);
-  const packSize = Number(slot.packSize || std.packSize || 100);
+  const packSize = Number(resolvePackSizeForRecord(slot) || 100);
   const isSoldOutFlag = Boolean(slot.status === 'SOLD_OUT' || slot.isSoldOut);
 
   // Explicit ASCENDING direction (0 -> 24 = 24, 0 -> 29 = 29 on 30-pack, SOLD_OUT = packSize - start)
@@ -662,19 +711,31 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
     return 0;
   }
 
-  // Explicit COUNTDOWN (DESCENDING) direction (59 -> 35 = 24, 24 -> 60 SOLD_OUT = 25)
+  // Confirmed COUNTDOWN (DESCENDING) rules: scanned ticket is the NEXT ticket to sell
+  // Top ticket = packSize - 1 (e.g. #029 on 30-pack), bottom ticket = #000.
   if (slot.isCountdown === true) {
     if (isSoldOutFlag) {
       if (start >= packSize) return 0;
-      if (current >= packSize) {
-        return start === 0 ? packSize : Math.min(packSize, start + 1);
+      if (start === 0) {
+        const isBrandNewUnscannedFull = Boolean(
+          current >= packSize &&
+          slot.activatedThisShift === true &&
+          !(slot.packCumulativeSoldBase > 0) &&
+          !(slot.previousShiftSold > 0) &&
+          !(slot.packStartTicket > 0)
+        );
+        return isBrandNewUnscannedFull ? packSize : 1; // #000 -> SOLD_OUT = 1 ticket
       }
-      if (start === current) return 0;
+      if (current === start && current < packSize) return 0;
+      if (current === 0 || current >= packSize) {
+        return Math.min(packSize, start + 1); // #022 -> SOLD_OUT through #000 = 23 tickets
+      }
+      return Math.max(0, start - current);
     }
     if (start === 0 && current === packSize - 1) return 0;
     if (start === current) return 0;
     if (start === 0 && current > 0 && current < packSize) {
-      return Math.max(0, packSize - current);
+      return Math.max(0, (packSize - 1) - current); // Brand-new 30-pack first scan #024 -> 29 - 24 = 5 sold
     }
     if (start > 0 && current <= start) {
       return Math.max(0, start - current);
@@ -708,10 +769,10 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
   }
 
   if (start === 0 && current > (packSize / 2) && current < packSize) {
-    return Math.max(0, packSize - current);
+    return Math.max(0, (packSize - 1) - current);
   }
 
-  if (isSoldOutFlag && current >= packSize && start > (packSize / 2)) {
+  if (isSoldOutFlag && (current >= packSize || current === 0) && start > (packSize / 2)) {
     return Math.min(packSize, start + 1);
   }
 
@@ -729,8 +790,7 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
 export function calculateSlotRemainingTickets(slot, soldOverride = null) {
   if (!slot) return 0;
   if (slot.status === 'SOLD_OUT' || slot.isSoldOut) return 0;
-  const std = getStandardPackDetails(slot.price || 1);
-  const packSize = Number(slot.packSize || std.packSize || 100);
+  const packSize = Number(resolvePackSizeForRecord(slot) || 100);
   const start = (slot.startTicket !== undefined && slot.startTicket !== null)
     ? Number(slot.startTicket)
     : ((slot.openTicket !== undefined && slot.openTicket !== null) ? Number(slot.openTicket) : 0);
@@ -745,12 +805,6 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null) {
     if (start === 0 && current === packSize - 1) {
       return packSize;
     }
-    if (start === 0 && current > 0 && current < packSize && (slot.isCountdown === true || current > (packSize / 2))) {
-      return Math.max(0, Math.min(packSize, current));
-    }
-    if (slot.packStartTicket === 0 && (slot.packCumulativeSoldBase > 0 || slot.packCumulativeSold > 0)) {
-      return Math.max(0, Math.min(packSize, current));
-    }
     return Math.max(0, Math.min(packSize, current + 1));
   }
   return Math.max(0, packSize - current);
@@ -761,8 +815,12 @@ export function calculateSoldOutRecordTickets(so) {
   if (so.ticketsSold !== undefined && so.ticketsSold !== null) return Math.max(0, Number(so.ticketsSold) || 0);
   const start = so.startTicket ?? so.openTicket ?? so.open ?? 0;
   const close = so.closeTicket ?? so.currentTicket ?? so.close ?? 0;
-  if (Number(start) === Number(close)) return 0;
   const isPartial = Boolean(so.isReturned || so.isPartialTakeOut || so.isDiscontinued || so.isDamaged);
+  if (Number(start) === Number(close)) {
+    if (!(so.isCountdown === true && !isPartial && Number(start) === 0)) {
+      return 0;
+    }
+  }
   return calculateSlotSoldTickets({
     ...so,
     startTicket: start,
@@ -843,12 +901,13 @@ export function toTitleCaseGameName(name) {
 export function isKnownGamePrefix(prefix, customGames = [], jurisdiction = null) {
   if (!prefix) return false;
   const pStr = String(prefix).trim();
-  const isGA = findGaCatalogGame(pStr, customGames);
+  const isGA = findGeorgiaCatalogGameStrict(pStr, customGames);
   const isSC = findScCatalogGame(pStr, customGames);
-  if (jurisdiction) {
-    const cleanJur = normalizeLotteryJurisdiction(jurisdiction);
+  if (jurisdiction !== null && jurisdiction !== undefined && String(jurisdiction).trim() !== '') {
+    const cleanJur = parseStrictJurisdictionCode(jurisdiction);
     if (cleanJur === 'SC') return Boolean(isSC);
-    if (cleanJur === 'GA') return Boolean(isGA || isSC);
+    if (cleanJur === 'GA') return Boolean(isGA);
+    return false;
   }
   return Boolean(isGA || isSC);
 }
@@ -861,19 +920,21 @@ export function isKnownGamePrefix(prefix, customGames = [], jurisdiction = null)
  * e.g. For Game 1672 ($3 Treasure Hunt, 100 tickets in pack), Ticket #000: (100 - 1) - 0 = 99 -> "099"
  * e.g. For Game 1417 ($1 5X Money, 300 tickets in pack), Ticket #009: (300 - 1) - 9 = 290 -> "290"
  */
-export function computeLotterySeriesCode(gamePrefixOrNumber, ticketNumber, customGames = [], customPackSize = null, jurisdiction = 'GA') {
+export function computeLotterySeriesCode(gamePrefixOrNumber, ticketNumber, customGames = [], customPackSize = null, jurisdiction = null) {
   if (ticketNumber === null || ticketNumber === undefined || isNaN(ticketNumber)) {
     return '000';
   }
   const tix = parseInt(ticketNumber, 10);
   const pStr = String(gamePrefixOrNumber || '').trim();
-  const cleanJur = normalizeLotteryJurisdiction(jurisdiction);
+  const cleanJur = parseStrictJurisdictionCode(jurisdiction);
 
   let packSize = customPackSize;
   if (!packSize) {
     const matched = cleanJur === 'SC'
-      ? (findScCatalogGame(pStr, customGames) || findGaCatalogGame(pStr, customGames))
-      : (findGaCatalogGame(pStr, customGames) || findScCatalogGame(pStr, customGames));
+      ? findScCatalogGame(pStr, customGames)
+      : (cleanJur === 'GA'
+        ? findGeorgiaCatalogGameStrict(pStr, customGames)
+        : (findGaCatalogGame(pStr, customGames) || findScCatalogGame(pStr, customGames)));
     if (matched && matched.packSize) {
       packSize = matched.packSize;
     } else if (matched && matched.price) {
@@ -2332,9 +2393,23 @@ export function isStrictPackCollision(record, targetPackOrObj, customGames = [],
   if (recJur && tgtJur && recJur !== tgtJur) return false;
   const explicitJur = parseStrictJurisdictionCode(jurisdiction);
   if (explicitJur && ((recJur && recJur !== explicitJur) || (tgtJur && tgtJur !== explicitJur))) return false;
-  const effectiveJur = explicitJur || recJur || tgtJur || 'GA';
+  const effectiveJur = explicitJur || recJur || tgtJur || null;
   if (effectiveJur === 'SC') {
     return matchSouthCarolinaPack(record, targetPackOrObj, customGames);
+  }
+  if (!effectiveJur) {
+    // Unknown/unconfigured jurisdiction: compare raw normalized pack identifiers without assuming Georgia 7-digit format
+    const rawA = typeof record === 'string'
+      ? record.trim()
+      : String(record.packNumber || record.pack || record.basePackNumber || record.canonicalPack || '').trim();
+    const rawB = typeof targetPackOrObj === 'string'
+      ? targetPackOrObj.trim()
+      : String(targetPackOrObj.packNumber || targetPackOrObj.pack || targetPackOrObj.basePackNumber || targetPackOrObj.canonicalPack || '').trim();
+    if (!rawA || !rawB) return false;
+    const gA = extractRecordGameNumber(record, customGames, null);
+    const gB = extractRecordGameNumber(targetPackOrObj, customGames, null);
+    if (gA && gB && gA !== gB) return false;
+    return rawA === rawB;
   }
   const idA = extractGeorgiaCanonicalPackIdentity(record, customGames);
   const idB = extractGeorgiaCanonicalPackIdentity(targetPackOrObj, customGames);
@@ -2709,11 +2784,16 @@ export function loadState(targetStoreId = null) {
             }
           }
 
-          // Auto-link barcodePrefix and gameId if missing from legacy saves
+          // Auto-link barcodePrefix and gameId strictly within the store's own jurisdiction catalog
           if (!s.barcodePrefix && s.gameName) {
             const cleanName = cleanGameTitle(s.gameName).toLowerCase();
-            const matched = SAMPLE_GAMES.find(g => cleanGameTitle(g.name).toLowerCase() === cleanName) ||
-              (parsed.customGames || []).find(cg => cleanGameTitle(cg.name).toLowerCase() === cleanName);
+            const slotJur = parseStrictJurisdictionCode(s.jurisdiction) || (strictLoadedJur.ok ? strictLoadedJur.jurisdiction : null);
+            const cat = slotJur === 'SC'
+              ? [...SCEL_GAMES, ...(parsed.customGames || []).filter(cg => parseStrictJurisdictionCode(cg?.jurisdiction) === 'SC')]
+              : (slotJur === 'GA'
+                ? [...SAMPLE_GAMES.filter(g => !SCEL_ONLY_GAME_NUMBERS.has(g.barcodePrefix)), ...GA_SUPPLEMENTAL_GAMES, ...(parsed.customGames || []).filter(cg => parseStrictJurisdictionCode(cg?.jurisdiction) !== 'SC')]
+                : (parsed.customGames || []));
+            const matched = cat.find(g => g && cleanGameTitle(g.name).toLowerCase() === cleanName);
             if (matched && matched.barcodePrefix) {
               s.barcodePrefix = matched.barcodePrefix;
               if (!s.gameId) s.gameId = matched.id;
@@ -2721,12 +2801,15 @@ export function loadState(targetStoreId = null) {
           }
         });
       }
-      const refreshJur = strictLoadedJur.ok ? strictLoadedJur.jurisdiction : 'GA';
+      const refreshJur = strictLoadedJur.ok ? strictLoadedJur.jurisdiction : null;
+      parsed.lotteryJurisdiction = strictLoadedJur.ok
+        ? strictLoadedJur.jurisdiction
+        : (parseStrictJurisdictionCode(parsed.lotteryJurisdiction) || null);
       const healStoredPackList = (list) => {
         if (!Array.isArray(list)) return;
         list.forEach(item => {
           if (!item || typeof item !== 'object') return;
-          if (!item.jurisdiction && strictLoadedJur.ok) item.jurisdiction = refreshJur;
+          if (!item.jurisdiction && refreshJur) item.jurisdiction = refreshJur;
           if (refreshJur === 'GA' && item.jurisdiction !== 'SC') {
             const full7 = recoverSevenDigitPackFromSlot(item, parsed.customGames, 'GA');
             if (full7 && (!item.packNumber || !/^\d{7}$/.test(String(item.packNumber).trim()))) {
@@ -2735,7 +2818,7 @@ export function loadState(targetStoreId = null) {
               if (!item.checkDigit) item.checkDigit = full7.slice(6);
             }
           }
-          if (!item.barcodePrefix) {
+          if (!item.barcodePrefix && refreshJur) {
             const gNum = extractRecordGameNumber(item, parsed.customGames, refreshJur);
             if (gNum) item.barcodePrefix = gNum;
           }

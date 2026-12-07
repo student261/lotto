@@ -185,68 +185,118 @@ async function run() {
       await sleep(250);
     }
 
-    // 1. ALL 10 UNSCANNED ACTIVE BOXES APPEAR UNCHECKED BY DEFAULT; BACK TO SCAN LEAVES ALL 10 ACTIVE
+    // Capture speechSynthesis utterances to verify voice guidance announces activations, empty slots & total unscanned tickets
+    await evalJs(`(() => {
+      window.__spokenTexts = [];
+      if (window.speechSynthesis) {
+        const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);
+        window.speechSynthesis.speak = (utterance) => {
+          window.__spokenTexts.push(utterance?.text || String(utterance || ''));
+          try { origSpeak(utterance); } catch {}
+        };
+      }
+    })()`);
+
+    // 1. CONSOLIDATED SCREEN OPENS DIRECTLY WITH READ-ONLY COUNTS, TODAY'S SALES ENTRY, VOICE TICKETS & 10 UNCHECKED BOXES; BACK TO SCAN LEAVES ALL 10 ACTIVE
     await seed10Plus1State();
+    await evalJs(`window.__spokenTexts = [];`);
     await realClick('#mainShiftActionBtn');
     const modalInit = await evalJs(`(() => {
       const cbs = Array.from(document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb'));
       const rows = Array.from(document.querySelectorAll('#unscannedConfirmList .unscanned-confirm-row')).map(el => el.textContent.replace(/\\s+/g, ' ').trim());
+      const spokenUtterances = window.__spokenTexts.slice();
       return {
-        open: Boolean(document.getElementById('endShiftUnscannedConfirmModal')?.open),
+        open: Boolean(document.getElementById('endShiftConfirmModal')?.open),
+        hasSeparateUnscannedModal: Boolean(document.getElementById('endShiftUnscannedConfirmModal')),
+        hasStep1Or2: Boolean(document.getElementById('endShiftStep1View') || document.getElementById('endShiftStep2View') || document.getElementById('btnEndShiftStep1Next') || document.getElementById('btnEndShiftStep2Back')),
+        readOnlyStatInputs: document.querySelectorAll('.es-stats-row input').length,
+        activationsText: document.getElementById('confActivationCount')?.textContent?.trim(),
+        emptyText: document.getElementById('confEmptySlotsCount')?.textContent?.trim(),
+        totalText: document.getElementById('confTotalSlots')?.textContent?.trim(),
+        salesHeading: document.getElementById('esSalesEntryHeading')?.textContent?.trim(),
+        hasKeypadOrSummary: Boolean(document.getElementById('terminalStep2Keypad') || document.querySelector('.es-totals-panel') || document.querySelector('.es-sales-bottom-row')),
+        hasOnlineInputs: Boolean(document.getElementById('inputManualOnlineSales') && document.getElementById('confTerminalOnlineCashes') && document.getElementById('confTerminalCashes')),
+        spokenUtterances,
         countEl: document.getElementById('unscannedBoxesCount')?.textContent?.trim(),
         summary: document.getElementById('unscannedSelectedSummary')?.textContent?.trim(),
-        confirmBtnText: document.getElementById('btnUnscannedConfirmSoldOut')?.textContent?.trim(),
+        confirmBtnText: document.getElementById('confConfirmBtn')?.textContent?.replace(/\\s+/g, ' ').trim(),
         totalCheckboxes: cbs.length,
         checkedCount: cbs.filter(cb => cb.checked).length,
         rows
       };
     })()`);
     assert.equal(modalInit.open, true);
+    assert.equal(modalInit.hasSeparateUnscannedModal, false, 'Must use ONE combined modal, no separate unscanned popup');
+    assert.equal(modalInit.hasStep1Or2, false, 'Must have NO Step 1 / Step 2 navigation');
+    assert.equal(modalInit.readOnlyStatInputs, 0, 'Activations, Empty Slots & Total Slots must be READ ONLY (no <input>)');
+    assert.equal(modalInit.activationsText, '0');
+    assert.equal(modalInit.emptyText, '54', '65 total - 11 active = 54 empty');
+    assert.equal(modalInit.totalText, '65');
+    assert.equal(modalInit.salesHeading, "Today's Sales Entry");
+    assert.equal(modalInit.hasKeypadOrSummary, false, 'Sales summary & numeric keypad removed per layout correction');
+    assert.equal(modalInit.hasOnlineInputs, true);
+    assert.deepEqual(
+      modalInit.spokenUtterances,
+      ['There are zero activations.', 'There are 54 empty rack boxes.', 'There are 10 unscanned boxes.'],
+      `Voice must speak 3 separated sentences with explicit "zero" when activations=0, got: ${JSON.stringify(modalInit.spokenUtterances)}`
+    );
     assert.equal(modalInit.countEl, '10');
     assert.equal(modalInit.totalCheckboxes, 10);
     assert.equal(modalInit.checkedCount, 0, 'Checkboxes MUST default to UNCHECKED');
     assert.ok(modalInit.summary?.includes('0 of 10 selected ($0.00)') && modalInit.summary?.includes('10 kept ACTIVE'));
-    assert.equal(modalInit.confirmBtnText, 'Continue Without Sold Out (0)');
+    assert.equal(modalInit.confirmBtnText, 'Confirm & Generate Report');
     assert.ok(modalInit.rows[0].includes('Box #1') && modalInit.rows[0].includes('Game 1417') && modalInit.rows[0].includes('0001001'));
 
-    await realClick('#btnUnscannedCancel'); // Back to Scan
+    await realClick('#confCancelBtn'); // Back to Scan
     const afterBackToScan = await evalJs(`(() => ({
-      modalOpen: Boolean(document.getElementById('endShiftUnscannedConfirmModal')?.open),
+      modalOpen: Boolean(document.getElementById('endShiftConfirmModal')?.open),
       activeCount: window.state.slots.filter(s => s.status === 'ACTIVE').length,
       soldOutLen: window.state.soldOutThisShift.length
     }))()`);
     assert.equal(afterBackToScan.modalOpen, false);
     assert.equal(afterBackToScan.activeCount, 11);
     assert.equal(afterBackToScan.soldOutLen, 0);
-    console.log('  PASS: 1. 10 unscanned boxes default UNCHECKED with full game/pack details; Back to Scan preserves all 10 ACTIVE');
+    console.log('  PASS: 1. Single consolidated screen opens with read-only metrics, Today\'s Sales Entry, voice unscanned tickets, & 10 UNCHECKED boxes; Back to Scan leaves all 10 ACTIVE');
 
-    // 2. SELECT ONLY 4 OF 10 BOXES (Boxes 1, 3, 5, 8 = $25+$40+$30+$50 = $145) -> REMAINING 6 STAY ACTIVE & EXCLUDED
+    // 2. SELECT ONLY 4 OF 10 BOXES (Boxes 1, 3, 5, 8 = $25+$40+$30+$50 = $145) + ENTER TERMINAL SALES DIRECTLY -> LIVE UPDATES -> REMAINING 6 STAY ACTIVE & EXCLUDED
     await realClick('#mainShiftActionBtn');
     for (const b of [1, 3, 5, 8]) {
       await realClick(`#unscannedConfirmList .unscanned-select-cb[data-box="${b}"]`);
     }
-    const selState = await evalJs(`(() => ({
-      summary: document.getElementById('unscannedSelectedSummary')?.textContent?.trim(),
-      confirmText: document.getElementById('btnUnscannedConfirmSoldOut')?.textContent?.trim(),
-      checkedBoxes: Array.from(document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb:checked')).map(c => Number(c.getAttribute('data-box')))
-    }))()`);
+    // Enter Online Sale ($50), Online Cash Out ($10), Scratch Off Cash ($20) directly in the 3 horizontal fields
+    await evalJs(`(() => {
+      document.getElementById('inputManualOnlineSales').value = '50.00';
+      document.getElementById('confTerminalOnlineCashes').value = '10.00';
+      document.getElementById('confTerminalCashes').value = '20.00';
+      document.getElementById('inputManualOnlineSales').dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+
+    const selState = await evalJs(`(() => {
+      const items = Array.from(document.querySelectorAll('#soldOutListContainer .sold-out-item')).map(el => el.textContent.replace(/\\s+/g, ' ').trim());
+      return {
+        summary: document.getElementById('unscannedSelectedSummary')?.textContent?.trim(),
+        checkedBoxes: Array.from(document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb:checked')).map(c => Number(c.getAttribute('data-box'))),
+        soldOutCountBadge: document.getElementById('confSoldOutCount')?.textContent?.trim(),
+        items,
+        scratchHidden: document.getElementById('inputManualScratchSales')?.value,
+        confOnlineMirror: document.getElementById('confTerminalOnline')?.value
+      };
+    })()`);
     assert.deepEqual(selState.checkedBoxes, [1, 3, 5, 8]);
     assert.ok(selState.summary?.includes('4 of 10 selected ($145.00)') && selState.summary?.includes('6 kept ACTIVE'));
-    assert.equal(selState.confirmText, 'Confirm Selected Sold Out (4)');
+    assert.equal(selState.soldOutCountBadge, '4');
+    assert.equal(selState.items.length, 4, 'Left sold-out preview shows ONLY the 4 checked boxes live');
+    assert.equal(selState.scratchHidden, '151.00', 'Live scratch total = $6 scanned Box 11 + $145 selected 4 = $151.00');
+    assert.equal(selState.confOnlineMirror, '50.00');
 
-    await realClick('#btnUnscannedConfirmSoldOut');
-    const step1Check = await evalJs(`(() => {
-      const items = Array.from(document.querySelectorAll('#soldOutListContainer .sold-out-item')).map(el => el.textContent.replace(/\\s+/g, ' ').trim());
-      document.getElementById('btnEndShiftStep1Next')?.click();
-      const scratchStep2 = document.getElementById('inputManualScratchSales')?.value;
-      document.getElementById('btnEndShiftStep2Back')?.click();
-      return { count: document.getElementById('confSoldOutCount')?.textContent?.trim(), items, scratchStep2 };
+    // Clear terminal entries back to 0 so downstream report checks stay identical ($151.00 net scratch revenue, $0 online/cashes)
+    await evalJs(`(() => {
+      ['inputManualOnlineSales', 'confTerminalOnlineCashes', 'confTerminalCashes'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+      });
     })()`);
-    assert.equal(step1Check.count, '4');
-    assert.equal(step1Check.items.length, 4, 'Step 1 previews ONLY the 4 selected boxes');
-    assert.equal(step1Check.scratchStep2, '151.00', 'Step 2 total = $6 scanned Box 11 + $145 selected 4 = $151.00');
 
-    await realClick('#btnEndShiftStep1Next');
     await realClick('#confConfirmBtn');
     let ended = false;
     for (let i = 0; i < 40; i++) {
@@ -346,7 +396,10 @@ async function run() {
       return {
         shiftStatus: window.state.shiftStatus,
         s1Status: s1.status, s1Carried: Boolean(s1.carriedOverSoldOut),
-        s2Status: s2.status, s2Start: s2.startTicket, s2Curr: s2.currentTicket, s2Sold: s2.ticketsSold
+        s2Status: s2.status, s2Start: s2.startTicket, s2Curr: s2.currentTicket, s2Sold: s2.ticketsSold,
+        rackSoldOutCards: document.querySelectorAll('#dispensersGrid .box-card.sold-out-box').length,
+        box1CardVisible: Boolean(document.querySelector('#dispensersGrid .box-card[data-box="1"]')),
+        box2CardVisible: Boolean(document.querySelector('#dispensersGrid .box-card[data-box="2"]'))
       };
     })()`);
     assert.equal(newShiftCheck.shiftStatus, 'IN_PROGRESS');
@@ -354,6 +407,9 @@ async function run() {
     assert.equal(newShiftCheck.s1Carried, true);
     assert.equal(newShiftCheck.s2Status, 'ACTIVE');
     assert.equal(newShiftCheck.s2Start, 15, 'Unselected Box 2 carried its untouched close 15 into Shift 2');
+    assert.equal(newShiftCheck.rackSoldOutCards, 0, 'Carried-over sold-out boxes must NOT render in Dispenser Boxes once new shift is active');
+    assert.equal(newShiftCheck.box1CardVisible, false, 'Box 1 carried-over SOLD_OUT card hidden from Dispenser Boxes');
+    assert.equal(newShiftCheck.box2CardVisible, true, 'Active Box 2 remains visible in Dispenser Boxes');
     console.log('  PASS: 2. 4 of 10 selected -> accurate SOLD OUT vs EXCLUDED — NOT SCANNED across all reports & New Shift');
 
     // 3. SELECT 0 BOXES ALLOWED + ALL ACTIVE SOLD OUT PERSISTS TO SERVER (/api/sync-pos-state guard)
@@ -375,9 +431,7 @@ async function run() {
       window.renderDispenserRack();
     })()`);
     await realClick('#mainShiftActionBtn');
-    await realClick('#btnUnscannedConfirmSoldOut'); // 0 checked!
-    await realClick('#btnEndShiftStep1Next');
-    await realClick('#confConfirmBtn');
+    await realClick('#confConfirmBtn'); // 0 checked!
     for (let i = 0; i < 40; i++) {
       if (await evalJs(`window.state.shiftStatus === 'SHIFT_ENDED'`)) break;
       await sleep(250);
@@ -400,8 +454,6 @@ async function run() {
     })()`);
     await realClick('#mainShiftActionBtn'); // Get Report
     await realClick('#btnUnscannedToggleAll'); // Select all 2
-    await realClick('#btnUnscannedConfirmSoldOut');
-    await realClick('#btnEndShiftStep1Next');
     await realClick('#confConfirmBtn');
     for (let i = 0; i < 40; i++) {
       if (await evalJs(`window.state.shiftStatus === 'SHIFT_ENDED'`)) break;
@@ -437,8 +489,6 @@ async function run() {
     })()`);
     await realClick('#mainShiftActionBtn');
     await realClick('#unscannedConfirmList .unscanned-select-cb[data-box="1"]');
-    await realClick('#btnUnscannedConfirmSoldOut');
-    await realClick('#btnEndShiftStep1Next');
     await realClick('#confConfirmBtn');
     await sleep(1700);
     const afterOnlineFail = await evalJs(`(() => ({
@@ -465,8 +515,6 @@ async function run() {
     })()`);
     await realClick('#mainShiftActionBtn');
     await realClick('#unscannedConfirmList .unscanned-select-cb[data-box="1"]');
-    await realClick('#btnUnscannedConfirmSoldOut');
-    await realClick('#btnEndShiftStep1Next');
     await realClick('#confConfirmBtn');
     for (let i = 0; i < 40; i++) {
       if (await evalJs(`window.state.shiftStatus === 'SHIFT_ENDED'`)) break;
@@ -486,7 +534,204 @@ async function run() {
     assert.equal(afterOfflineClose.pendingWarningToast, true, 'Shows pending server sync warning when offline');
     console.log('  PASS: 4. Online persistence error rolls back completely; offline register saves locally with pendingServerSync flag');
 
-    console.log('\nALL SELECTIVE UNSCANNED SOLD-OUT TESTS PASSED (4 / 4)');
+    // 5. HORIZONTAL SALES ENTRY ROW (NO SUMMARY / KEYPAD), DYNAMIC RACK COUNTS (65 -> 75), EXACT VOICE EXAMPLE (5/60/3), MOBILE STACK & SCREENSHOT
+    await seed10Plus1State();
+    const checkViewportBounds = async (vw, vh) => {
+      await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: vw < 700 });
+      await sleep(140);
+      return await evalJs(`(() => {
+        const dlg = document.getElementById('endShiftConfirmModal');
+        const body = dlg.querySelector('.es-consolidated-body');
+        const list = document.getElementById('unscannedConfirmList');
+        const confirmBtn = document.getElementById('confConfirmBtn');
+        const cancelBtn = document.getElementById('confCancelBtn');
+        const cards = Array.from(dlg.querySelectorAll('.es-sales-boxes-row .terminal-input-card')).map(c => c.getBoundingClientRect());
+        const dr = dlg.getBoundingClientRect();
+        const cr = confirmBtn.getBoundingClientRect();
+        const xr = cancelBtn.getBoundingClientRect();
+        const sameHorizRow = cards.length === 3 && Math.abs(cards[0].top - cards[1].top) <= 3 && Math.abs(cards[1].top - cards[2].top) <= 3 && cards[0].left < cards[1].left && cards[1].left < cards[2].left;
+        return {
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+          dlgW: dr.width,
+          dlgH: dr.height,
+          dlgFitsH: dr.left >= -2 && dr.right <= window.innerWidth + 2,
+          dlgFitsV: dr.top >= -2 && dr.bottom <= window.innerHeight + 2,
+          bodyNoHOverflow: body.scrollWidth <= body.clientWidth + 2,
+          bodyNoVScroll: body.scrollHeight <= body.clientHeight + 2,
+          listNoHOverflow: list.scrollWidth <= list.clientWidth + 2,
+          confirmVisible: cr.width > 0 && cr.height > 0 && cr.bottom <= window.innerHeight + 2 && cr.right <= window.innerWidth + 2,
+          cancelVisible: xr.width > 0 && xr.height > 0 && xr.bottom <= window.innerHeight + 2 && xr.left >= -2,
+          sameHorizRow,
+          hasRemovedBottomRow: Boolean(dlg.querySelector('.es-sales-bottom-row') || dlg.querySelector('#terminalStep2Keypad') || dlg.querySelector('.es-totals-panel')),
+          cardMinWidth: Math.min(...cards.map(c => c.width)),
+          cardMinHeight: Math.min(...cards.map(c => c.height)),
+          rowCount: list.querySelectorAll('.unscanned-confirm-row').length
+        };
+      })()`);
+    };
+
+    await realClick('#mainShiftActionBtn');
+    const desktopLayout = await checkViewportBounds(1366, 768);
+    assert.equal(desktopLayout.dlgFitsH, true, 'Desktop modal fits horizontally');
+    assert.equal(desktopLayout.dlgFitsV, true, 'Desktop modal fits vertically');
+    assert.ok(desktopLayout.dlgW >= 1000, `Expected wide consolidated modal on 1366px desktop, got ${desktopLayout.dlgW}`);
+    assert.equal(desktopLayout.sameHorizRow, true, 'Online Sale, Online Cash Out, Scratch Off Cash must sit in ONE horizontal row on desktop');
+    assert.equal(desktopLayout.hasRemovedBottomRow, false, 'Sales Summary & Keypad must NOT be rendered');
+    assert.equal(desktopLayout.bodyNoVScroll, true, 'Entire modal content fits cleanly inside 1366x768 without vertical body scroll');
+    assert.ok(desktopLayout.cardMinWidth >= 165 && desktopLayout.cardMinHeight >= 72, `Sales boxes must have roomy width/height, got min ${desktopLayout.cardMinWidth}x${desktopLayout.cardMinHeight}`);
+    assert.equal(desktopLayout.bodyNoHOverflow, true, 'No horizontal overflow on desktop body');
+    assert.equal(desktopLayout.listNoHOverflow, true, 'No horizontal overflow in desktop unscanned list');
+    assert.equal(desktopLayout.confirmVisible, true, 'Confirm button visible on desktop');
+    assert.equal(desktopLayout.cancelVisible, true, 'Back to Scan button visible on desktop');
+
+    const mobileLayout = await checkViewportBounds(480, 850);
+    assert.equal(mobileLayout.dlgFitsH, true, 'Mobile 480px modal fits horizontally');
+    assert.equal(mobileLayout.dlgFitsV, true, 'Mobile 480px modal fits vertically');
+    assert.equal(mobileLayout.bodyNoHOverflow, true, 'No horizontal overflow at 480px width');
+    assert.equal(mobileLayout.listNoHOverflow, true, 'No horizontal overflow in 480px unscanned list');
+    assert.equal(mobileLayout.confirmVisible, true, 'Confirm button visible at 480px');
+    assert.equal(mobileLayout.cancelVisible, true, 'Back button visible at 480px');
+    await send('Emulation.clearDeviceMetricsOverride');
+    await realClick('#confCancelBtn');
+
+    // Exact User Example (5 activations, 60 empty slots, 65 total, 3 unscanned boxes [111+103+24=238 tickets -> must announce 3 boxes, NOT 238!])
+    await evalJs(`(() => {
+      window.state.totalSlots = 65;
+      window.state.slots.forEach(s => {
+        s.status = 'EMPTY'; s.packNumber = null; s.isSoldOut = false; s.carriedOverSoldOut = false;
+        s.scannedInEndShift = false; s.activatedThisShift = false; s.declaredOutThere = false;
+        s.ticketsSold = 0; s.startTicket = 0; s.currentTicket = 0; delete s.endShiftResolution;
+      });
+      const setSlot = (b, p) => Object.assign(window.state.slots.find(s => s.boxNumber === b), {
+        status: 'ACTIVE', activatedThisShift: true, isCountdown: false, ...p
+      });
+      // 2 scanned activated boxes + 3 unscanned activated boxes = 5 activations, 60 empty slots, 3 unscanned boxes
+      setSlot(1, { barcodePrefix: '1417', gameName: 'FIVE X', price: 2, packSize: 150, packNumber: '0011001', startTicket: 0, currentTicket: 15, ticketsSold: 15, scannedInEndShift: true });
+      setSlot(4, { barcodePrefix: '1910', gameName: 'MILLION', price: 5, packSize: 60, packNumber: '0044001', startTicket: 0, currentTicket: 8, ticketsSold: 8, scannedInEndShift: true });
+      setSlot(2, { barcodePrefix: '1904', gameName: 'BOX TWO GOLD', price: 2, packSize: 150, packNumber: '0022001', startTicket: 39, currentTicket: 39, scannedInEndShift: false }); // 111 tickets if sold out
+      setSlot(3, { barcodePrefix: '1898', gameName: 'BOX THREE CASH', price: 3, packSize: 150, packNumber: '0033001', startTicket: 47, currentTicket: 47, scannedInEndShift: false }); // 103 tickets
+      setSlot(5, { barcodePrefix: '1917', gameName: 'BOX FIVE MAX', price: 10, packSize: 30, packNumber: '0055001', startTicket: 6, currentTicket: 6, scannedInEndShift: false }); // 24 tickets
+      window.renderHeaderAndMetrics();
+      window.renderDispenserRack();
+    })()`);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+    await evalJs(`window.__spokenTexts = [];`);
+    await realClick('#mainShiftActionBtn');
+    await evalJs(`(() => {
+      document.getElementById('inputManualOnlineSales').value = '150.00';
+      document.getElementById('confTerminalOnlineCashes').value = '25.00';
+      document.getElementById('confTerminalCashes').value = '40.00';
+      document.getElementById('inputManualOnlineSales').dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const exampleCounts = await evalJs(`(() => ({
+      act: document.getElementById('confActivationCount')?.textContent?.trim(),
+      empty: document.getElementById('confEmptySlotsCount')?.textContent?.trim(),
+      total: document.getElementById('confTotalSlots')?.textContent?.trim(),
+      unscannedCount: document.getElementById('unscannedBoxesCount')?.textContent?.trim(),
+      spokenUtterances: window.__spokenTexts.slice(),
+      onlineMirror: document.getElementById('confTerminalOnline')?.value
+    }))()`);
+    assert.equal(exampleCounts.act, '5');
+    assert.equal(exampleCounts.empty, '60');
+    assert.equal(exampleCounts.total, '65');
+    assert.equal(exampleCounts.unscannedCount, '3');
+    assert.deepEqual(exampleCounts.spokenUtterances, [
+      'There are 5 activations.',
+      'There are 60 empty rack boxes.',
+      'There are 3 unscanned boxes.'
+    ]);
+    assert.equal(exampleCounts.onlineMirror, '150.00');
+
+    // Capture finished screenshot of the corrected layout for review
+    await sleep(150);
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(
+      path.join('C:\\Users\\Admin\\.gemini\\antigravity\\brain\\e5d66af5-2b32-406b-b7b2-c5318eae9544', 'get-report-consolidated-preview.png'),
+      Buffer.from(shot.data, 'base64')
+    );
+    await realClick('#confCancelBtn');
+
+    // Verify dynamic rack expansion (65 -> 75 boxes updates Total Slots=75, Empty=70 & voice automatically)
+    await evalJs(`(() => {
+      window.state.totalSlots = 75;
+      window.renderHeaderAndMetrics();
+      window.renderDispenserRack();
+      window.__spokenTexts = [];
+    })()`);
+    await realClick('#mainShiftActionBtn');
+    const expandedCounts = await evalJs(`(() => ({
+      act: document.getElementById('confActivationCount')?.textContent?.trim(),
+      empty: document.getElementById('confEmptySlotsCount')?.textContent?.trim(),
+      total: document.getElementById('confTotalSlots')?.textContent?.trim(),
+      unscannedCount: document.getElementById('unscannedBoxesCount')?.textContent?.trim(),
+      spokenUtterances: window.__spokenTexts.slice()
+    }))()`);
+    assert.equal(expandedCounts.act, '5');
+    assert.equal(expandedCounts.empty, '70', 'Adding 10 boxes dynamically updates Empty Slots from 60 to 70');
+    assert.equal(expandedCounts.total, '75', 'Total Slots updates dynamically to 75');
+    assert.equal(expandedCounts.unscannedCount, '3');
+    assert.deepEqual(expandedCounts.spokenUtterances, [
+      'There are 5 activations.',
+      'There are 70 empty rack boxes.',
+      'There are 3 unscanned boxes.'
+    ]);
+    await realClick('#confCancelBtn');
+    await send('Emulation.clearDeviceMetricsOverride');
+
+    // Verify 0-unscanned-boxes consolidated modal state & singular/zero phrasing
+    await evalJs(`(() => {
+      window.state.totalSlots = 65;
+      window.state.slots.forEach(s => { if (s.status === 'ACTIVE') s.scannedInEndShift = true; });
+      window.renderHeaderAndMetrics();
+      window.__spokenTexts = [];
+    })()`);
+    await realClick('#mainShiftActionBtn');
+    const zeroUnscannedModal = await evalJs(`(() => ({
+      open: Boolean(document.getElementById('endShiftConfirmModal')?.open),
+      countBadge: document.getElementById('unscannedBoxesCount')?.textContent?.trim(),
+      toggleDisabled: Boolean(document.getElementById('btnUnscannedToggleAll')?.disabled),
+      emptyMsg: document.getElementById('unscannedConfirmList')?.textContent?.trim(),
+      spokenUtterances: window.__spokenTexts.slice()
+    }))()`);
+    assert.equal(zeroUnscannedModal.open, true);
+    assert.equal(zeroUnscannedModal.countBadge, '0');
+    assert.equal(zeroUnscannedModal.toggleDisabled, true);
+    assert.ok(zeroUnscannedModal.emptyMsg.includes('No unscanned active boxes remain'));
+    assert.deepEqual(zeroUnscannedModal.spokenUtterances, [
+      'There are 5 activations.',
+      'There are 60 empty rack boxes.',
+      'There are zero unscanned boxes.'
+    ]);
+    await realClick('#confCancelBtn');
+
+    // Verify singular phrasing (1 activation, 1 empty rack box, 1 unscanned box) when clicked via Get Report
+    await evalJs(`(() => {
+      window.state.totalSlots = 2;
+      window.state.slots.forEach(s => {
+        s.status = 'EMPTY'; s.packNumber = null; s.isSoldOut = false; s.carriedOverSoldOut = false;
+        s.scannedInEndShift = false; s.activatedThisShift = false; s.declaredOutThere = false;
+        s.ticketsSold = 0; s.startTicket = 0; s.currentTicket = 0; delete s.endShiftResolution;
+      });
+      Object.assign(window.state.slots.find(s => s.boxNumber === 1), {
+        status: 'ACTIVE', activatedThisShift: true, isCountdown: false,
+        barcodePrefix: '1417', gameName: 'SINGULAR BOX', price: 2, packSize: 150, packNumber: '0011099',
+        startTicket: 0, currentTicket: 0, scannedInEndShift: false
+      });
+      window.renderHeaderAndMetrics();
+      window.__spokenTexts = [];
+    })()`);
+    await realClick('#mainShiftActionBtn');
+    const singularUtterances = await evalJs(`window.__spokenTexts.slice()`);
+    assert.deepEqual(singularUtterances, [
+      'There is 1 activation.',
+      'There is 1 empty rack box.',
+      'There is 1 unscanned box.'
+    ]);
+    await realClick('#confCancelBtn');
+    console.log('  PASS: 5. Horizontal 3-box sales row, unclipped summary, dynamic rack counts (65->75), exact voice box count & desktop/mobile responsiveness verified');
+
+    console.log('\nALL SELECTIVE UNSCANNED SOLD-OUT & CONSOLIDATION TESTS PASSED (5 / 5)');
   } finally {
     try { ws?.close(); } catch {}
     chrome?.kill('SIGKILL');

@@ -157,46 +157,42 @@ async function run() {
       window.renderDispenserRack();
     })()`);
 
-    // Trigger Get Report -> expect unscanned confirmation listing ONLY Boxes 4 & 11
+    // Trigger Get Report -> expect consolidated modal opening with right-panel unscanned list for ONLY Boxes 4 & 11
     const confirmModal = await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
       return {
-        open: Boolean(document.getElementById('endShiftUnscannedConfirmModal')?.open),
+        open: Boolean(document.getElementById('endShiftConfirmModal')?.open),
         subtitle: document.getElementById('unscannedConfirmSubtitle')?.textContent?.trim(),
         count: document.getElementById('unscannedBoxesCount')?.textContent?.trim(),
         rows: Array.from(document.querySelectorAll('#unscannedConfirmList .unscanned-confirm-row')).map(el => el.textContent.trim()),
-        step1Open: Boolean(document.getElementById('endShiftConfirmModal')?.open)
+        separateModalGone: !document.getElementById('endShiftUnscannedConfirmModal')
       };
     })()`);
     assert.equal(confirmModal.open, true);
+    assert.equal(confirmModal.separateModalGone, true);
     assert.equal(confirmModal.subtitle, 'Select only boxes that are SOLD OUT. Unchecked boxes stay active and unchanged.');
     assert.equal(confirmModal.count, '2');
     assert.equal(confirmModal.rows.length, 2);
     assert.ok(confirmModal.rows[0].includes('Box #4') && confirmModal.rows[0].includes('UNSCANNED BOX 4') && confirmModal.rows[0].includes('50 tickets'));
     assert.ok(confirmModal.rows[1].includes('Box #11') && confirmModal.rows[1].includes('UNSCANNED ZERO') && confirmModal.rows[1].includes('0 tickets'));
-    assert.equal(confirmModal.step1Open, false);
-    console.log('  PASS: 1. Get Report lists unresolved unscanned Boxes 4 & 11 with ticket counts and exact selective prompt');
+    console.log('  PASS: 1. Get Report opens consolidated screen with Boxes 4 & 11 and exact selective prompt');
 
-    // Cancel keeps Boxes 4 & 11 ACTIVE
+    // Back to Scan keeps Boxes 4 & 11 ACTIVE
     const afterCancel = await evalJs(`(() => {
-      document.getElementById('btnUnscannedCancel')?.click();
+      document.getElementById('confCancelBtn')?.click();
       const s4 = window.state.slots.find(s => s.boxNumber === 4);
       const s11 = window.state.slots.find(s => s.boxNumber === 11);
-      return { open: Boolean(document.getElementById('endShiftUnscannedConfirmModal')?.open), b4: s4.status, b11: s11.status };
+      return { open: Boolean(document.getElementById('endShiftConfirmModal')?.open), b4: s4.status, b11: s11.status };
     })()`);
     assert.equal(afterCancel.open, false);
     assert.equal(afterCancel.b4, 'ACTIVE');
     assert.equal(afterCancel.b11, 'ACTIVE');
-    console.log('  PASS: 2. Cancel preserves ACTIVE state');
+    console.log('  PASS: 2. Back to Scan preserves ACTIVE state');
 
-    // Re-trigger Get Report, select Boxes 4 & 11 checkboxes explicitly, & confirm -> Step 1 shows preview "will be sold out" WITHOUT mutating boxes yet -> final confirm completes report -> stays SOLD_OUT into new shift
-    await evalJs(`(() => {
+    // Re-trigger Get Report, select Boxes 4 & 11 checkboxes explicitly -> left sold-out summary previews "will be sold out" WITHOUT mutating boxes yet -> final confirm completes report -> stays SOLD_OUT into new shift
+    const step1AndReport = await evalJs(`(() => {
       document.getElementById('mainShiftActionBtn')?.click();
       document.querySelectorAll('#unscannedConfirmList .unscanned-select-cb').forEach(cb => { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); });
-      document.getElementById('btnUnscannedConfirmSoldOut')?.click();
-    })()`);
-
-    const step1AndReport = await evalJs(`(() => {
       const s4 = window.state.slots.find(s => s.boxNumber === 4);
       const s11 = window.state.slots.find(s => s.boxNumber === 11);
       const soldListText = document.getElementById('soldOutListContainer')?.textContent || '';
@@ -205,7 +201,6 @@ async function run() {
         b11Status: s11.status,
         soldListText
       };
-      document.getElementById('btnEndShiftStep1Next')?.click();
       document.getElementById('confConfirmBtn')?.click();
       return beforeFinal;
     })()`);
