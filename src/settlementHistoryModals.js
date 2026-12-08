@@ -6,6 +6,7 @@
 import { toTitleCaseGameName, calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateExpectedDrawerCash, isBoxActive, isBoxSoldOut, isStrictPackCollision } from './data.js';
 import { deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 import { sfx } from './audio.js';
+import { getAuthHeaders } from './dbSync.js';
 
 // Default reference data matching Image 1
 export const REFERENCE_DAY_SETTLEMENT_GAMES = [
@@ -267,7 +268,7 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
     if (email) {
       fetch('/api/reports/send-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'x-store-id': state?.storeId || '' }),
         body: JSON.stringify({
           storeId: state?.storeId || '',
           storeName: state?.storeName || '',

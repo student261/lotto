@@ -171,9 +171,33 @@ export async function fetchStoreCatalog(storeId) {
   });
 }
 
+function getStoreOrAdminHeaders(storeId = null) {
+  const headers = { 'Content-Type': 'application/json' };
+  try {
+    const adminToken = sessionStorage.getItem('lotto_admin_token') || localStorage.getItem('lotto_admin_token');
+    const storeToken = sessionStorage.getItem('lotto_store_token') || localStorage.getItem('lotto_store_token');
+    const rawSess = sessionStorage.getItem('lotto_session_user') || localStorage.getItem('lotto_session_user');
+    const sess = rawSess ? JSON.parse(rawSess) : null;
+    if ((sess?.isAdmin || sess?.role === 'SUPER_ADMIN') && adminToken) {
+      headers['x-admin-token'] = adminToken;
+      headers['Authorization'] = `Bearer ${adminToken}`;
+    } else if (storeToken) {
+      headers['x-store-token'] = storeToken;
+      headers['Authorization'] = `Bearer ${storeToken}`;
+    } else if (adminToken) {
+      headers['x-admin-token'] = adminToken;
+      headers['Authorization'] = `Bearer ${adminToken}`;
+    }
+    if (storeId) headers['x-store-id'] = storeId;
+  } catch (_) { }
+  return headers;
+}
+
 export async function fetchStoreTicketRequests(storeId) {
   try {
-    const res = await fetch(`/api/store/requests?storeId=${encodeURIComponent(storeId)}`);
+    const res = await fetch(`/api/store/requests?storeId=${encodeURIComponent(storeId)}`, {
+      headers: getStoreOrAdminHeaders(storeId)
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.requests)) {
@@ -192,7 +216,7 @@ export async function submitStoreTicketRequest(storeId, storeName, gameId, reque
   try {
     const res = await fetch('/api/store/requests', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getStoreOrAdminHeaders(storeId),
       body: JSON.stringify(payload)
     });
     if (res.ok) {
@@ -234,7 +258,9 @@ export async function submitStoreTicketRequest(storeId, storeName, gameId, reque
 
 export async function fetchStoreApprovedTickets(storeId) {
   try {
-    const res = await fetch(`/api/store/approved-tickets?storeId=${encodeURIComponent(storeId)}`);
+    const res = await fetch(`/api/store/approved-tickets?storeId=${encodeURIComponent(storeId)}`, {
+      headers: getStoreOrAdminHeaders(storeId)
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.approved)) {
@@ -250,7 +276,9 @@ export async function fetchStoreApprovedTickets(storeId) {
 
 export async function fetchStoreAllocations(storeId) {
   try {
-    const res = await fetch(`/api/store/allocations?storeId=${encodeURIComponent(storeId)}`);
+    const res = await fetch(`/api/store/allocations?storeId=${encodeURIComponent(storeId)}`, {
+      headers: getStoreOrAdminHeaders(storeId)
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.allocations)) {
@@ -267,7 +295,7 @@ export async function receiveStoreAllocation(allocationId, storeId, receivedBy) 
   try {
     const res = await fetch('/api/store/receive-allocation', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getStoreOrAdminHeaders(storeId),
       body: JSON.stringify({ allocationId, storeId, receivedBy })
     });
     if (res.ok) {

@@ -18,7 +18,7 @@ const __dirname = path.dirname(__filename);
 const REAL_SERVER_DATA_DIR = path.join(__dirname, 'server_data');
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : REAL_SERVER_DATA_DIR;
 if (!fs.existsSync(DATA_DIR)) {
-  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) {}
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) { }
 }
 
 const INVENTORY_FILE = path.join(DATA_DIR, 'inventory_state.json');
@@ -55,7 +55,7 @@ function startLockHeartbeat() {
         const now = new Date();
         fs.utimesSync(LOCK_FILE, now, now);
       }
-    } catch (_) {}
+    } catch (_) { }
   }, 1000);
   if (heartbeatTimer.unref) heartbeatTimer.unref();
 }
@@ -85,7 +85,7 @@ function acquireFileLock(maxRetries = 200, delayMs = 25) {
             try {
               const content = fs.readFileSync(LOCK_FILE, 'utf8');
               lockPid = parseInt(content.split('\n')[0], 10);
-            } catch (_) {}
+            } catch (_) { }
 
             let isPidAlive = false;
             if (lockPid && !isNaN(lockPid)) {
@@ -104,11 +104,11 @@ function acquireFileLock(maxRetries = 200, delayMs = 25) {
             // CRITICAL: NEVER break a lock if the process is still running!
             // Only unlink if the process is confirmed dead!
             if (!isPidAlive) {
-              try { fs.unlinkSync(LOCK_FILE); } catch (_) {}
+              try { fs.unlinkSync(LOCK_FILE); } catch (_) { }
             }
           }
         }
-      } catch (_) {}
+      } catch (_) { }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
     }
   }
@@ -130,7 +130,7 @@ function releaseFileLock() {
         fs.unlinkSync(LOCK_FILE);
       }
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 // Atomic file write using temporary file + rename with Windows retry and fallback
@@ -148,7 +148,7 @@ function atomicWriteFileSync(filePath, content) {
         if (err.code === 'EPERM' || err.code === 'EBUSY') {
           // Micro-sleep to allow Windows file locks / OneDrive sync to release
           const waitTill = Date.now() + 15;
-          while (Date.now() < waitTill) {}
+          while (Date.now() < waitTill) { }
         } else {
           throw err;
         }
@@ -157,10 +157,10 @@ function atomicWriteFileSync(filePath, content) {
     if (!replaced) {
       // Windows / OneDrive fallback: copyFileSync directly overwrites destination safely
       fs.copyFileSync(tmpPath, filePath);
-      try { fs.unlinkSync(tmpPath); } catch (_) {}
+      try { fs.unlinkSync(tmpPath); } catch (_) { }
     }
   } catch (err) {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) { }
     throw err;
   }
 }
@@ -192,6 +192,35 @@ export function withInventoryLock(fn) {
 }
 
 // Production safety verification: Prevents silent unsafe file fallback in production
+export function isDbPersistenceRequired() {
+  return process.env.REQUIRE_TEST_DB === 'true' ||
+    (process.env.NODE_ENV === 'production' &&
+      process.env.ALLOW_JSON_ONLY_STORAGE !== 'true' &&
+      process.env.ALLOW_UNSAFE_FILE_STORAGE !== 'true');
+}
+
+function dbOfflineError(message, code = 'DB_OFFLINE') {
+  return Object.assign(new Error(message), { code, statusCode: 503 });
+}
+
+function assertDbReadyForWrite(action = 'inventory write') {
+  if (isDbPersistenceRequired() && (!isDbConnected || !dbPool)) {
+    throw dbOfflineError(`Database offline — ${action} was not saved.`);
+  }
+}
+
+async function execInvDbQuery(sql, params, failContext = 'inventory write') {
+  assertDbReadyForWrite(failContext);
+  if (isDbConnected && dbPool) {
+    try {
+      return await dbPool.query(sql, params);
+    } catch (dbErr) {
+      throw dbOfflineError(`MySQL error during ${failContext}: ${dbErr.message}`);
+    }
+  }
+  return null;
+}
+
 export function assertProductionSafety() {
   if (process.env.NODE_ENV === 'production' && !isDbConnected && process.env.ALLOW_UNSAFE_FILE_STORAGE !== 'true') {
     throw new Error(
@@ -217,14 +246,31 @@ export function cleanPackNum(p) {
 }
 
 function findStorePackByIdentifier({ storeId = null, packNumber = null, packId = null, gameId = null } = {}) {
+  if (!storeId) return null;
   const cleanNum = cleanPackNum(packNumber);
-  const findScoped = (matchStore) => inventoryState.storePacks.find(p => {
-    if (packId) return p.pack_id === packId && (!matchStore || !storeId || p.store_id === storeId);
+  return inventoryState.storePacks.find(p => {
+    if (p.store_id !== storeId) return false;
+    if (packId) return p.pack_id === packId;
     if (!cleanNum || cleanPackNum(p.pack_number) !== cleanNum) return false;
     if (gameId && p.game_id && String(p.game_id) !== String(gameId)) return false;
-    return !matchStore || !storeId || p.store_id === storeId;
+    return true;
+  }) || null;
+}
+
+function requireStorePack({ storeId, packNumber = null, packId = null, gameId = null, notFoundMessage = null } = {}) {
+  const pack = findStorePackByIdentifier({ storeId, packNumber, packId, gameId });
+  if (pack) return pack;
+  const cleanNum = cleanPackNum(packNumber);
+  const ownedByOtherStore = inventoryState.storePacks.some(p => {
+    if (p.store_id === storeId) return false;
+    if (packId) return p.pack_id === packId;
+    if (!cleanNum || cleanPackNum(p.pack_number) !== cleanNum) return false;
+    return !gameId || !p.game_id || String(p.game_id) === String(gameId);
   });
-  return findScoped(true) || findScoped(false);
+  if (ownedByOtherStore) {
+    throw new Error(`Access Denied: Pack #${packNumber || packId} does not belong to store "${storeId}".`);
+  }
+  throw new Error(notFoundMessage || `Pack #${packNumber || packId} not found.`);
 }
 
 // Load State from JSON disk
@@ -267,13 +313,109 @@ function persistToDisk() {
 // Initialize on load
 loadFromDisk();
 
+// Hydrate inventory state & transaction ledger from MySQL when local disk cache is absent/stale
+export async function hydrateInventoryFromDatabase() {
+  if (!isDbConnected || !dbPool) return false;
+  return withInventoryLock(async () => {
+    try {
+      let hydrated = false;
+      const [packRows] = await dbPool.query('SELECT * FROM lottery_pack_inventory ORDER BY id ASC');
+      if (Array.isArray(packRows) && packRows.length > 0 && inventoryState.storePacks.length === 0) {
+        inventoryState.storePacks = packRows.map(r => ({
+          id: `spk_db_${r.id}`,
+          pack_id: r.pack_id,
+          store_id: r.store_id,
+          game_id: r.game_id,
+          game_name: r.game_name,
+          pack_number: r.pack_number,
+          barcode: r.barcode,
+          ticket_price: Number(r.ticket_price),
+          total_tickets: Number(r.total_tickets),
+          start_ticket: Number(r.start_ticket),
+          end_ticket: Number(r.end_ticket),
+          next_ticket_to_sell: Number(r.next_ticket_to_sell),
+          remaining_tickets: Number(r.remaining_tickets),
+          tickets_sold: Number(r.tickets_sold),
+          lifecycle_status: r.lifecycle_status,
+          physical_location: r.physical_location,
+          box_number: r.box_number !== null ? Number(r.box_number) : null,
+          activated_at: r.activated_at || null,
+          activated_by: r.activated_by || null,
+          completed_at: r.completed_at || null,
+          created_at: r.created_at || new Date().toISOString(),
+          updated_at: r.updated_at || new Date().toISOString()
+        }));
+        hydrated = true;
+      }
+
+      const [cwRows] = await dbPool.query('SELECT * FROM central_warehouse_inventory ORDER BY id ASC');
+      if (Array.isArray(cwRows) && cwRows.length > 0 && inventoryState.centralWarehouse.length === 0) {
+        inventoryState.centralWarehouse = cwRows.map(r => ({
+          id: `cwp_db_${r.id}`,
+          pack_id: r.pack_id,
+          game_id: r.game_id,
+          game_name: r.game_name,
+          pack_number: r.pack_number,
+          barcode: r.barcode,
+          ticket_price: Number(r.ticket_price),
+          pack_size: Number(r.pack_size),
+          start_ticket: Number(r.start_ticket),
+          end_ticket: Number(r.end_ticket),
+          status: r.status,
+          reserved_store_id: r.reserved_store_id || null,
+          allocation_reference: r.allocation_reference || null,
+          dispatched_at: r.dispatched_at || null,
+          received_at: r.received_at || null,
+          created_at: r.created_at || new Date().toISOString()
+        }));
+        hydrated = true;
+      }
+
+      const [txRows] = await dbPool.query('SELECT * FROM inventory_transactions ORDER BY id ASC LIMIT 2000');
+      if (Array.isArray(txRows) && txRows.length > 0 && transactionLedger.length === 0) {
+        transactionLedger = txRows.map(r => ({
+          transaction_id: r.transaction_id,
+          pack_id: r.pack_id,
+          game_id: r.game_id,
+          store_id: r.store_id,
+          previous_status: r.previous_status,
+          new_status: r.new_status,
+          previous_location: r.previous_location,
+          new_location: r.new_location,
+          previous_position: r.previous_position !== null ? Number(r.previous_position) : null,
+          new_position: r.new_position !== null ? Number(r.new_position) : null,
+          quantity_before: Number(r.quantity_before) || 0,
+          quantity_changed: Number(r.quantity_changed) || 0,
+          quantity_after: Number(r.quantity_after) || 0,
+          transaction_type: r.transaction_type,
+          source_ref_id: r.source_ref_id || null,
+          user_id: r.user_id || 'system',
+          reason: r.reason || '',
+          timestamp: r.timestamp || new Date().toISOString()
+        }));
+        hydrated = true;
+      }
+
+      if (hydrated) persistToDisk();
+      return hydrated;
+    } catch (err) {
+      console.warn('Notice hydrating inventory from MySQL:', err.message);
+      return false;
+    }
+  });
+}
+
 // Initialize DB pool reference
 export function initInventoryService(pool, connected = false) {
+  const wasDisconnected = !isDbConnected;
   dbPool = pool;
-  isDbConnected = connected;
+  isDbConnected = Boolean(connected && pool);
   console.log(`📦 [InventoryService] Initialized with DB connected: ${isDbConnected}`);
   if (process.env.NODE_ENV === 'production' && !isDbConnected) {
     console.warn('⚠️ [INVENTORY WARNING] Running in production mode without database connection. File fallback active with atomic locks.');
+  }
+  if (wasDisconnected && isDbConnected && outboxQueue.some(i => i.status === 'PENDING' || i.status === 'RETRY')) {
+    processOutbox().catch(() => { });
   }
 }
 
@@ -320,30 +462,25 @@ export async function appendLedgerEntry(entry) {
     timestamp: new Date().toISOString()
   };
 
+  assertDbReadyForWrite('inventory ledger append');
+  await execInvDbQuery(
+    `INSERT INTO inventory_transactions 
+     (transaction_id, pack_id, game_id, store_id, previous_status, new_status, 
+      previous_location, new_location, previous_position, new_position, 
+      quantity_before, quantity_changed, quantity_after, transaction_type, 
+      source_ref_id, user_id, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      transaction.transaction_id, transaction.pack_id, transaction.game_id, transaction.store_id,
+      transaction.previous_status, transaction.new_status, transaction.previous_location, transaction.new_location,
+      transaction.previous_position, transaction.new_position, transaction.quantity_before,
+      transaction.quantity_changed, transaction.quantity_after, transaction.transaction_type,
+      transaction.source_ref_id, transaction.user_id, transaction.reason
+    ],
+    'inventory ledger append'
+  );
+
   transactionLedger.push(transaction);
-
-  if (isDbConnected && dbPool) {
-    try {
-      await dbPool.query(
-        `INSERT INTO inventory_transactions 
-         (transaction_id, pack_id, game_id, store_id, previous_status, new_status, 
-          previous_location, new_location, previous_position, new_position, 
-          quantity_before, quantity_changed, quantity_after, transaction_type, 
-          source_ref_id, user_id, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          transaction.transaction_id, transaction.pack_id, transaction.game_id, transaction.store_id,
-          transaction.previous_status, transaction.new_status, transaction.previous_location, transaction.new_location,
-          transaction.previous_position, transaction.new_position, transaction.quantity_before,
-          transaction.quantity_changed, transaction.quantity_after, transaction.transaction_type,
-          transaction.source_ref_id, transaction.user_id, transaction.reason
-        ]
-      );
-    } catch (dbErr) {
-      console.warn('MySQL ledger append warning:', dbErr.message);
-    }
-  }
-
   persistToDisk();
   return transaction;
 }
@@ -419,7 +556,16 @@ export async function intakeWarehousePack({
       created_at: new Date().toISOString()
     };
 
-    inventoryState.centralWarehouse.push(warehousePack);
+    assertDbReadyForWrite('warehouse intake');
+    await execInvDbQuery(
+      `INSERT INTO central_warehouse_inventory
+       (pack_id, game_id, game_name, pack_number, barcode, ticket_price, pack_size, start_ticket, end_ticket, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE')`,
+      [warehousePack.pack_id, warehousePack.game_id, warehousePack.game_name, warehousePack.pack_number,
+       warehousePack.barcode, warehousePack.ticket_price, warehousePack.pack_size, warehousePack.start_ticket,
+       warehousePack.end_ticket],
+      'warehouse pack insert'
+    );
 
     await appendLedgerEntry({
       pack_id: packId,
@@ -439,21 +585,7 @@ export async function intakeWarehousePack({
       reason: `Intake of new physical pack #${cleanPack} into central warehouse`
     });
 
-    if (isDbConnected && dbPool) {
-      try {
-        await dbPool.query(
-          `INSERT INTO central_warehouse_inventory
-           (pack_id, game_id, game_name, pack_number, barcode, ticket_price, pack_size, start_ticket, end_ticket, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE')`,
-          [warehousePack.pack_id, warehousePack.game_id, warehousePack.game_name, warehousePack.pack_number,
-           warehousePack.barcode, warehousePack.ticket_price, warehousePack.pack_size, warehousePack.start_ticket,
-           warehousePack.end_ticket]
-        );
-      } catch (dbErr) {
-        console.warn('MySQL warehouse pack insert warning:', dbErr.message);
-      }
-    }
-
+    inventoryState.centralWarehouse.push(warehousePack);
     persistToDisk();
     return warehousePack;
   });
@@ -528,34 +660,51 @@ export async function allocatePacksFromWarehouse({
     const packsToDispatch = availableWarehousePacks.slice(0, countToAllocate);
     const outstandingCount = Math.max(0, requestedCount - countToAllocate);
 
+    assertDbReadyForWrite('warehouse allocation');
     const allocatedPacks = [];
+    const origStatuses = [];
 
-    for (const pack of packsToDispatch) {
-      pack.status = 'DISPATCHED';
-      pack.reserved_store_id = storeId;
-      pack.allocation_reference = allocRef;
-      pack.dispatched_at = new Date().toISOString();
+    try {
+      for (const pack of packsToDispatch) {
+        await execInvDbQuery(
+          `UPDATE central_warehouse_inventory SET status = 'DISPATCHED', reserved_store_id = ?, allocation_reference = ?, dispatched_at = NOW() WHERE pack_id = ?`,
+          [storeId, allocRef, pack.pack_id],
+          'warehouse allocation update'
+        );
+        await appendLedgerEntry({
+          pack_id: pack.pack_id,
+          game_id: pack.game_id,
+          store_id: storeId,
+          previous_status: 'AVAILABLE',
+          new_status: 'DISPATCHED',
+          previous_location: 'CENTRAL_WAREHOUSE',
+          new_location: 'IN_TRANSIT',
+          previous_position: pack.start_ticket,
+          new_position: pack.start_ticket,
+          quantity_before: pack.pack_size,
+          quantity_changed: 0,
+          quantity_after: pack.pack_size,
+          transaction_type: 'PACK_DISPATCHED',
+          source_ref_id: allocRef,
+          user_id: allocatedBy,
+          reason: `Allocated & dispatched pack #${pack.pack_number} to ${storeName || storeId}`
+        });
 
-      await appendLedgerEntry({
-        pack_id: pack.pack_id,
-        game_id: pack.game_id,
-        store_id: storeId,
-        previous_status: 'AVAILABLE',
-        new_status: 'DISPATCHED',
-        previous_location: 'CENTRAL_WAREHOUSE',
-        new_location: 'IN_TRANSIT',
-        previous_position: pack.start_ticket,
-        new_position: pack.start_ticket,
-        quantity_before: pack.pack_size,
-        quantity_changed: 0,
-        quantity_after: pack.pack_size,
-        transaction_type: 'PACK_DISPATCHED',
-        source_ref_id: allocRef,
-        user_id: allocatedBy,
-        reason: `Allocated & dispatched pack #${pack.pack_number} to ${storeName || storeId}`
-      });
-
-      allocatedPacks.push(pack);
+        origStatuses.push({ pack, status: pack.status, reserved_store_id: pack.reserved_store_id, allocation_reference: pack.allocation_reference, dispatched_at: pack.dispatched_at });
+        pack.status = 'DISPATCHED';
+        pack.reserved_store_id = storeId;
+        pack.allocation_reference = allocRef;
+        pack.dispatched_at = new Date().toISOString();
+        allocatedPacks.push(pack);
+      }
+    } catch (err) {
+      for (const s of origStatuses) {
+        s.pack.status = s.status;
+        s.pack.reserved_store_id = s.reserved_store_id;
+        s.pack.allocation_reference = s.allocation_reference;
+        s.pack.dispatched_at = s.dispatched_at;
+      }
+      throw err;
     }
 
     persistToDisk();
@@ -588,6 +737,7 @@ export async function confirmStoreReceipt({
     if (!storeId || (!packNumber && !packId)) {
       throw new Error('Store ID and Pack Identifier are required to confirm store receipt.');
     }
+    assertDbReadyForWrite('store pack receipt');
 
     const cleanNum = cleanPackNum(packNumber);
 
@@ -597,9 +747,16 @@ export async function confirmStoreReceipt({
       if (cleanPackNum(p.pack_number) !== cleanNum) return false;
       return !gameId || String(p.game_id) === String(gameId);
     });
+    if (warehousePack && warehousePack.reserved_store_id && warehousePack.reserved_store_id !== storeId) {
+      throw new Error(`Access Denied: Warehouse pack #${warehousePack.pack_number} is reserved for another store.`);
+    }
 
     const effectiveGameId = String(warehousePack ? warehousePack.game_id : (gameId || '1001'));
-    const authoritativePackId = `pack_${effectiveGameId}_${cleanNum}`;
+    // Warehouse-allocated physical packs keep their warehouse packId for cross-store duplicate enforcement;
+    // store-local packs use a store-scoped packId so separate stores (e.g., GA & SC) can hold identical numeric IDs.
+    const authoritativePackId = warehousePack
+      ? warehousePack.pack_id
+      : `pack_${storeId}_${effectiveGameId}_${cleanNum}`;
     const actualPackNumber = warehousePack ? warehousePack.pack_number : String(packNumber).trim();
     const packSize = warehousePack ? warehousePack.pack_size : 100;
     const ticketPrice = warehousePack ? warehousePack.ticket_price : 1.00;
@@ -607,17 +764,19 @@ export async function confirmStoreReceipt({
     const endTicket = warehousePack ? warehousePack.end_ticket : (startTicket + packSize - 1);
     const gameName = warehousePack ? warehousePack.game_name : `Game #${effectiveGameId}`;
 
-    // PHYSICAL PACK IDENTITY ENFORCEMENT:
-    // Check if a pack with the same (game_id, pack_number) already exists in ANY store!
-    const existingPackInSystem = inventoryState.storePacks.find(
-      p => p.game_id === effectiveGameId && cleanPackNum(p.pack_number) === cleanNum
-    );
+    const existingPackInSystem = warehousePack
+      ? inventoryState.storePacks.find(p => p.pack_id === warehousePack.pack_id || (p.game_id === effectiveGameId && cleanPackNum(p.pack_number) === cleanNum))
+      : inventoryState.storePacks.find(p => p.store_id === storeId && p.game_id === effectiveGameId && cleanPackNum(p.pack_number) === cleanNum);
 
     if (existingPackInSystem) {
       // If already belongs to this store
       if (existingPackInSystem.store_id === storeId) {
         if (existingPackInSystem.physical_location === 'IN_TRANSIT') {
-          // Store completing receipt after transfer
+          await execInvDbQuery(
+            `UPDATE lottery_pack_inventory SET physical_location = 'STORE', lifecycle_status = 'UNACTIVATED' WHERE pack_id = ? AND store_id = ?`,
+            [existingPackInSystem.pack_id, storeId],
+            'transfer receipt update'
+          );
           existingPackInSystem.physical_location = 'STORE';
           existingPackInSystem.lifecycle_status = 'UNACTIVATED';
           existingPackInSystem.updated_at = new Date().toISOString();
@@ -666,11 +825,25 @@ export async function confirmStoreReceipt({
       updated_at: new Date().toISOString()
     };
 
-    inventoryState.storePacks.push(storePack);
+    await execInvDbQuery(
+      `INSERT INTO lottery_pack_inventory
+       (pack_id, store_id, game_id, game_name, pack_number, barcode, ticket_price, total_tickets,
+        start_ticket, end_ticket, next_ticket_to_sell, remaining_tickets, tickets_sold,
+        lifecycle_status, physical_location)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'UNACTIVATED', 'STORE')
+       ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP`,
+      [storePack.pack_id, storePack.store_id, storePack.game_id, storePack.game_name, storePack.pack_number,
+       storePack.barcode, storePack.ticket_price, storePack.total_tickets, storePack.start_ticket,
+       storePack.end_ticket, storePack.next_ticket_to_sell, storePack.remaining_tickets],
+      'store pack insert'
+    );
 
     if (warehousePack) {
-      warehousePack.status = 'RECEIVED_BY_STORE';
-      warehousePack.received_at = new Date().toISOString();
+      await execInvDbQuery(
+        `UPDATE central_warehouse_inventory SET status = 'RECEIVED_BY_STORE', received_at = NOW() WHERE pack_id = ?`,
+        [warehousePack.pack_id],
+        'warehouse receipt sync'
+      );
     }
 
     await appendLedgerEntry({
@@ -691,22 +864,10 @@ export async function confirmStoreReceipt({
       reason: `Store confirmed receipt of physical pack #${actualPackNumber} (${packSize} unopened tickets)`
     });
 
-    if (isDbConnected && dbPool) {
-      try {
-        await dbPool.query(
-          `INSERT INTO lottery_pack_inventory
-           (pack_id, store_id, game_id, game_name, pack_number, barcode, ticket_price, total_tickets,
-            start_ticket, end_ticket, next_ticket_to_sell, remaining_tickets, tickets_sold,
-            lifecycle_status, physical_location)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'UNACTIVATED', 'STORE')
-           ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP`,
-          [storePack.pack_id, storePack.store_id, storePack.game_id, storePack.game_name, storePack.pack_number,
-           storePack.barcode, storePack.ticket_price, storePack.total_tickets, storePack.start_ticket,
-           storePack.end_ticket, storePack.next_ticket_to_sell, storePack.remaining_tickets]
-        );
-      } catch (dbErr) {
-        console.warn('MySQL store pack insert warning:', dbErr.message);
-      }
+    inventoryState.storePacks.push(storePack);
+    if (warehousePack) {
+      warehousePack.status = 'RECEIVED_BY_STORE';
+      warehousePack.received_at = new Date().toISOString();
     }
 
     persistToDisk();
@@ -729,16 +890,14 @@ export async function activatePack({
     if (!storeId || (!packNumber && !packId)) {
       throw new Error('Store ID and Pack Identifier are required for activation.');
     }
+    assertDbReadyForWrite('pack activation');
 
-    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
-
-    if (!pack) {
-      throw new Error(`Pack #${packNumber} not found in store inventory. Must be received first.`);
-    }
-
-    if (pack.store_id !== storeId) {
-      throw new Error(`Access Denied: Pack #${packNumber} belongs to another store.`);
-    }
+    const pack = requireStorePack({
+      storeId,
+      packNumber,
+      packId,
+      notFoundMessage: `Pack #${packNumber} not found in store inventory. Must be received first.`
+    });
 
     if (pack.lifecycle_status === 'ACTIVE') {
       throw new Error(`Pack #${pack.pack_number} is already active.`);
@@ -751,16 +910,17 @@ export async function activatePack({
     }
 
     const previousStatus = pack.lifecycle_status;
-    pack.lifecycle_status = 'ACTIVE';
-    pack.box_number = boxNumber !== null && boxNumber !== undefined ? Number(boxNumber) : pack.box_number;
-    pack.activated_at = new Date().toISOString();
-    pack.activated_by = activatedBy;
-    pack.updated_at = new Date().toISOString();
+    const targetBox = boxNumber !== null && boxNumber !== undefined ? Number(boxNumber) : pack.box_number;
+    const nowIso = new Date().toISOString();
 
-    // Activating a pack does NOT deduct tickets or create duplicates!
-    pack.remaining_tickets = pack.total_tickets;
-    pack.tickets_sold = 0;
-    pack.next_ticket_to_sell = pack.start_ticket;
+    await execInvDbQuery(
+      `UPDATE lottery_pack_inventory
+       SET lifecycle_status = 'ACTIVE', box_number = ?, activated_at = NOW(), activated_by = ?,
+           remaining_tickets = total_tickets, tickets_sold = 0, next_ticket_to_sell = start_ticket
+       WHERE pack_id = ? AND store_id = ?`,
+      [targetBox, activatedBy, pack.pack_id, storeId],
+      'pack activation update'
+    );
 
     await appendLedgerEntry({
       pack_id: pack.pack_id,
@@ -777,22 +937,17 @@ export async function activatePack({
       quantity_after: pack.total_tickets,
       transaction_type: 'PACK_ACTIVATED',
       user_id: activatedBy,
-      reason: `Activated pack #${pack.pack_number} in Box ${pack.box_number || 'unassigned'} (Remaining: ${pack.remaining_tickets}, Sold: 0)`
+      reason: `Activated pack #${pack.pack_number} in Box ${targetBox || 'unassigned'} (Remaining: ${pack.total_tickets}, Sold: 0)`
     });
 
-    if (isDbConnected && dbPool) {
-      try {
-        await dbPool.query(
-          `UPDATE lottery_pack_inventory
-           SET lifecycle_status = 'ACTIVE', box_number = ?, activated_at = NOW(), activated_by = ?,
-               remaining_tickets = total_tickets, tickets_sold = 0, next_ticket_to_sell = start_ticket
-           WHERE pack_id = ? AND store_id = ?`,
-          [pack.box_number, activatedBy, pack.pack_id, storeId]
-        );
-      } catch (dbErr) {
-        console.warn('MySQL pack activation update warning:', dbErr.message);
-      }
-    }
+    pack.lifecycle_status = 'ACTIVE';
+    pack.box_number = targetBox;
+    pack.activated_at = nowIso;
+    pack.activated_by = activatedBy;
+    pack.updated_at = nowIso;
+    pack.remaining_tickets = pack.total_tickets;
+    pack.tickets_sold = 0;
+    pack.next_ticket_to_sell = pack.start_ticket;
 
     persistToDisk();
     return { success: true, pack };
@@ -816,16 +971,9 @@ export async function recordTicketSale({
     if (!storeId || (!packNumber && !packId)) {
       throw new Error('Store ID and Pack Identifier are required for sale.');
     }
+    assertDbReadyForWrite('ticket sale deduction');
 
-    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
-
-    if (!pack) {
-      throw new Error(`Pack #${packNumber} not found.`);
-    }
-
-    if (pack.store_id !== storeId) {
-      throw new Error(`Access Denied: Pack does not belong to store "${storeId}".`);
-    }
+    const pack = requireStorePack({ storeId, packNumber, packId });
 
     if (pack.lifecycle_status !== 'ACTIVE') {
       throw new Error(`Cannot sell tickets: Pack #${pack.pack_number} is ${pack.lifecycle_status}.`);
@@ -861,74 +1009,84 @@ export async function recordTicketSale({
 
     const prevPosition = pack.next_ticket_to_sell;
     const prevRemaining = pack.remaining_tickets;
+    const prevSold = pack.tickets_sold;
+    const prevStatus = pack.lifecycle_status;
+    const prevCompletedAt = pack.completed_at;
+    const prevUpdatedAt = pack.updated_at;
 
-    // Advance position and update stock atomically
-    pack.next_ticket_to_sell += qty;
-    pack.remaining_tickets -= qty;
-    pack.tickets_sold += qty;
-    pack.updated_at = new Date().toISOString();
+    const nextPos = prevPosition + qty;
+    const nextRemaining = prevRemaining - qty;
+    const nextSold = prevSold + qty;
+    const completed = nextRemaining === 0;
+    const nowIso = new Date().toISOString();
+    const nextStatus = completed ? 'DEPLETED' : 'ACTIVE';
+    const nextCompletedAt = completed ? nowIso : prevCompletedAt;
 
-    let completed = false;
-    if (pack.remaining_tickets === 0) {
-      pack.lifecycle_status = 'DEPLETED';
-      pack.completed_at = new Date().toISOString();
-      completed = true;
-    }
+    await execInvDbQuery(
+      `UPDATE lottery_pack_inventory
+       SET next_ticket_to_sell = ?, remaining_tickets = ?, tickets_sold = ?,
+           lifecycle_status = ?, completed_at = ?
+       WHERE pack_id = ? AND store_id = ?`,
+      [nextPos, nextRemaining, nextSold, nextStatus, nextCompletedAt || null, pack.pack_id, storeId],
+      'ticket sale update'
+    );
 
-    await appendLedgerEntry({
-      pack_id: pack.pack_id,
-      game_id: pack.game_id,
-      store_id: storeId,
-      previous_status: 'ACTIVE',
-      new_status: completed ? 'DEPLETED' : 'ACTIVE',
-      previous_location: 'STORE',
-      new_location: 'STORE',
-      previous_position: prevPosition,
-      new_position: pack.next_ticket_to_sell,
-      quantity_before: prevRemaining,
-      quantity_changed: -qty,
-      quantity_after: pack.remaining_tickets,
-      transaction_type: 'TICKET_SOLD',
-      source_ref_id: sourceRefId,
-      user_id: cashier,
-      reason: `Sold ${qty} ticket(s) (Position: ${prevPosition} -> ${pack.next_ticket_to_sell})`
-    });
-
-    if (completed) {
+    try {
       await appendLedgerEntry({
         pack_id: pack.pack_id,
         game_id: pack.game_id,
         store_id: storeId,
         previous_status: 'ACTIVE',
-        new_status: 'DEPLETED',
+        new_status: nextStatus,
         previous_location: 'STORE',
         new_location: 'STORE',
-        previous_position: pack.next_ticket_to_sell,
-        new_position: pack.next_ticket_to_sell,
-        quantity_before: 0,
-        quantity_changed: 0,
-        quantity_after: 0,
-        transaction_type: 'PACK_COMPLETED',
+        previous_position: prevPosition,
+        new_position: nextPos,
+        quantity_before: prevRemaining,
+        quantity_changed: -qty,
+        quantity_after: nextRemaining,
+        transaction_type: 'TICKET_SOLD',
         source_ref_id: sourceRefId,
         user_id: cashier,
-        reason: `Pack #${pack.pack_number} depleted. All ${pack.total_tickets} tickets sold.`
+        reason: `Sold ${qty} ticket(s) (Position: ${prevPosition} -> ${nextPos})`
       });
+
+      if (completed) {
+        await appendLedgerEntry({
+          pack_id: pack.pack_id,
+          game_id: pack.game_id,
+          store_id: storeId,
+          previous_status: 'ACTIVE',
+          new_status: 'DEPLETED',
+          previous_location: 'STORE',
+          new_location: 'STORE',
+          previous_position: nextPos,
+          new_position: nextPos,
+          quantity_before: 0,
+          quantity_changed: 0,
+          quantity_after: 0,
+          transaction_type: 'PACK_COMPLETED',
+          source_ref_id: sourceRefId,
+          user_id: cashier,
+          reason: `Pack #${pack.pack_number} depleted. All ${pack.total_tickets} tickets sold.`
+        });
+      }
+    } catch (ledgerErr) {
+      pack.next_ticket_to_sell = prevPosition;
+      pack.remaining_tickets = prevRemaining;
+      pack.tickets_sold = prevSold;
+      pack.lifecycle_status = prevStatus;
+      pack.completed_at = prevCompletedAt;
+      pack.updated_at = prevUpdatedAt;
+      throw ledgerErr;
     }
 
-    if (isDbConnected && dbPool) {
-      try {
-        await dbPool.query(
-          `UPDATE lottery_pack_inventory
-           SET next_ticket_to_sell = ?, remaining_tickets = ?, tickets_sold = ?,
-               lifecycle_status = ?, completed_at = ?
-           WHERE pack_id = ? AND store_id = ?`,
-          [pack.next_ticket_to_sell, pack.remaining_tickets, pack.tickets_sold,
-           pack.lifecycle_status, pack.completed_at || null, pack.pack_id, storeId]
-        );
-      } catch (dbErr) {
-        console.warn('MySQL sale update warning:', dbErr.message);
-      }
-    }
+    pack.next_ticket_to_sell = nextPos;
+    pack.remaining_tickets = nextRemaining;
+    pack.tickets_sold = nextSold;
+    pack.lifecycle_status = nextStatus;
+    pack.completed_at = nextCompletedAt;
+    pack.updated_at = nowIso;
 
     persistToDisk();
 
@@ -960,6 +1118,7 @@ export async function reconcileShift({
     if (!storeId || !shiftId) {
       throw new Error('Store ID and Shift ID are required for reconciliation.');
     }
+    assertDbReadyForWrite('shift reconciliation');
 
     // Idempotency: Duplicate shift close check
     const existingReconciliation = inventoryState.reconciliations.find(
@@ -1180,34 +1339,50 @@ export async function reconcileShift({
           inventoryState.discrepancies.push(disc);
           discrepancies.push(disc);
         } else {
-          pack.next_ticket_to_sell = closingPos;
-          pack.remaining_tickets -= shiftSold;
-          pack.tickets_sold += shiftSold;
-          totalShiftSales += shiftSold;
+          const prevNext = pack.next_ticket_to_sell;
+          const prevRem = pack.remaining_tickets;
+          const prevSold = pack.tickets_sold;
+          const prevStatus = pack.lifecycle_status;
+          const prevCompleted = pack.completed_at;
+          const nextPos = closingPos;
+          const nextRem = prevRem - shiftSold;
+          const nextSold = prevSold + shiftSold;
+          const nextStatus = nextRem === 0 ? 'DEPLETED' : prevStatus;
+          const nextCompleted = nextRem === 0 ? new Date().toISOString() : prevCompleted;
 
-          if (pack.remaining_tickets === 0) {
-            pack.lifecycle_status = 'DEPLETED';
-            pack.completed_at = new Date().toISOString();
-          }
+          await execInvDbQuery(
+            `UPDATE lottery_pack_inventory
+             SET next_ticket_to_sell = ?, remaining_tickets = ?, tickets_sold = ?, lifecycle_status = ?, completed_at = ?
+             WHERE pack_id = ? AND store_id = ?`,
+            [nextPos, nextRem, nextSold, nextStatus, nextCompleted || null, pack.pack_id, storeId],
+            'shift reconciliation update'
+          );
 
           await appendLedgerEntry({
             pack_id: pack.pack_id,
             game_id: pack.game_id,
             store_id: storeId,
             previous_status: 'ACTIVE',
-            new_status: pack.lifecycle_status,
+            new_status: nextStatus,
             previous_location: 'STORE',
             new_location: 'STORE',
             previous_position: openingPos,
             new_position: closingPos,
-            quantity_before: pack.remaining_tickets + shiftSold,
+            quantity_before: prevRem,
             quantity_changed: -shiftSold,
-            quantity_after: pack.remaining_tickets,
+            quantity_after: nextRem,
             transaction_type: 'SHIFT_RECONCILIATION',
             source_ref_id: shiftId,
             user_id: closedBy,
             reason: `Shift #${shiftId} reconciliation: position ${openingPos} -> ${closingPos} (${shiftSold} tickets)`
           });
+
+          pack.next_ticket_to_sell = nextPos;
+          pack.remaining_tickets = nextRem;
+          pack.tickets_sold = nextSold;
+          pack.lifecycle_status = nextStatus;
+          pack.completed_at = nextCompleted;
+          totalShiftSales += shiftSold;
 
           results.push({
             packNumber: pack.pack_number,
@@ -1264,18 +1439,13 @@ export async function adjustPackInventory({
     if (!reason || !String(reason).trim()) {
       throw new Error('An authorized reason is required for manual inventory adjustments.');
     }
+    assertDbReadyForWrite('inventory adjustment');
 
-    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
-
-    if (!pack) {
-      throw new Error(`Pack #${packNumber} not found.`);
-    }
-    if (pack.store_id !== storeId) {
-      throw new Error('Unauthorized store modification.');
-    }
-
+    const pack = requireStorePack({ storeId, packNumber, packId });
     const prevPos = pack.next_ticket_to_sell;
     const prevRemaining = pack.remaining_tickets;
+    const prevStatus = pack.lifecycle_status;
+    const prevCompletedAt = pack.completed_at;
 
     const targetNextTicket = newNextTicket !== undefined && newNextTicket !== null ? Number(newNextTicket) : prevPos;
     const targetRemaining = newRemaining !== undefined && newRemaining !== null ? Number(newRemaining) : (pack.total_tickets - (targetNextTicket - pack.start_ticket));
@@ -1284,21 +1454,24 @@ export async function adjustPackInventory({
       throw new Error(`Invalid remaining tickets: ${targetRemaining}. Must be between 0 and ${pack.total_tickets}.`);
     }
 
-    pack.next_ticket_to_sell = targetNextTicket;
-    pack.remaining_tickets = targetRemaining;
-    pack.tickets_sold = pack.total_tickets - targetRemaining;
-    if (pack.remaining_tickets === 0 && pack.lifecycle_status === 'ACTIVE') {
-      pack.lifecycle_status = 'DEPLETED';
-      pack.completed_at = new Date().toISOString();
-    }
-    pack.updated_at = new Date().toISOString();
+    const nextSold = pack.total_tickets - targetRemaining;
+    const nextStatus = (targetRemaining === 0 && prevStatus === 'ACTIVE') ? 'DEPLETED' : prevStatus;
+    const nextCompletedAt = (targetRemaining === 0 && prevStatus === 'ACTIVE') ? new Date().toISOString() : prevCompletedAt;
+
+    await execInvDbQuery(
+      `UPDATE lottery_pack_inventory
+       SET next_ticket_to_sell = ?, remaining_tickets = ?, tickets_sold = ?, lifecycle_status = ?, completed_at = ?
+       WHERE pack_id = ? AND store_id = ?`,
+      [targetNextTicket, targetRemaining, nextSold, nextStatus, nextCompletedAt || null, pack.pack_id, storeId],
+      'inventory adjustment update'
+    );
 
     await appendLedgerEntry({
       pack_id: pack.pack_id,
       game_id: pack.game_id,
       store_id: storeId,
-      previous_status: pack.lifecycle_status,
-      new_status: pack.lifecycle_status,
+      previous_status: prevStatus,
+      new_status: nextStatus,
       previous_location: 'STORE',
       new_location: 'STORE',
       previous_position: prevPos,
@@ -1310,6 +1483,13 @@ export async function adjustPackInventory({
       user_id: adjustedBy,
       reason: `Manual inventory adjustment: ${reason}`
     });
+
+    pack.next_ticket_to_sell = targetNextTicket;
+    pack.remaining_tickets = targetRemaining;
+    pack.tickets_sold = nextSold;
+    pack.lifecycle_status = nextStatus;
+    pack.completed_at = nextCompletedAt;
+    pack.updated_at = new Date().toISOString();
 
     persistToDisk();
     return { success: true, pack };
@@ -1331,19 +1511,15 @@ export async function discontinuePack({
     if (!storeId || (!packNumber && !packId)) {
       throw new Error('Store ID and Pack Identifier are required.');
     }
+    assertDbReadyForWrite('pack discontinuation');
 
-    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
-
-    if (!pack) {
-      throw new Error(`Pack #${packNumber} not found.`);
-    }
-    if (pack.store_id !== storeId) {
-      throw new Error('Unauthorized store modification.');
-    }
-
+    const pack = requireStorePack({ storeId, packNumber, packId });
     const prevStatus = pack.lifecycle_status;
-    pack.lifecycle_status = 'DISCONTINUED';
-    pack.updated_at = new Date().toISOString();
+    await execInvDbQuery(
+      `UPDATE lottery_pack_inventory SET lifecycle_status = 'DISCONTINUED' WHERE pack_id = ? AND store_id = ?`,
+      [pack.pack_id, storeId],
+      'pack discontinuation update'
+    );
 
     await appendLedgerEntry({
       pack_id: pack.pack_id,
@@ -1363,6 +1539,9 @@ export async function discontinuePack({
       reason: `Pack discontinued. Remaining tickets preserved: ${pack.remaining_tickets}. Reason: ${reason || 'Lottery end of game'}`
     });
 
+    pack.lifecycle_status = 'DISCONTINUED';
+    pack.updated_at = new Date().toISOString();
+
     persistToDisk();
     return { success: true, pack };
   });
@@ -1379,33 +1558,33 @@ export async function returnPackToWarehouse({
     if (!storeId || (!packNumber && !packId)) {
       throw new Error('Store ID and Pack Identifier are required.');
     }
+    assertDbReadyForWrite('pack return');
 
-    const pack = findStorePackByIdentifier({ storeId, packNumber, packId });
-
-    if (!pack) {
-      throw new Error(`Pack #${packNumber} not found.`);
-    }
-    if (pack.store_id !== storeId) {
-      throw new Error('Unauthorized store modification.');
-    }
-
+    const pack = requireStorePack({ storeId, packNumber, packId });
     const prevLocation = pack.physical_location;
-    pack.physical_location = 'RETURNED';
-    pack.lifecycle_status = 'DISCONTINUED';
-    pack.updated_at = new Date().toISOString();
+    const prevStatus = pack.lifecycle_status;
+    await execInvDbQuery(
+      `UPDATE lottery_pack_inventory SET physical_location = 'RETURNED', lifecycle_status = 'DISCONTINUED' WHERE pack_id = ? AND store_id = ?`,
+      [pack.pack_id, storeId],
+      'pack return update'
+    );
 
     const warehousePack = inventoryState.centralWarehouse.find(
-      p => cleanPackNum(p.pack_number) === cleanPackNum(pack.pack_number)
+      p => p.pack_id === pack.pack_id && cleanPackNum(p.pack_number) === cleanPackNum(pack.pack_number)
     );
     if (warehousePack) {
-      warehousePack.status = 'RETURNED';
+      await execInvDbQuery(
+        `UPDATE central_warehouse_inventory SET status = 'RETURNED' WHERE pack_id = ?`,
+        [warehousePack.pack_id],
+        'warehouse return update'
+      );
     }
 
     await appendLedgerEntry({
       pack_id: pack.pack_id,
       game_id: pack.game_id,
       store_id: storeId,
-      previous_status: pack.lifecycle_status,
+      previous_status: prevStatus,
       new_status: 'DISCONTINUED',
       previous_location: prevLocation,
       new_location: 'RETURNED',
@@ -1418,6 +1597,13 @@ export async function returnPackToWarehouse({
       user_id: returnedBy,
       reason: `Pack returned to warehouse. Reason: ${reason || 'Store return'}`
     });
+
+    pack.physical_location = 'RETURNED';
+    pack.lifecycle_status = 'DISCONTINUED';
+    pack.updated_at = new Date().toISOString();
+    if (warehousePack) {
+      warehousePack.status = 'RETURNED';
+    }
 
     persistToDisk();
     return { success: true, pack };
@@ -1439,23 +1625,19 @@ export async function transferPackBetweenStores({
     if (!fromStoreId || !toStoreId || (!packNumber && !packId)) {
       throw new Error('From Store, To Store, and Pack Number are required for transfer.');
     }
+    assertDbReadyForWrite('pack transfer');
 
-    const pack = findStorePackByIdentifier({ storeId: fromStoreId, packNumber, packId });
+    const pack = requireStorePack({ storeId: fromStoreId, packNumber, packId });
 
-    if (!pack) {
-      throw new Error(`Pack #${packNumber} not found.`);
-    }
-    if (pack.store_id !== fromStoreId) {
-      throw new Error(`Pack does not belong to store "${fromStoreId}".`);
-    }
-
-    // Update the location of the SAME physical pack record! Never create duplicates!
     const transferId = generateId('txf');
-    pack.physical_location = 'IN_TRANSIT';
-    pack.store_id = toStoreId;
-    pack.lifecycle_status = 'UNACTIVATED';
-    pack.box_number = null;
-    pack.updated_at = new Date().toISOString();
+    const prevStatus = pack.lifecycle_status;
+    await execInvDbQuery(
+      `UPDATE lottery_pack_inventory
+       SET store_id = ?, physical_location = 'IN_TRANSIT', lifecycle_status = 'UNACTIVATED', box_number = NULL
+       WHERE pack_id = ? AND store_id = ?`,
+      [toStoreId, pack.pack_id, fromStoreId],
+      'pack transfer update'
+    );
 
     const transferRecord = {
       transfer_id: transferId,
@@ -1469,13 +1651,11 @@ export async function transferPackBetweenStores({
       created_at: new Date().toISOString()
     };
 
-    inventoryState.transfers.push(transferRecord);
-
     await appendLedgerEntry({
       pack_id: pack.pack_id,
       game_id: pack.game_id,
       store_id: fromStoreId,
-      previous_status: 'ACTIVE',
+      previous_status: prevStatus,
       new_status: 'UNACTIVATED',
       previous_location: 'STORE',
       new_location: 'IN_TRANSIT',
@@ -1489,6 +1669,13 @@ export async function transferPackBetweenStores({
       user_id: requestedBy,
       reason: `Transfer pack #${pack.pack_number} from ${fromStoreId} to ${toStoreId}`
     });
+
+    pack.physical_location = 'IN_TRANSIT';
+    pack.store_id = toStoreId;
+    pack.lifecycle_status = 'UNACTIVATED';
+    pack.box_number = null;
+    pack.updated_at = new Date().toISOString();
+    inventoryState.transfers.push(transferRecord);
 
     persistToDisk();
     return { success: true, transfer: transferRecord, pack };
@@ -1582,9 +1769,9 @@ export async function migrateExistingInventoryData({
         const cleanPack = cleanPackNum(slot.packNumber);
         const gameId = String(slot.gameId || slot.barcodePrefix || '1001');
 
-        // Prevent duplicate packs
+        // Prevent duplicate packs within this store only
         const alreadyExists = inventoryState.storePacks.some(
-          p => p.game_id === gameId && cleanPackNum(p.pack_number) === cleanPack
+          p => p.store_id === storeId && p.game_id === gameId && cleanPackNum(p.pack_number) === cleanPack
         );
         if (alreadyExists) {
           report.skippedDuplicates++;
@@ -1596,7 +1783,7 @@ export async function migrateExistingInventoryData({
           report.flaggedIncomplete++;
           const disc = {
             discrepancy_id: generateId('disc_mig'),
-            pack_id: `pack_${gameId}_${cleanPack}`,
+            pack_id: `pack_${storeId}_${gameId}_${cleanPack}`,
             pack_number: cleanPack,
             store_id: storeId,
             expected_position: 0,
@@ -1620,7 +1807,7 @@ export async function migrateExistingInventoryData({
         const remainingTickets = Math.max(0, packSize - ticketsSold);
 
         if (!dryRun) {
-          const packId = `pack_${gameId}_${cleanPack}`;
+          const packId = `pack_${storeId}_${gameId}_${cleanPack}`;
           const packObj = {
             id: generateId('spk'),
             pack_id: packId,
@@ -1679,7 +1866,7 @@ export async function migrateExistingInventoryData({
         const gameId = String(inv.gameNumber ? String(inv.gameNumber).replace(/[^0-9]/g, '') : '1001') || '1001';
 
         const alreadyExists = inventoryState.storePacks.some(
-          p => p.game_id === gameId && cleanPackNum(p.pack_number) === cleanPack
+          p => p.store_id === storeId && p.game_id === gameId && cleanPackNum(p.pack_number) === cleanPack
         );
         if (alreadyExists) {
           report.skippedDuplicates++;
@@ -1688,7 +1875,7 @@ export async function migrateExistingInventoryData({
 
         const packSize = Number(inv.packSizeNum) || 100;
         if (!dryRun) {
-          const packId = `pack_${gameId}_${cleanPack}`;
+          const packId = `pack_${storeId}_${gameId}_${cleanPack}`;
           const packObj = {
             id: generateId('spk'),
             pack_id: packId,
@@ -1754,18 +1941,16 @@ export async function migrateExistingInventoryData({
 
 export function getPackHistory(packNumberOrId, storeId = null) {
   const cleanNum = cleanPackNum(packNumberOrId);
-  const pack = inventoryState.storePacks.find(
-    p => p.pack_id === packNumberOrId || cleanPackNum(p.pack_number) === cleanNum
-  );
+  const pack = inventoryState.storePacks.find(p => {
+    if (storeId && p.store_id !== storeId) return false;
+    return p.pack_id === packNumberOrId || cleanPackNum(p.pack_number) === cleanNum;
+  });
 
   const packId = pack ? pack.pack_id : packNumberOrId;
-  let history = transactionLedger.filter(
-    t => t.pack_id === packId || cleanPackNum(t.pack_id) === cleanNum
-  );
-
-  if (storeId) {
-    history = history.filter(t => !t.store_id || t.store_id === storeId);
-  }
+  let history = transactionLedger.filter(t => {
+    if (storeId && t.store_id !== storeId) return false;
+    return t.pack_id === packId || (!pack && cleanPackNum(t.pack_id) === cleanNum);
+  });
 
   return {
     pack: pack || null,
@@ -1776,6 +1961,9 @@ export function getPackHistory(packNumberOrId, storeId = null) {
 export function getStoreInventorySummary(storeId) {
   if (!storeId) {
     throw new Error('Store ID is required for inventory summary.');
+  }
+  if (inventoryState.storePacks.length === 0) {
+    loadFromDisk();
   }
 
   const packs = inventoryState.storePacks.filter(p => p.store_id === storeId);

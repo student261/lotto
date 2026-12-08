@@ -1,6 +1,7 @@
 // Authoritative Per-State Lottery Engine Dispatcher (Georgia vs South Carolina)
 import {
   SOUTH_CAROLINA_LOTTERY_ENGINE,
+  SCEL_GAMES,
   AUTHORITATIVE_STORE_JURISDICTIONS,
   parseStrictJurisdictionCode,
   resolveStrictStoreJurisdiction,
@@ -15,6 +16,7 @@ import {
   GEORGIA_LOTTERY_ENGINE,
   parseGeorgiaLotteryBarcode,
   findGeorgiaCatalogGameStrict,
+  findGeorgiaCatalogGameByName,
   formatGeorgiaPackNumber,
   extractGeorgiaPackNumber,
   extractGeorgiaCanonicalPackIdentity,
@@ -163,12 +165,62 @@ export function matchStoreLotteryPack(packA, packB, customGames = [], jurisdicti
   return res.engine.matchPack(packA, packB, customGames);
 }
 
-export function formatStorePackNumber(packOrItem, fallback = '', jurisdiction = null, storeId = null, storesList = []) {
+export function resolveInventoryRecordGameNumber(record, customGames = [], jurisdiction = null) {
+  if (!record) return '';
+  if (typeof record === 'string') return extractRecordGameNumber(record, customGames, jurisdiction);
+  if (typeof record !== 'object') return '';
+  const direct = extractRecordGameNumber(record, customGames, jurisdiction);
+  if (/^\d{3,5}$/.test(direct)) return direct;
+  if (record.gameName) {
+    const cleanName = String(record.gameName).replace(/^\$\d+(?:\.\d+)?\s*/, '').replace(/\.\.+$/, '').trim().toLowerCase();
+    if (cleanName) {
+      const scCustom = (Array.isArray(customGames) ? customGames : []).filter(g => g && parseStrictJurisdictionCode(g.jurisdiction) === 'SC');
+      const scMatch = [...scCustom, ...SCEL_GAMES].find(g => g && g.name && String(g.name).trim().toLowerCase() === cleanName && (g.barcodePrefix || g.gameNumber));
+      if (scMatch) return String(scMatch.barcodePrefix || scMatch.gameNumber);
+      const gaMatch = findGeorgiaCatalogGameByName(record.gameName, customGames);
+      if (gaMatch && gaMatch.barcodePrefix) return String(gaMatch.barcodePrefix);
+    }
+  }
+  return '';
+}
+
+export function isGeorgiaOnlyLegacyRecord(record, customGames = [], storeJurisdiction = null) {
+  if (!record || typeof record !== 'object') return false;
+  if (parseStrictJurisdictionCode(storeJurisdiction) !== 'SC') return false;
+  const gNum = resolveInventoryRecordGameNumber(record, customGames, null);
+  if (!gNum) return false;
+  const scMatch = findSouthCarolinaCatalogGame(gNum, customGames);
+  const gaMatch = findGeorgiaCatalogGameStrict(gNum, customGames);
+  if (gaMatch && !scMatch) return true;
+  if (gaMatch && scMatch && parseStrictJurisdictionCode(record.jurisdiction) === 'GA' && record.gameName) {
+    const norm = (s) => String(s || '').replace(/^\$\d+(?:\.\d+)?\s*/, '').trim().toLowerCase();
+    const recName = norm(record.gameName);
+    if (recName && recName === norm(gaMatch.name) && recName !== norm(scMatch.name)) return true;
+  }
+  return false;
+}
+
+export function normalizeInventoryGameNumberLabel(record, customGames = [], jurisdiction = null) {
+  const gNum = resolveInventoryRecordGameNumber(record, customGames, jurisdiction);
+  return gNum ? `Game ${gNum}` : 'Game —';
+}
+
+export function formatStorePackNumber(packOrItem, fallback = '', jurisdiction = null, storeId = null, storesList = [], customGames = []) {
   if (!packOrItem) return fallback;
   const itemJur = typeof packOrItem === 'object' ? parseStrictJurisdictionCode(packOrItem.jurisdiction) : null;
-  const res = resolveStoreLotteryEngine({ storeId, jurisdiction: itemJur || jurisdiction, storesList });
-  if (res.ok && res.engine) {
-    return res.engine.formatPackNumber(packOrItem, fallback);
+  const storeRes = (storeId || jurisdiction) ? resolveStoreLotteryEngine({ storeId, jurisdiction, storesList }) : { ok: false };
+  if (storeRes.ok && storeRes.jurisdiction === 'SC') {
+    if (typeof packOrItem === 'object' && isGeorgiaOnlyLegacyRecord(packOrItem, customGames, 'SC')) {
+      return GEORGIA_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
+    }
+    return SOUTH_CAROLINA_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
+  }
+  if (storeRes.ok && storeRes.jurisdiction === 'GA') {
+    if (itemJur === 'SC') return SOUTH_CAROLINA_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
+    return GEORGIA_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
+  }
+  if (itemJur && LOTTERY_ENGINES[itemJur]) {
+    return LOTTERY_ENGINES[itemJur].formatPackNumber(packOrItem, fallback);
   }
   return typeof packOrItem === 'object'
     ? String(packOrItem.packNumber || packOrItem.pack || fallback || '')

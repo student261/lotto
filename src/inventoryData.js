@@ -1,7 +1,7 @@
 // Inventory & Audit Screen Data Model & Reconciler
 // Matches LottoTrack Reference UI Specification
-import { calculateSlotRemainingTickets, calculateSlotSoldTickets, isBoxActive, isBoxEmpty, isBoxPendingActivation, isBoxSoldOut, getConfiguredTotalBoxes, getDispenserBoxCounts, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails, formatDisplayPackNumber } from './data.js';
-import { resolveStoreLotteryEngine, matchStoreLotteryPack, formatStorePackNumber, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
+import { calculateSlotRemainingTickets, calculateSlotSoldTickets, isBoxActive, isBoxEmpty, isBoxPendingActivation, isBoxSoldOut, getConfiguredTotalBoxes, getDispenserBoxCounts, isPackNumberMatch, isStrictPackCollision, getStandardPackDetails, formatDisplayPackNumber, getStoresList } from './data.js';
+import { resolveStoreLotteryEngine, matchStoreLotteryPack, formatStorePackNumber, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport, resolveInventoryRecordGameNumber, isGeorgiaOnlyLegacyRecord, matchSouthCarolinaPack } from './lotteryEngine.js';
 
 export const REFERENCE_INVENTORY_ITEMS = [
   {
@@ -449,38 +449,117 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
   const boxCounts = getDispenserBoxCounts(state);
   const totalSlotsCount = boxCounts.totalBoxes;
   const isAmigo = (!state?.storeId || state?.storeId === 'store_amigo');
+  const customGames = state?.customGames || [];
+  const storesList = getStoresList();
   const engineResolution = resolveStoreLotteryEngine({
     storeId: state?.storeId || null,
-    jurisdiction: state?.lotteryJurisdiction || null
+    jurisdiction: state?.lotteryJurisdiction || null,
+    storesList
   });
   const activeEngineJur = engineResolution.ok ? engineResolution.jurisdiction : (state?.lotteryJurisdiction || null);
 
+  const enrichInventoryDisplayItem = (item, fallbackGameLabel = '') => {
+    const crossStateIncompatible = activeEngineJur === 'SC'
+      ? isGeorgiaOnlyLegacyRecord(item, customGames, 'SC')
+      : false;
+    const resolvedGameNum = resolveInventoryRecordGameNumber(
+      item,
+      customGames,
+      crossStateIncompatible ? 'GA' : activeEngineJur
+    );
+    const gameNumberLabel = resolvedGameNum
+      ? `Game ${resolvedGameNum}`
+      : (fallbackGameLabel || 'Game —');
+    const displayPackNumber = formatStorePackNumber(
+      item,
+      '---',
+      activeEngineJur,
+      state?.storeId || null,
+      storesList,
+      customGames
+    );
+    return {
+      ...item,
+      resolvedGameNumber: resolvedGameNum || '',
+      gameNumberLabel,
+      displayPackNumber,
+      crossStateIncompatible
+    };
+  };
+
+  const isSameDisplayInventoryPack = (a, b) => {
+    if (!a || !b) return false;
+    if (activeEngineJur === 'SC') {
+      const gaA = isGeorgiaOnlyLegacyRecord(a, customGames, 'SC');
+      const gaB = isGeorgiaOnlyLegacyRecord(b, customGames, 'SC');
+      if (gaA !== gaB) return false;
+      if (gaA && gaB) return matchStoreLotteryPack(a, b, customGames, 'GA', null, storesList);
+      return matchSouthCarolinaPack({ ...a, jurisdiction: 'SC' }, { ...b, jurisdiction: 'SC' }, customGames);
+    }
+    return engineResolution.ok
+      ? matchStoreLotteryPack(a, b, customGames, activeEngineJur, state?.storeId, storesList)
+      : isStrictPackCollision(a, b, customGames, null);
+  };
+
+  const isGenericName = (name) => !name || /^(scratch[- ]?off( game)?|new unconfigured ticket|unknown)$/i.test(String(name).trim());
+
+  const pushDedupInStock = (list, candidate) => {
+    const idx = list.findIndex(existing => isSameDisplayInventoryPack(existing, candidate));
+    if (idx === -1) {
+      list.push(candidate);
+      return;
+    }
+    const existing = list[idx];
+    const preferCandidate = existing.status === 'PENDING_SETUP' && candidate.status !== 'PENDING_SETUP';
+    const primary = preferCandidate ? candidate : existing;
+    const secondary = preferCandidate ? existing : candidate;
+    const merged = {
+      ...secondary,
+      ...primary,
+      gameName: !isGenericName(primary.gameName) ? primary.gameName : (secondary.gameName || primary.gameName),
+      gameNumber: primary.gameNumber || secondary.gameNumber,
+      resolvedGameNumber: primary.resolvedGameNumber || secondary.resolvedGameNumber,
+      checkDigit: primary.checkDigit ?? secondary.checkDigit,
+      price: (Number(primary.price) > 0) ? primary.price : secondary.price,
+      packSize: (Number(primary.packSizeNum) > 0) ? primary.packSize : secondary.packSize,
+      packSizeNum: (Number(primary.packSizeNum) > 0) ? primary.packSizeNum : secondary.packSizeNum
+    };
+    list[idx] = enrichInventoryDisplayItem(merged);
+  };
+
   // 1. In Stock Items (unified real state: unassigned Safe packs in inStockInventory + any legacy state.inventory not yet staged/active)
   const rawInStock = Array.isArray(state?.inStockInventory) ? state.inStockInventory : [];
-  let inStockItems = JSON.parse(JSON.stringify(rawInStock)).filter(p =>
-    p && (p.boxNumber === undefined || p.boxNumber === null || p.boxNumber === '') &&
-    p.status !== 'DEPLETED' && p.status !== 'SOLD_OUT'
-  );
+  let inStockItems = [];
+  rawInStock
+    .filter(p =>
+      p && (p.boxNumber === undefined || p.boxNumber === null || p.boxNumber === '') &&
+      p.status !== 'DEPLETED' && p.status !== 'SOLD_OUT'
+    )
+    .forEach(p => {
+      const clone = JSON.parse(JSON.stringify(p));
+      const gNum = resolveInventoryRecordGameNumber(clone, customGames, activeEngineJur);
+      if (gNum && !clone.gameNumber) clone.gameNumber = gNum;
+      pushDedupInStock(inStockItems, enrichInventoryDisplayItem(clone));
+    });
   if (Array.isArray(state?.inventory)) {
     state.inventory.forEach(p => {
       if (!p || !p.packNumber) return;
       if (p.boxNumber !== undefined && p.boxNumber !== null && p.boxNumber !== '') return;
       if (p.status === 'DEPLETED' || p.status === 'SOLD_OUT') return;
       // Exclude if already tracked in inStockInventory (including staged packs awaiting activation in a box)
-      const isAlreadyTracked = engineResolution.ok
-        ? rawInStock.some(x => x && x.packNumber && matchStoreLotteryPack(x, p, state?.customGames, activeEngineJur, state?.storeId))
-        : rawInStock.some(x => x && x.packNumber && isStrictPackCollision(x, p, state?.customGames, null));
-      if (isAlreadyTracked) return;
-      const sz = Number(p.packSize) || getStandardPackDetails(p.price || 1).packSize;
-      inStockItems.push({
-        ...JSON.parse(JSON.stringify(p)),
-        gameNumber: p.gameNumber ? (String(p.gameNumber).startsWith('Game ') ? p.gameNumber : `Game ${p.gameNumber}`) : (p.barcodePrefix ? `Game ${p.barcodePrefix}` : ''),
-        packSize: p.packSize && String(p.packSize).includes('ticket') ? p.packSize : `${sz} tickets`,
+      if (rawInStock.some(x => x && x.packNumber && isSameDisplayInventoryPack(x, p))) return;
+      const clone = JSON.parse(JSON.stringify(p));
+      const sz = Number(clone.packSize) || getStandardPackDetails(clone.price || 1).packSize;
+      const gNum = resolveInventoryRecordGameNumber(clone, customGames, activeEngineJur);
+      pushDedupInStock(inStockItems, enrichInventoryDisplayItem({
+        ...clone,
+        gameNumber: clone.gameNumber ? (String(clone.gameNumber).startsWith('Game ') ? clone.gameNumber : `Game ${clone.gameNumber}`) : (gNum ? `Game ${gNum}` : ''),
+        packSize: clone.packSize && String(clone.packSize).includes('ticket') ? clone.packSize : `${sz} tickets`,
         packSizeNum: sz,
-        status: p.status || 'IN_STOCK',
-        statusLabel: p.statusLabel || 'In Stock',
-        statusBadgeClass: p.statusBadgeClass || 'badge-instock'
-      });
+        status: clone.status || 'IN_STOCK',
+        statusLabel: clone.statusLabel || 'In Stock',
+        statusBadgeClass: clone.statusBadgeClass || 'badge-instock'
+      }));
     });
   }
 
@@ -488,11 +567,12 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
   let pendingItems = [];
   if (Array.isArray(state?.pendingTickets)) {
     state.pendingTickets.filter(pt => pt && pt.status === 'PENDING_SETUP').forEach((pt, idx) => {
-      pendingItems.push({
+      const item = enrichInventoryDisplayItem({
         id: `pending_${idx}_${pt.barcode}`,
         gameName: pt.gameName || 'New Unconfigured Ticket',
         gameNumber: pt.gameNumber ? `Game ${pt.gameNumber}` : `Barcode ${pt.barcode ? pt.barcode.slice(-4) : ''}`,
         packNumber: String(pt.packNumber || pt.barcode),
+        checkDigit: pt.checkDigit,
         price: (pt.ticketPrice !== undefined && pt.ticketPrice !== null && !isNaN(pt.ticketPrice)) ? Number(pt.ticketPrice) : '—',
         packSize: 'Pending setup',
         packSizeNum: 0,
@@ -503,10 +583,10 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
         position: '—',
         receivedDate: pt.discoveredAt ? new Date(pt.discoveredAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Today',
         barcode: pt.barcode
-      });
+      }, pt.barcode ? `Barcode ${pt.barcode.slice(-4)}` : 'Game —');
+      pendingItems.push(item);
+      pushDedupInStock(inStockItems, item);
     });
-    // Add pending items to In Stock view so cashiers see unconfigured tickets in inventory
-    inStockItems.push(...pendingItems);
   }
 
   // 2. Active & Pending Items on the Rack (exclude SOLD_OUT mistakenly left ACTIVE)
@@ -625,7 +705,11 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
       });
   }
 
-  // 5. All Items (Sum of inStock + active + completed + removed = 27)
+  activeItems = activeItems.map(it => enrichInventoryDisplayItem(it, `Box ${it.boxNumber}`));
+  completedItems = completedItems.map(it => enrichInventoryDisplayItem(it, 'Game —'));
+  removedItems = removedItems.map(it => enrichInventoryDisplayItem(it, 'Game —'));
+
+  // 5. All Items (Sum of inStock + active + completed + removed)
   let allItems = [
     ...inStockItems,
     ...activeItems,
@@ -638,9 +722,11 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
     if (!query) return true;
     return (
       (item.gameName && item.gameName.toLowerCase().includes(query)) ||
-      (item.gameNumber && item.gameNumber.toLowerCase().includes(query)) ||
+      (item.gameNumber && String(item.gameNumber).toLowerCase().includes(query)) ||
+      (item.gameNumberLabel && item.gameNumberLabel.toLowerCase().includes(query)) ||
       (item.packNumber && String(item.packNumber).toLowerCase().includes(query)) ||
-      (formatStorePackNumber(item, '', activeEngineJur, state?.storeId).toLowerCase().includes(query)) ||
+      (item.displayPackNumber && String(item.displayPackNumber).toLowerCase().includes(query)) ||
+      (formatStorePackNumber(item, '', activeEngineJur, state?.storeId, storesList, customGames).toLowerCase().includes(query)) ||
       (item.boxNumber && String(item.boxNumber).toLowerCase().includes(query)) ||
       (item.statusLabel && item.statusLabel.toLowerCase().includes(query)) ||
       (item.position && String(item.position).toLowerCase().includes(query)) ||

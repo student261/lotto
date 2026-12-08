@@ -104,19 +104,36 @@ export const REFERENCE_MODERN_SETTINGS_PEOPLE = [
 
 const REGISTERED_USERS_KEY = 'lotto_registered_users_db';
 
-export function getRegisteredUsers() {
+function getStoreUsersStorageKey(storeId = null) {
+  if (!storeId) return REGISTERED_USERS_KEY;
+  const cleanId = String(storeId).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${REGISTERED_USERS_KEY}_${cleanId}`;
+}
+
+export function getRegisteredUsers(storeId = null) {
   const removedDefaults = new Set(['maulik', 'rosa', 'daniel', 'carlos', 'priya', 'kevin', 'dana', 'luis']);
+  const scopedKey = getStoreUsersStorageKey(storeId);
   try {
-    const raw = localStorage.getItem(REGISTERED_USERS_KEY);
+    const raw = localStorage.getItem(scopedKey);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
         let changed = false;
-        const cleaned = parsed.filter(u => !removedDefaults.has((u.signInName || '').toLowerCase()));
+        const cleaned = parsed.filter(u => {
+          const sName = (u?.signInName || '').toLowerCase();
+          if (removedDefaults.has(sName)) return false;
+          if (storeId && isPlatformAdmin(u)) return false;
+          return !storeId || !u.storeId || u.storeId === storeId;
+        });
         cleaned.forEach(u => {
           const sName = (u.signInName || '').toLowerCase();
           const isAmigo = sName === 'amigo' || sName === 'admin' || sName === 'master';
-          if (!isAmigo && (!u.storeId || u.storeId === 'store_amigo')) {
+          if (storeId) {
+            if (!u.storeId) {
+              u.storeId = storeId;
+              changed = true;
+            }
+          } else if (!isAmigo && (!u.storeId || u.storeId === 'store_amigo')) {
             const cleanId = sName.replace(/[^a-z0-9_]/g, '_');
             u.storeId = `store_${cleanId}`;
             u.storeName = `${u.name || cleanId.toUpperCase()} Store`;
@@ -124,24 +141,40 @@ export function getRegisteredUsers() {
           }
         });
         if (changed) {
-          saveRegisteredUsers(cleaned);
+          saveRegisteredUsers(cleaned, storeId);
         }
-        if (cleaned.length > 0) {
+        if (cleaned.length > 0 || storeId) {
           return cleaned;
         }
       }
+    }
+    if (storeId) {
+      // Partitioned lazy seed for this store only (never pull platform admins or another store's staff)
+      const legacyRaw = localStorage.getItem(REGISTERED_USERS_KEY);
+      const sourceList = legacyRaw ? JSON.parse(legacyRaw) : REFERENCE_MODERN_SETTINGS_PEOPLE;
+      const scopedSeed = Array.isArray(sourceList)
+        ? sourceList.filter(u => u && !isPlatformAdmin(u) && !removedDefaults.has((u.signInName || '').toLowerCase()) && (u.storeId === storeId || (!u.storeId && storeId === 'store_amigo')))
+            .map(u => ({ ...u, storeId }))
+        : [];
+      saveRegisteredUsers(scopedSeed, storeId);
+      return scopedSeed;
     }
   } catch (e) {
     console.warn('Error reading registered users DB:', e);
   }
   const initial = JSON.parse(JSON.stringify(REFERENCE_MODERN_SETTINGS_PEOPLE));
-  saveRegisteredUsers(initial);
+  saveRegisteredUsers(initial, storeId);
   return initial;
 }
 
-export function saveRegisteredUsers(users) {
+export function saveRegisteredUsers(users, storeId = null) {
   try {
-    localStorage.setItem(REGISTERED_USERS_KEY, JSON.stringify(users));
+    const cleanUsers = Array.isArray(users)
+      ? (storeId
+          ? users.filter(u => u && !isPlatformAdmin(u) && (!u.storeId || u.storeId === storeId)).map(u => ({ ...u, storeId }))
+          : users)
+      : [];
+    localStorage.setItem(getStoreUsersStorageKey(storeId), JSON.stringify(cleanUsers));
   } catch (e) {
     console.error('Failed to save registered users DB:', e);
   }
@@ -323,18 +356,22 @@ export function authenticateOrRegisterUser(username, password, state) {
 
 export function getAllAuthUsers(state) {
   const map = new Map();
-  // 1. Registered users database (persistent across accounts)
-  const registered = getRegisteredUsers();
+  const targetStoreId = state?.storeId || null;
+  // 1. Registered users database (scoped to current store when present)
+  const registered = getRegisteredUsers(targetStoreId);
   registered.forEach(u => {
-    if (u && u.signInName) {
+    if (u && u.signInName && (!targetStoreId || !u.storeId || u.storeId === targetStoreId)) {
       map.set(u.signInName.toLowerCase(), { ...u });
     }
   });
 
-  // 2. Base modern settings people fallback
+  // 2. Base modern settings people fallback (store-scoped, preserving admin separation)
   REFERENCE_MODERN_SETTINGS_PEOPLE.forEach(u => {
-    if (!map.has(u.signInName.toLowerCase())) {
-      map.set(u.signInName.toLowerCase(), { ...u });
+    const uKey = u.signInName.toLowerCase();
+    if (targetStoreId && isPlatformAdmin(u) && targetStoreId !== 'store_admin') return;
+    if (targetStoreId && u.storeId && u.storeId !== targetStoreId) return;
+    if (!map.has(uKey)) {
+      map.set(uKey, { ...u });
     }
   });
 

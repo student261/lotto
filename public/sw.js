@@ -2,10 +2,17 @@
 // Jackpotlo Pro - Production Service Worker (PWA & Offline SPA Resilience)
 // ============================================================================
 
-const CACHE_NAME = 'lottotrack-pro-v10';
+const CACHE_NAME = 'lottotrack-pro-v11';
 const PRECACHE_SHELL = ['/', '/app/', '/manifest.json'];
 // Two HTML shells: the POS under /app (and /admin), the marketing + sign-in site everywhere else
 const shellKeyFor = pathname => (/^\/(app|admin)(\/|$)/.test(pathname) ? '/app/' : '/');
+
+// Allow active clients to force-promote a waiting worker during updates
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
 
 // 1. Install Event: Precache the SPA app shell and activate immediately
 self.addEventListener('install', event => {
@@ -57,10 +64,10 @@ self.addEventListener('fetch', event => {
   }
 
   // --------------------------------------------------------------------------
-  // Rule C: Never intercept or cache backend API calls (/api/*)
-  // Ensures authenticated tokens, database responses & health checks are real-time
+  // Rule C: Never intercept or cache backend API calls (/api/*) or live build manifest
+  // Ensures authenticated tokens, database responses, health & version checks are real-time
   // --------------------------------------------------------------------------
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname === '/version.json' || url.pathname === '/sw.js') {
     return; // Pass through directly to Netlify proxy / Enzonic backend
   }
 
@@ -85,9 +92,9 @@ self.addEventListener('fetch', event => {
   // --------------------------------------------------------------------------
   if (request.mode === 'navigate' || request.destination === 'document') {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: 'no-store' }))
         .then(response => {
-          // If we received a valid 200 response, clone and update /index.html cache
+          // If we received a valid 200 response, clone and update shell cache
           if (response && response.status === 200) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then(c => c.put(shellKeyFor(url.pathname), clone)).catch(() => {});
@@ -129,23 +136,9 @@ self.addEventListener('fetch', event => {
         const cached = await caches.match(request);
         if (cached) return cached;
 
-        // Guaranteed valid fallback Response (Never 503 or undefined)
-        const path = url.pathname.toLowerCase();
-        if (path.endsWith('.js') || path.endsWith('.mjs')) {
-          return new Response('/* offline fallback */', {
-            status: 200,
-            headers: { 'Content-Type': 'application/javascript; charset=utf-8' }
-          });
-        }
-        if (path.endsWith('.css')) {
-          return new Response('/* offline fallback */', {
-            status: 200,
-            headers: { 'Content-Type': 'text/css; charset=utf-8' }
-          });
-        }
         return new Response('', {
-          status: 404,
-          statusText: 'Not Found'
+          status: 503,
+          statusText: 'Service Unavailable'
         });
       })
   );

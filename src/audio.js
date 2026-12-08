@@ -128,11 +128,11 @@ class SoundFX {
 
 export const sfx = new SoundFX();
 
-function formatVoiceCountSentence(count, singularNoun, pluralNoun) {
+function formatVoiceCountPhrase(count, singularNoun, pluralNoun) {
   const n = Math.max(0, Number(count) || 0);
-  if (n === 0) return `There are zero ${pluralNoun}.`;
-  if (n === 1) return `There is 1 ${singularNoun}.`;
-  return `There are ${n} ${pluralNoun}.`;
+  if (n === 0) return `zero ${pluralNoun}`;
+  if (n === 1) return `1 ${singularNoun}`;
+  return `${n} ${pluralNoun}`;
 }
 
 // -------------------------------------------------------------
@@ -219,12 +219,12 @@ class VoiceGuide {
     this.speak("Ticket", 1.0);
   }
 
-  speakEmptySlotCheck(activations, emptySlots, unscannedBoxes = 0) {
+  speakEmptySlotCheck(activations, emptySlots, _unscannedBoxes = 0) {
     // Queue three separate utterances so TTS engines pause naturally and never run counts together.
     this.speak([
-      formatVoiceCountSentence(activations, 'activation', 'activations'),
-      formatVoiceCountSentence(emptySlots, 'empty rack box', 'empty rack boxes'),
-      formatVoiceCountSentence(unscannedBoxes, 'unscanned box', 'unscanned boxes')
+      `You have ${formatVoiceCountPhrase(activations, 'activation', 'activations')},`,
+      `and ${formatVoiceCountPhrase(emptySlots, 'empty slot', 'empty slots')}.`,
+      'And please check the number of unscanned tickets.'
     ], 0.94);
   }
 

@@ -394,6 +394,17 @@ export function disambiguateContinuousLayout({ digits, knownPackSize = null, exp
   return !knownPackSize && tixA >= 150 && tixB <= 30;
 }
 
+function isValidGs1RetailDigits(digits) {
+  const s = String(digits || '').replace(/\D/g, '');
+  if (![8, 12, 13].includes(s.length)) return false;
+  let sum = 0;
+  for (let i = s.length - 2, pos = 0; i >= 0; i--, pos++) {
+    const n = parseInt(s[i], 10);
+    sum += (pos % 2 === 0) ? n * 3 : n;
+  }
+  return ((10 - (sum % 10)) % 10) === parseInt(s[s.length - 1], 10);
+}
+
 /**
  * Dedicated SCEL POS Barcode Parser Adapter.
  * Adapts SCEL ticket parsing to match the standard POS parser contract.
@@ -481,6 +492,17 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
         ticketString = digitsOnly.slice(11, 14);
       }
 
+      if (digitsOnly.length === 17 && knownPackSize != null && !isNaN(secInt) && secInt >= knownPackSize) {
+        return {
+          isValid: false,
+          jurisdiction: 'SC',
+          isNonLotteryBarcode: true,
+          isRetailProduct: false,
+          error: `Security PIN #${secInt} out of roll range (0 to ${knownPackSize - 1})`,
+          raw
+        };
+      }
+
       if (parenSuffix) {
         rawSuffix = `(${parenSuffix})`;
       } else if (digitsOnly.length === 17) {
@@ -500,6 +522,20 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
         basePackNumber: null,
         ticketNumber: null,
         error: `SCEL game/product UPC (${digitsOnly}) does not identify a physical pack or ticket.`,
+        raw
+      };
+    } else if (isValidGs1RetailDigits(digitsOnly)) {
+      return {
+        isValid: false,
+        jurisdiction: 'SC',
+        isNonLotteryBarcode: true,
+        isRetailProduct: true,
+        isPackBarcode: false,
+        gameNumber: null,
+        packNumber: null,
+        basePackNumber: null,
+        ticketNumber: null,
+        error: `Retail UPC/EAN barcode (${digitsOnly}) is not a South Carolina lottery ticket.`,
         raw
       };
     } else {
@@ -724,9 +760,9 @@ export function resolveStrictStoreJurisdiction({ storeId = null, explicitJurisdi
     };
   }
 
-  let resolvedJur = parseStrictJurisdictionCode(explicitJurisdiction);
+  let resolvedJur = null;
   let stateCode = null;
-  if (!resolvedJur && cleanSid && Array.isArray(storesList)) {
+  if (cleanSid && Array.isArray(storesList)) {
     const found = storesList.find(s => s && (s.storeId === cleanSid || s.id === cleanSid));
     if (found) {
       resolvedJur = parseStrictJurisdictionCode(found.lotteryJurisdiction);
@@ -734,6 +770,9 @@ export function resolveStrictStoreJurisdiction({ storeId = null, explicitJurisdi
         stateCode = found.lotteryState.trim().toUpperCase();
       }
     }
+  }
+  if (!resolvedJur) {
+    resolvedJur = parseStrictJurisdictionCode(explicitJurisdiction);
   }
 
   if (resolvedJur) {
@@ -794,7 +833,8 @@ export function formatSouthCarolinaPackNumber(packOrItem, fallback = '') {
   const raw = (typeof packOrItem === 'object')
     ? (packOrItem.basePackNumber || packOrItem.packNumber || packOrItem.pack || packOrItem.canonicalPack || '')
     : packOrItem;
-  const s = String(raw || '').trim();
+  const rawStr = String(raw || '').trim();
+  const s = (stripScannerPrefix(rawStr) || rawStr).trim();
   if (!s || s === '---' || s === '—') return s || fallback;
   const four = s.match(/^\d{3,5}[-_/\s.:]+(\d{6})[-_/\s.:]+\d/);
   if (four) return four[1];
@@ -802,7 +842,10 @@ export function formatSouthCarolinaPackNumber(packOrItem, fallback = '') {
   if (packCheck) return packCheck[1];
   const digits = s.replace(/[^0-9]/g, '');
   if (digits.length === 6) return digits;
-  if (digits.length >= 14) return digits.slice(4, 10);
+  if (digits.length >= 14) {
+    const cleanDigits = (digits.length >= 16 && digits.startsWith('00')) ? stripLeadingZeroPadding(digits) : digits;
+    if (cleanDigits.length >= 14) return cleanDigits.slice(4, 10);
+  }
   if (/^\d{7}$/.test(digits)) return digits.slice(0, 6);
   return s;
 }

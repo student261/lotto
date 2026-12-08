@@ -591,6 +591,56 @@ function buildReportFinancialSummary({
  * If live sales exist in state, calculates dynamic sales; otherwise renders the reference dataset.
  * Supports toggling empty boxes visibility.
  */
+function computeSameDaySoldOutLifecycle(record, shiftsList, boxNum, state, engine, jur) {
+  const samePackPred = (s) => Number(s?.boxNumber) === boxNum && s.packNumber && (
+    engine.ok
+      ? matchStoreLotteryPack(s, record, state?.customGames, jur, state?.storeId)
+      : isStrictPackCollision(s, record, state?.customGames, null)
+  );
+  const firstShiftWithPack = (shiftsList || []).find(h => (h.slotsSnapshot || []).some(samePackPred));
+  const firstSlot = firstShiftWithPack ? (firstShiftWithPack.slotsSnapshot || []).find(samePackPred) : null;
+  const resolvedCountdown = typeof record.isCountdown === 'boolean'
+    ? record.isCountdown
+    : (firstSlot && typeof firstSlot.isCountdown === 'boolean'
+      ? firstSlot.isCountdown
+      : (firstSlot && typeof firstSlot.startTicket === 'number' && typeof record.startTicket === 'number' && firstSlot.startTicket !== record.startTicket
+        ? firstSlot.startTicket > record.startTicket
+        : false));
+  const packSize = Number(resolvePackSizeForRecord(record, state?.customGames, jur) || 100);
+  let priorSoldSamePack = 0;
+  if (!record.isReturned) {
+    for (const h of (shiftsList || [])) {
+      if ((h.soldOutSnapshot || []).some(samePackPred)) break;
+      const prevActive = (h.slotsSnapshot || []).find(s => samePackPred(s) && isBoxActive(s));
+      if (!prevActive) continue;
+      const prevStart = Number(prevActive.startTicket ?? 0);
+      const spStart = Number(record.startTicket ?? 0);
+      const progressed = resolvedCountdown ? (prevStart > spStart) : (prevStart < spStart);
+      if (progressed) {
+        const pSold = prevActive.ticketsSold !== undefined ? Number(prevActive.ticketsSold) : calculateSlotSoldTickets(prevActive);
+        if (pSold > 0) priorSoldSamePack += pSold;
+      }
+    }
+  }
+  const baseSoldRaw = record.ticketsSold !== undefined && record.ticketsSold !== null
+    ? Number(record.ticketsSold)
+    : calculateSoldOutRecordTickets({ ...record, isCountdown: resolvedCountdown });
+  const totalPackSold = record.isReturned
+    ? baseSoldRaw + priorSoldSamePack
+    : Math.min(packSize, baseSoldRaw + priorSoldSamePack);
+  const price = Number(record.price) || 1;
+  const sTotal = totalPackSold * price;
+  const openPos = (priorSoldSamePack > 0 && firstSlot && typeof firstSlot.startTicket === 'number')
+    ? firstSlot.startTicket
+    : (record.startTicket || 0);
+  const closePos = (record.closeTicket !== undefined && record.closeTicket !== null)
+    ? record.closeTicket
+    : (record.currentTicket !== undefined && record.currentTicket !== null
+      ? record.currentTicket
+      : (resolvedCountdown ? 0 : ((record.startTicket || 0) + baseSoldRaw)));
+  return { sold: totalPackSold, total: sTotal, price, openPos, closePos, packSize, isCountdown: resolvedCountdown };
+}
+
 export function getScreenDayReportData(state, options = {}) {
   const { showEmptyBoxes = true, forceSample = false } = options;
   const targetDate = options.date || options.targetDate || null;
@@ -765,43 +815,14 @@ export function getScreenDayReportData(state, options = {}) {
 
         // 1. Sold-out / returned packs in this box on this date (include prior same-day shift active sales before sellout)
         soldPacks.forEach(sp => {
-          const samePackPred = (s) => Number(s?.boxNumber) === b && s.packNumber && (
-            histEng.ok
-              ? matchStoreLotteryPack(s, sp, state?.customGames, histJur, state?.storeId)
-              : isStrictPackCollision(s, sp, state?.customGames, null)
-          );
-          const firstShiftWithPack = shiftsOnDate.find(h => (h.slotsSnapshot || []).some(samePackPred));
-          const firstSlot = firstShiftWithPack ? (firstShiftWithPack.slotsSnapshot || []).find(samePackPred) : null;
-          let priorSoldSamePack = 0;
-          if (!sp.isReturned) {
-            for (const h of shiftsOnDate) {
-              if ((h.soldOutSnapshot || []).some(samePackPred)) break;
-              const prevActive = (h.slotsSnapshot || []).find(s => samePackPred(s) && isBoxActive(s));
-              if (prevActive && (Number(prevActive.startTicket ?? 0) < Number(sp.startTicket ?? 0) || (sp.isCountdown && Number(prevActive.startTicket ?? 0) > Number(sp.startTicket ?? 0)))) {
-                const pSold = prevActive.ticketsSold !== undefined ? Number(prevActive.ticketsSold) : calculateSlotSoldTickets(prevActive);
-                if (pSold > 0) priorSoldSamePack += pSold;
-              }
-            }
-          }
-          const baseSold = calculateSoldOutRecordTickets(sp);
-          const sSold = baseSold + priorSoldSamePack;
-          const price = Number(sp.price) || 1;
-          const sTotal = (sp.salesAmount !== undefined ? Number(sp.salesAmount) : (baseSold * price)) + (priorSoldSamePack * price);
+          const life = computeSameDaySoldOutLifecycle(sp, shiftsOnDate, b, state, histEng, histJur);
+          totalTickets += life.sold;
+          totalInstantSales += life.total;
 
-          totalTickets += sSold;
-          totalInstantSales += sTotal;
-
-          const pEntry = priceMap.get(price) || { count: 0, total: 0 };
-          pEntry.count += sSold;
-          pEntry.total += sTotal;
-          priceMap.set(price, pEntry);
-
-          const openPos = (priorSoldSamePack > 0 && firstSlot && typeof firstSlot.startTicket === 'number')
-            ? firstSlot.startTicket
-            : (sp.startTicket || 0);
-          const closePos = (sp.closeTicket !== undefined && sp.closeTicket !== null)
-            ? sp.closeTicket
-            : (sp.isCountdown ? 0 : ((sp.startTicket || 0) + baseSold));
+          const pEntry = priceMap.get(life.price) || { count: 0, total: 0 };
+          pEntry.count += life.sold;
+          pEntry.total += life.total;
+          priceMap.set(life.price, pEntry);
 
           const gTitle = sp.gameName || 'Scratch-off';
           boxes.push({
@@ -810,15 +831,15 @@ export function getScreenDayReportData(state, options = {}) {
             gameNumber: sp.barcodePrefix || '',
             game: gTitle,
             name: gTitle,
-            open: String(openPos).padStart(3, '0'),
-            close: String(closePos).padStart(3, '0'),
-            sold: sSold,
-            soldLabel: sp.isReturned ? 'RETURNED' : (sSold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT'),
+            open: String(life.openPos).padStart(3, '0'),
+            close: String(life.closePos).padStart(3, '0'),
+            sold: life.sold,
+            soldLabel: sp.isReturned ? 'RETURNED' : (life.sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT'),
             highlight: sp.isReturned ? 'purple' : 'red',
-            price,
-            total: sTotal,
-            packSize: resolvePackSizeForRecord(sp, state?.customGames, histJur),
-            ...(typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : {}),
+            price: life.price,
+            total: life.total,
+            packSize: life.packSize,
+            ...(typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown }),
             isSoldOut: !sp.isReturned,
             isReturned: Boolean(sp.isReturned)
           });
@@ -837,15 +858,13 @@ export function getScreenDayReportData(state, options = {}) {
             storesList: state?.storesList || []
           }))
         ) {
-          const sSold = latestSlotForBox.ticketsSold !== undefined ? Number(latestSlotForBox.ticketsSold) : calculateSlotSoldTickets(latestSlotForBox);
-          const price = Number(latestSlotForBox.price) || 1;
-          const sTotal = sSold * price;
-          totalTickets += sSold;
-          totalInstantSales += sTotal;
-          const pEntry = priceMap.get(price) || { count: 0, total: 0 };
-          pEntry.count += sSold;
-          pEntry.total += sTotal;
-          priceMap.set(price, pEntry);
+          const life = computeSameDaySoldOutLifecycle(latestSlotForBox, shiftsOnDate, b, state, histEng, histJur);
+          totalTickets += life.sold;
+          totalInstantSales += life.total;
+          const pEntry = priceMap.get(life.price) || { count: 0, total: 0 };
+          pEntry.count += life.sold;
+          pEntry.total += life.total;
+          priceMap.set(life.price, pEntry);
           soldOutCount++;
           if (soldOutBox === '-') soldOutBox = `Box ${b}`;
           const gTitle = latestSlotForBox.gameName || 'Scratch-off';
@@ -855,13 +874,14 @@ export function getScreenDayReportData(state, options = {}) {
             gameNumber: latestSlotForBox.barcodePrefix || '',
             game: gTitle,
             name: gTitle,
-            open: String(latestSlotForBox.startTicket || 0).padStart(3, '0'),
-            close: String(latestSlotForBox.currentTicket ?? latestSlotForBox.packSize ?? 0).padStart(3, '0'),
-            sold: sSold,
-            soldLabel: sSold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT',
+            open: String(life.openPos).padStart(3, '0'),
+            close: String(life.closePos).padStart(3, '0'),
+            sold: life.sold,
+            soldLabel: life.sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT',
             highlight: 'red',
-            price,
-            total: sTotal,
+            price: life.price,
+            total: life.total,
+            packSize: life.packSize,
             isSoldOut: true
           });
           boxHasRows = true;
@@ -1189,43 +1209,14 @@ export function getScreenDayReportData(state, options = {}) {
     // 1. Include any packs that sold out or were returned in this box today (include prior same-day shift active sales before sellout)
     if (soldPacks.length > 0) {
       soldPacks.forEach(sp => {
-        const samePackPred = (s) => Number(s?.boxNumber) === b && s.packNumber && (
-          reportEng.ok
-            ? matchStoreLotteryPack(s, sp, state?.customGames, reportJur, state?.storeId)
-            : isStrictPackCollision(s, sp, state?.customGames, null)
-        );
-        const firstShiftWithPack = todayPastShifts.find(h => (h.slotsSnapshot || []).some(samePackPred));
-        const firstSlot = firstShiftWithPack ? (firstShiftWithPack.slotsSnapshot || []).find(samePackPred) : null;
-        let priorSoldSamePack = 0;
-        if (!sp.isReturned) {
-          for (const h of todayPastShifts) {
-            if ((h.soldOutSnapshot || []).some(samePackPred)) break;
-            const prevActive = (h.slotsSnapshot || []).find(s => samePackPred(s) && isBoxActive(s));
-            if (prevActive && (Number(prevActive.startTicket ?? 0) < Number(sp.startTicket ?? 0) || (sp.isCountdown && Number(prevActive.startTicket ?? 0) > Number(sp.startTicket ?? 0)))) {
-              const pSold = prevActive.ticketsSold !== undefined ? Number(prevActive.ticketsSold) : calculateSlotSoldTickets(prevActive);
-              if (pSold > 0) priorSoldSamePack += pSold;
-            }
-          }
-        }
-        const baseSold = calculateSoldOutRecordTickets(sp);
-        const sSold = baseSold + priorSoldSamePack;
-        const price = Number(sp.price) || 1;
-        const sTotal = (sp.salesAmount !== undefined ? Number(sp.salesAmount) : (baseSold * price)) + (priorSoldSamePack * price);
+        const life = computeSameDaySoldOutLifecycle(sp, aggregateDay ? todayPastShifts : [], b, state, reportEng, reportJur);
+        totalTickets += life.sold;
+        totalInstantSales += life.total;
 
-        totalTickets += sSold;
-        totalInstantSales += sTotal;
-
-        const pEntry = priceMap.get(price) || { count: 0, total: 0 };
-        pEntry.count += sSold;
-        pEntry.total += sTotal;
-        priceMap.set(price, pEntry);
-
-        const openPos = (priorSoldSamePack > 0 && firstSlot && typeof firstSlot.startTicket === 'number')
-          ? firstSlot.startTicket
-          : (sp.startTicket || 0);
-        const closePos = (sp.closeTicket !== undefined && sp.closeTicket !== null)
-          ? sp.closeTicket
-          : (sp.isCountdown ? 0 : ((sp.startTicket || 0) + baseSold));
+        const pEntry = priceMap.get(life.price) || { count: 0, total: 0 };
+        pEntry.count += life.sold;
+        pEntry.total += life.total;
+        priceMap.set(life.price, pEntry);
 
         const gTitle = sp.gameName || 'Scratch-off';
         boxes.push({
@@ -1234,15 +1225,15 @@ export function getScreenDayReportData(state, options = {}) {
           gameNumber: sp.barcodePrefix || '',
           game: gTitle,
           name: gTitle,
-          open: String(openPos).padStart(3, '0'),
-          close: String(closePos).padStart(3, '0'),
-          sold: sSold,
-          soldLabel: sp.isReturned ? 'RETURNED' : (sSold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT'),
+          open: String(life.openPos).padStart(3, '0'),
+          close: String(life.closePos).padStart(3, '0'),
+          sold: life.sold,
+          soldLabel: sp.isReturned ? 'RETURNED' : (life.sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT'),
           highlight: sp.isReturned ? 'purple' : 'red',
-          price,
-          total: sTotal,
-          packSize: resolvePackSizeForRecord(sp, state?.customGames, reportJur),
-          ...(typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : {}),
+          price: life.price,
+          total: life.total,
+          packSize: life.packSize,
+          ...(typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown }),
           isSoldOut: !sp.isReturned,
           isReturned: Boolean(sp.isReturned)
         });
@@ -1258,15 +1249,13 @@ export function getScreenDayReportData(state, options = {}) {
       storesList: state?.storesList || []
     })) : false;
     if (isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !alreadyInSoldPacks) {
-      const sSold = slot.ticketsSold !== undefined ? Number(slot.ticketsSold) : calculateSlotSoldTickets(slot);
-      const price = Number(slot.price) || 1;
-      const sTotal = sSold * price;
-      totalTickets += sSold;
-      totalInstantSales += sTotal;
-      const pEntry = priceMap.get(price) || { count: 0, total: 0 };
-      pEntry.count += sSold;
-      pEntry.total += sTotal;
-      priceMap.set(price, pEntry);
+      const life = computeSameDaySoldOutLifecycle(slot, aggregateDay ? todayPastShifts : [], b, state, reportEng, reportJur);
+      totalTickets += life.sold;
+      totalInstantSales += life.total;
+      const pEntry = priceMap.get(life.price) || { count: 0, total: 0 };
+      pEntry.count += life.sold;
+      pEntry.total += life.total;
+      priceMap.set(life.price, pEntry);
       soldOutCount++;
       if (soldOutBox === '-') soldOutBox = `Box ${b}`;
       const gTitle = slot.gameName || 'Scratch-off';
@@ -1276,13 +1265,14 @@ export function getScreenDayReportData(state, options = {}) {
         gameNumber: slot.barcodePrefix || '',
         game: gTitle,
         name: gTitle,
-        open: String(slot.startTicket || 0).padStart(3, '0'),
-        close: String(slot.currentTicket ?? slot.packSize ?? 0).padStart(3, '0'),
-        sold: sSold,
-        soldLabel: sSold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT',
+        open: String(life.openPos).padStart(3, '0'),
+        close: String(life.closePos).padStart(3, '0'),
+        sold: life.sold,
+        soldLabel: life.sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT',
         highlight: 'red',
-        price,
-        total: sTotal,
+        price: life.price,
+        total: life.total,
+        packSize: life.packSize,
         isSoldOut: true
       });
       boxHasRows = true;
@@ -1312,6 +1302,7 @@ export function getScreenDayReportData(state, options = {}) {
         ...slot,
         startTicket: openTix,
         currentTicket: closeTix,
+        ...(aggregateDay && openTix !== slot.startTicket ? { packCumulativeSoldBase: 0 } : {}),
         packSize: resolvePackSizeForRecord(slot, state?.customGames, reportJur)
       });
       const price = Number(slot.price) || 1;

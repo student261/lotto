@@ -1744,8 +1744,8 @@
       <!-- SIDEBAR FOOTER: Cloud Sync, Dark Mode, Clerk Pill & Sign Out -->
       <div class="sidebar-footer">
         <div class="sidebar-sync-pill" id="sidebarSyncPill" title="Cloud Sync Status">
-          <span class="sync-icon">☁️</span>
-          <span class="sync-text">Synced &middot; 3:12 PM</span>
+          <span class="sync-icon">🔄</span>
+          <span class="sync-text">Checking sync...</span>
         </div>
 
         <button type="button" class="sidebar-action-btn" id="themeToggleBtn" title="Switch Light/Dark Mode">
@@ -9850,8 +9850,34 @@
             });
           }
         } else {
+          let refreshingForUpdate = false;
+          navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (refreshingForUpdate) return;
+            const curStatus = window.state?.shiftStatus;
+            const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
+            if (curStatus === 'SCANNING_END_SHIFT' || window.state?.isUpdatingInventory || hasOpenDialog) return;
+            refreshingForUpdate = true;
+            window.location.reload();
+          });
+
           navigator.serviceWorker.register('/sw.js')
-            .then(reg => console.log('SW registered:', reg.scope))
+            .then(reg => {
+              console.log('SW registered:', reg.scope);
+              const checkForSwUpdate = () => reg.update().catch(() => {});
+              setTimeout(checkForSwUpdate, 5000);
+              window.addEventListener('focus', checkForSwUpdate);
+              setInterval(checkForSwUpdate, 60000);
+              if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              reg.addEventListener('updatefound', () => {
+                const nw = reg.installing;
+                if (!nw) return;
+                nw.addEventListener('statechange', () => {
+                  if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+                    nw.postMessage({ type: 'SKIP_WAITING' });
+                  }
+                });
+              });
+            })
             .catch(err => console.log('SW registration failed:', err));
         }
       });

@@ -81,23 +81,234 @@ function notifyListeners() {
 export async function checkMySQLStatus() {
   try {
     const res = await fetch('/api/db-status', { signal: AbortSignal.timeout(3000) });
-    if (res.ok) {
-      const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (res.ok && data) {
       isConnected = Boolean(data.connected);
       dbInfo = {
-        database: data.database || 'lotto_pos',
+        database: data.database || 'jackpotlo',
         host: data.host || 'localhost',
         port: data.port || 3306,
         error: data.error || null
       };
     } else {
       isConnected = false;
+      dbInfo = {
+        ...dbInfo,
+        error: data?.error || data?.message || `HTTP ${res.status}`
+      };
     }
   } catch (err) {
     isConnected = false;
+    dbInfo = { ...dbInfo, error: err?.message || 'Backend unreachable' };
   }
   notifyListeners();
   return isConnected;
+}
+
+function cleanQueueStoreId(storeId) {
+  return String(storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo') || 'store_amigo')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+const LEGACY_PENDING_REPORTS_KEY = 'lotto_pending_reports_v1';
+const LEGACY_PENDING_SCANS_KEY = 'lotto_pending_scans_v1';
+
+function getPendingReportsKey(storeId) { return `lotto_pending_reports_v2_${cleanQueueStoreId(storeId)}`; }
+function getPendingScansKey(storeId) { return `lotto_pending_scans_v2_${cleanQueueStoreId(storeId)}`; }
+function getPendingInventoryKey(storeId) { return `lotto_pending_inventory_v2_${cleanQueueStoreId(storeId)}`; }
+function getFailedSyncKey(storeId) { return `lotto_failed_sync_items_v2_${cleanQueueStoreId(storeId)}`; }
+
+function readJsonList(key) {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeJsonList(key, items, maxLen = 250) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!items || items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(items.slice(-maxLen)));
+    }
+  } catch (_) { }
+}
+
+// One-time partition of any legacy global v1 queue items so Store B never sends Store A's items
+function migrateLegacyQueueForStore(legacyKey, targetKey, storeId) {
+  if (typeof localStorage === 'undefined') return;
+  const legacyItems = readJsonList(legacyKey);
+  if (legacyItems.length === 0) return;
+  const cleanTarget = cleanQueueStoreId(storeId);
+  const forThisStore = [];
+  const otherStores = [];
+  for (const item of legacyItems) {
+    const itemSid = cleanQueueStoreId(item?.storeId || item?.payload?.storeId || 'store_amigo');
+    if (itemSid === cleanTarget) {
+      forThisStore.push({
+        ...item,
+        storeId: storeId || itemSid,
+        queueId: item.queueId || `mig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      });
+    } else {
+      otherStores.push(item);
+    }
+  }
+  if (forThisStore.length > 0) {
+    const cur = readJsonList(targetKey);
+    writeJsonList(targetKey, [...cur, ...forThisStore]);
+    writeJsonList(legacyKey, otherStores);
+  }
+}
+
+function readStoreQueue(keyFn, legacyKey, storeId) {
+  const sid = storeId || cleanQueueStoreId(null);
+  const key = keyFn(sid);
+  if (legacyKey) migrateLegacyQueueForStore(legacyKey, key, sid);
+  return readJsonList(key);
+}
+
+function queueStoreItem(keyFn, storeId, item) {
+  const sid = storeId || cleanQueueStoreId(null);
+  const key = keyFn(sid);
+  const list = readJsonList(key);
+  const queueId = item.queueId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  if (item.dedupKey && list.some(x => x?.dedupKey === item.dedupKey)) return queueId;
+  list.push({ ...item, storeId: sid, queueId, queuedAt: new Date().toISOString() });
+  writeJsonList(key, list);
+  return queueId;
+}
+
+function removeQueueIdsAtomically(keyFn, storeId, removeIds) {
+  if (!removeIds || removeIds.size === 0) return;
+  const sid = storeId || cleanQueueStoreId(null);
+  const key = keyFn(sid);
+  const latest = readJsonList(key);
+  const remaining = latest.filter(x => !x?.queueId || !removeIds.has(x.queueId));
+  writeJsonList(key, remaining);
+}
+
+function recordFailedSyncItem(storeId, item, status, errorData, errMsg) {
+  const sid = storeId || cleanQueueStoreId(null);
+  const key = getFailedSyncKey(sid);
+  const list = readJsonList(key);
+  const code = errorData?.code || `HTTP_${status || 'ERR'}`;
+  list.push({
+    queueId: item?.queueId || `fail_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    storeId: sid,
+    kind: item?.kind || item?.type || 'sync',
+    httpStatus: status || null,
+    code,
+    error: errMsg || errorData?.message || errorData?.error || 'Permanent server rejection',
+    failedAt: new Date().toISOString(),
+    payload: item?.payload || item
+  });
+  writeJsonList(key, list, 100);
+}
+
+export function getPendingOfflineCounts(targetStoreId = null) {
+  const sid = targetStoreId || cleanQueueStoreId(null);
+  const reports = readStoreQueue(getPendingReportsKey, LEGACY_PENDING_REPORTS_KEY, sid).length;
+  const scans = readStoreQueue(getPendingScansKey, LEGACY_PENDING_SCANS_KEY, sid).length;
+  const inventory = readStoreQueue(getPendingInventoryKey, null, sid).length;
+  const failed = readStoreQueue(getFailedSyncKey, null, sid).length;
+  return { reports, scans, inventory, failed, totalPending: reports + scans + inventory };
+}
+
+export function getFailedSyncItems(targetStoreId = null) {
+  const sid = targetStoreId || cleanQueueStoreId(null);
+  return readStoreQueue(getFailedSyncKey, null, sid);
+}
+
+async function classifyFailureResponse(res, storeId) {
+  const status = res?.status || 0;
+  const errData = await res.clone().json().catch(() => null);
+  const code = errData?.code || '';
+  const msg = errData?.message || errData?.error || `HTTP ${status}`;
+  if (status === 401 || code === 'AUTH_REQUIRED') {
+    return { retryable: true, authRequired: true, permanent: false, status, code, errData, msg };
+  }
+  if (status === 403) {
+    const handled = await handleStoreAccessForbidden(res);
+    const revocableAuth = handled || code === 'SESSION_REVOKED' || code === 'STORE_SUSPENDED' || code === 'SUBSCRIPTION_INACTIVE';
+    if (revocableAuth) {
+      return { retryable: true, authRequired: true, permanent: false, status, code, errData, msg };
+    }
+    return { retryable: false, authRequired: false, permanent: true, status, code, errData, msg };
+  }
+  if (status === 400 || status === 404 || status === 422) {
+    return { retryable: false, authRequired: false, permanent: true, status, code, errData, msg };
+  }
+  return { retryable: true, authRequired: false, permanent: false, status, code, errData, msg };
+}
+
+function emitSyncStatus(detail) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('lotto:sync-status', { detail }));
+  }
+}
+
+function ensureClientReportId(type, data, storeId) {
+  if (data.clientReportId) return data.clientReportId;
+  if (type === 'shift') {
+    data.clientReportId = data.id || `shift_${storeId}_${data.shiftNumber || 0}_${data.endedAt || data.startedAt || Date.now()}`;
+  } else {
+    data.clientReportId = `day_${storeId}_${data.reportDate || ''}_${Math.round((Number(data.totalSales) || 0) * 100)}_${Array.isArray(data.boxes) ? data.boxes.length : 0}`;
+  }
+  return data.clientReportId;
+}
+
+async function sendReportToServer(type, reportData, { isRetry = false, existingQueueId = null } = {}) {
+  const endpoint = type === 'day' ? '/api/save-day-report' : '/api/save-shift-report';
+  const storeId = reportData.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
+  const payload = { ...reportData, storeId };
+  payload.clientReportId = ensureClientReportId(type, payload, storeId);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'x-store-id': storeId }),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5000)
+    });
+    if (res.ok) {
+      const result = await res.json().catch(() => ({}));
+      if (result && result.persistedToDb === false) {
+        if (!isRetry) queueStoreItem(getPendingReportsKey, storeId, { kind: 'report', type, storeId, dedupKey: `${type}:${payload.clientReportId}`, payload });
+        emitSyncStatus({ status: 'pending', storeId, error: result.message || 'Database not yet confirmed' });
+        return { ok: false, retryable: true, permanent: false, error: result.message || 'Not persisted to MySQL' };
+      }
+      console.log(`✅ [MySQL] ${type === 'day' ? 'Daily' : 'Shift #' + (payload.shiftNumber || '')} report saved (ID: ${result.insertId || 'OK'})`);
+      emitSyncStatus({ status: 'synced', storeId });
+      return { ok: true, result };
+    }
+
+    const cls = await classifyFailureResponse(res, storeId);
+    if (cls.permanent) {
+      recordFailedSyncItem(storeId, { queueId: existingQueueId, kind: `${type}_report`, payload }, cls.status, cls.errData, cls.msg);
+      emitSyncStatus({ status: 'error', storeId, permanentFailure: true, error: cls.msg });
+      return { ok: false, retryable: false, permanent: true, status: cls.status, error: cls.msg };
+    }
+    if (!isRetry) {
+      queueStoreItem(getPendingReportsKey, storeId, { kind: 'report', type, storeId, dedupKey: `${type}:${payload.clientReportId}`, payload });
+    }
+    emitSyncStatus({ status: cls.authRequired ? 'error' : 'pending', storeId, error: cls.msg });
+    return { ok: false, retryable: true, permanent: false, authRequired: cls.authRequired, status: cls.status, error: cls.msg };
+  } catch (err) {
+    if (!isRetry) {
+      queueStoreItem(getPendingReportsKey, storeId, { kind: 'report', type, storeId, dedupKey: `${type}:${payload.clientReportId}`, payload });
+    }
+    const msg = err?.message || 'Network offline';
+    emitSyncStatus({ status: 'pending', storeId, error: msg });
+    console.warn(`⚠️ [MySQL] Could not save ${type} report (queued locally for ${storeId}):`, msg);
+    return { ok: false, retryable: true, permanent: false, error: msg };
+  }
 }
 
 /**
@@ -105,27 +316,8 @@ export async function checkMySQLStatus() {
  */
 export async function saveDayReportToDB(reportData) {
   if (!reportData) return false;
-  try {
-    const storeId = reportData.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
-    const res = await fetch('/api/save-day-report', {
-      method: 'POST',
-      headers: getAuthHeaders({ 'x-store-id': storeId }),
-      body: JSON.stringify({ ...reportData, storeId }),
-      signal: AbortSignal.timeout(5000)
-    });
-    if (res.status === 403) {
-      await handleStoreAccessForbidden(res);
-      return false;
-    }
-    if (res.ok) {
-      const result = await res.json();
-      console.log('✅ [MySQL] Daily report saved successfully to MySQL (ID: ' + (result.insertId || 'OK') + ')');
-      return true;
-    }
-  } catch (err) {
-    console.warn('⚠️ [MySQL] Could not save daily report to MySQL (Backend or DB offline). Data remains safe in local storage.');
-  }
-  return false;
+  const res = await sendReportToServer('day', reportData, { isRetry: false });
+  return Boolean(res?.ok);
 }
 
 /**
@@ -133,27 +325,8 @@ export async function saveDayReportToDB(reportData) {
  */
 export async function saveShiftReportToDB(shiftData) {
   if (!shiftData) return false;
-  try {
-    const storeId = shiftData.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
-    const res = await fetch('/api/save-shift-report', {
-      method: 'POST',
-      headers: getAuthHeaders({ 'x-store-id': storeId }),
-      body: JSON.stringify({ ...shiftData, storeId }),
-      signal: AbortSignal.timeout(5000)
-    });
-    if (res.status === 403) {
-      await handleStoreAccessForbidden(res);
-      return false;
-    }
-    if (res.ok) {
-      const result = await res.json();
-      console.log('✅ [MySQL] Shift #' + shiftData.shiftNumber + ' saved to MySQL database!');
-      return true;
-    }
-  } catch (err) {
-    console.warn('⚠️ [MySQL] Could not save shift to MySQL:', err.message);
-  }
-  return false;
+  const res = await sendReportToServer('shift', shiftData, { isRetry: false });
+  return Boolean(res?.ok);
 }
 
 // Identifies this browser so the server can tell its own back-to-back saves from another device's
@@ -171,8 +344,16 @@ export function getDeviceId() {
  * Full POS state backup sync to MySQL (Isolated per storeId)
  */
 let syncDebounceTimer = null;
+
+function persistSyncFlagsToLocal(state, storeId) {
+  try {
+    if (typeof localStorage === 'undefined' || !state || !storeId) return;
+    localStorage.setItem(`lotto_track_pos_data_v3_${storeId}`, JSON.stringify(state));
+  } catch (_) { }
+}
+
 export async function syncPOSStateToDB(state, immediate = false) {
-  if (!state) return { ok: false, offline: false, status: 400, error: 'Missing state' };
+  if (!state) return { ok: false, offline: false, persistedToDb: false, status: 400, error: 'Missing state' };
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
 
   const storeId = state.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
@@ -180,7 +361,10 @@ export async function syncPOSStateToDB(state, immediate = false) {
   const doSync = async () => {
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return { ok: false, offline: true, error: 'Browser offline' };
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
+        emitSyncStatus({ status: 'offline', storeId, error: 'Browser offline' });
+        return { ok: false, offline: true, persistedToDb: false, error: 'Browser offline' };
       }
       const headers = getAuthHeaders({ 'x-store-id': storeId });
       const body = JSON.stringify({ storeId, state, deviceId: getDeviceId() });
@@ -193,27 +377,61 @@ export async function syncPOSStateToDB(state, immediate = false) {
         signal: AbortSignal.timeout(15000)
       });
       if (res.status === 403) {
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
         await handleStoreAccessForbidden(res);
         const errData = await res.clone().json().catch(() => null);
-        return { ok: false, offline: false, status: 403, error: errData?.message || 'Store access denied' };
+        emitSyncStatus({ status: 'error', storeId, error: errData?.message || 'Store access denied' });
+        return { ok: false, offline: false, persistedToDb: false, status: 403, error: errData?.message || 'Store access denied' };
+      }
+      if (res.status === 401) {
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
+        emitSyncStatus({ status: 'error', storeId, error: 'Sign-in required for cloud sync (changes kept locally)' });
+        return { ok: false, offline: false, persistedToDb: false, authRequired: true, status: 401, error: 'Authentication required' };
       }
       if (res.status === 409) {
-        // Another device saved newer data; this copy is stale, so pull the server copy instead of overwriting it
+        // Preserve unsent local edits until reconciled with the newer server state
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
         if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('lotto:server-state-newer', { detail: { storeId } }));
-        return { ok: false, offline: false, conflict: true, status: 409, error: 'Newer data saved from another device' };
+        emitSyncStatus({ status: 'conflict', storeId, error: 'Reconciling newer changes from another device' });
+        return { ok: false, offline: false, persistedToDb: false, conflict: true, status: 409, error: 'Newer data saved from another device' };
       }
-      if (res.status === 502 || res.status === 504) {
-        return { ok: false, offline: true, status: res.status, error: 'Backend server unreachable' };
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        const errData = await res.clone().json().catch(() => null);
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
+        const msg = errData?.message || 'Database or backend unavailable';
+        emitSyncStatus({ status: 'pending', storeId, error: msg });
+        return { ok: false, offline: true, persistedToDb: false, status: res.status, error: msg };
       }
       if (!res.ok) {
         const errData = await res.clone().json().catch(() => null);
-        return { ok: false, offline: false, status: res.status, error: errData?.message || errData?.error || `Server error (${res.status})` };
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
+        const msg = errData?.message || errData?.error || `Server error (${res.status})`;
+        emitSyncStatus({ status: 'pending', storeId, error: msg });
+        return { ok: false, offline: false, persistedToDb: false, status: res.status, error: msg };
       }
       const okData = await res.json().catch(() => null);
+      if (okData && okData.persistedToDb === false) {
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
+        emitSyncStatus({ status: 'pending', storeId, error: okData.message || 'Not yet saved to MySQL' });
+        return { ok: false, offline: true, persistedToDb: false, status: res.status, error: okData.message || 'Database offline' };
+      }
       if (okData?.serverRevision) state.serverRevision = okData.serverRevision;
-      return { ok: true, offline: false, status: res.status, serverRevision: okData?.serverRevision };
+      if (state.pendingServerSync) delete state.pendingServerSync;
+      persistSyncFlagsToLocal(state, storeId);
+      emitSyncStatus({ status: 'synced', storeId, serverRevision: okData?.serverRevision });
+      return { ok: true, offline: false, persistedToDb: true, status: res.status, serverRevision: okData?.serverRevision };
     } catch (e) {
-      return { ok: false, offline: true, error: e?.message || 'Network offline' };
+      state.pendingServerSync = true;
+      persistSyncFlagsToLocal(state, storeId);
+      const msg = e?.message || 'Network offline';
+      emitSyncStatus({ status: 'pending', storeId, error: msg });
+      return { ok: false, offline: true, persistedToDb: false, error: msg };
     }
   };
 
@@ -222,8 +440,78 @@ export async function syncPOSStateToDB(state, immediate = false) {
     return doSync();
   }
 
+  state.pendingServerSync = true;
+  persistSyncFlagsToLocal(state, storeId);
+  emitSyncStatus({ status: 'pending', storeId, error: 'Waiting to synchronize changes...' });
   syncDebounceTimer = setTimeout(() => { void doSync(); }, 1000);
-  return { ok: true, queued: true };
+  return { ok: false, persistedToDb: false, pending: true, queued: true };
+}
+
+const activeQueueFlushes = new Map();
+
+export async function flushPendingOfflineQueues(currentState = null) {
+  const activeStoreId = currentState?.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo');
+  if (activeQueueFlushes.has(activeStoreId)) {
+    return activeQueueFlushes.get(activeStoreId);
+  }
+
+  let flushSettled = false;
+  const runFlush = async () => {
+    try {
+      if (currentState && currentState.pendingServerSync) {
+        await syncPOSStateToDB(currentState, true);
+      }
+
+      const pendingReports = readStoreQueue(getPendingReportsKey, LEGACY_PENDING_REPORTS_KEY, activeStoreId);
+      if (pendingReports.length > 0) {
+        const removeIds = new Set();
+        for (const item of pendingReports) {
+          const itemSid = item?.storeId || item?.payload?.storeId || activeStoreId;
+          if (itemSid !== activeStoreId) continue;
+          const res = await sendReportToServer(item?.type === 'shift' ? 'shift' : 'day', item.payload, { isRetry: true, existingQueueId: item.queueId });
+          if (res?.ok || res?.permanent) {
+            if (item?.queueId) removeIds.add(item.queueId);
+          }
+        }
+        removeQueueIdsAtomically(getPendingReportsKey, activeStoreId, removeIds);
+      }
+
+      const pendingScans = readStoreQueue(getPendingScansKey, LEGACY_PENDING_SCANS_KEY, activeStoreId);
+      if (pendingScans.length > 0) {
+        const removeIds = new Set();
+        for (const scanItem of pendingScans) {
+          const itemSid = scanItem?.storeId || activeStoreId;
+          if (itemSid !== activeStoreId) continue;
+          const res = await sendScanToServer(scanItem?.payload || scanItem, { isRetry: true, existingQueueId: scanItem.queueId });
+          if (res?.ok || res?.permanent) {
+            if (scanItem?.queueId) removeIds.add(scanItem.queueId);
+          }
+        }
+        removeQueueIdsAtomically(getPendingScansKey, activeStoreId, removeIds);
+      }
+
+      const pendingInv = readStoreQueue(getPendingInventoryKey, null, activeStoreId);
+      if (pendingInv.length > 0) {
+        const removeIds = new Set();
+        for (const invItem of pendingInv) {
+          const itemSid = invItem?.storeId || activeStoreId;
+          if (itemSid !== activeStoreId) continue;
+          const res = await sendInventoryOpToServer(invItem.opType, invItem.payload, { isRetry: true, existingQueueId: invItem.queueId });
+          if (res?.ok || res?.permanent) {
+            if (invItem?.queueId) removeIds.add(invItem.queueId);
+          }
+        }
+        removeQueueIdsAtomically(getPendingInventoryKey, activeStoreId, removeIds);
+      }
+    } finally {
+      flushSettled = true;
+      activeQueueFlushes.delete(activeStoreId);
+    }
+  };
+
+  const p = runFlush();
+  if (!flushSettled) activeQueueFlushes.set(activeStoreId, p);
+  return p;
 }
 
 /**
@@ -242,6 +530,12 @@ export async function clearPOSStateOnDB(targetStoreId = null) {
       body: JSON.stringify({ storeId }),
       signal: AbortSignal.timeout(3000)
     });
+    if (res.ok) {
+      const clearData = await res.clone().json().catch(() => null);
+      if (clearData?.serverRevision && typeof window !== 'undefined' && window.state && (!window.state.storeId || window.state.storeId === storeId) && window.state.dataCleared) {
+        window.state.serverRevision = Math.max(Number(window.state.serverRevision) || 0, Number(clearData.serverRevision) || 0);
+      }
+    }
     return res.ok;
   } catch (err) {
     return false;
@@ -249,25 +543,75 @@ export async function clearPOSStateOnDB(targetStoreId = null) {
 }
 
 /**
- * Sync all past shifts from local storage to MySQL if not already present
+ * Sync all past shifts from local storage to MySQL if not already present (uses composite/client ID keys, safe after shift # reset)
  */
 export async function syncHistoricalShiftsToDB(shiftHistory = []) {
   if (!Array.isArray(shiftHistory) || shiftHistory.length === 0) return;
   try {
     const storeId = typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo';
-    const res = await fetch('/api/shift-reports', { headers: getAuthHeaders({ 'x-store-id': storeId }), signal: AbortSignal.timeout(4000) });
+    const res = await fetch(`/api/shift-reports?storeId=${encodeURIComponent(storeId)}`, { headers: getAuthHeaders({ 'x-store-id': storeId }), signal: AbortSignal.timeout(4000) });
     if (!res.ok) return;
     const data = await res.json();
     const existingShifts = data.shifts || [];
-    const existingShiftNums = new Set(existingShifts.map(s => s.shift_number));
+    const existingKeys = new Set();
+    for (const s of existingShifts) {
+      if (!s) continue;
+      if (s.client_report_id) existingKeys.add(`cid:${s.client_report_id}`);
+      if (s.shift_number && s.started_at && s.ended_at) existingKeys.add(`ts:${s.shift_number}|${s.started_at}|${s.ended_at}`);
+      if (s.shift_number && s.shift_date) existingKeys.add(`leg:${s.shift_number}|${s.shift_date}|${s.cashier || ''}|${Number(s.total_sales_revenue || 0).toFixed(2)}`);
+    }
 
     for (const h of shiftHistory) {
-      if (h && h.shiftNumber && !existingShiftNums.has(h.shiftNumber)) {
-        await saveShiftReportToDB(h);
+      if (!h || !h.shiftNumber) continue;
+      const cid = ensureClientReportId('shift', { ...h, storeId }, storeId);
+      const tsKey = (h.startedAt && h.endedAt) ? `ts:${h.shiftNumber}|${h.startedAt}|${h.endedAt}` : null;
+      const legKey = h.shiftDate ? `leg:${h.shiftNumber}|${h.shiftDate}|${h.cashier || h.cashierName || ''}|${Number(h.totalSalesRevenue || 0).toFixed(2)}` : null;
+      if (existingKeys.has(`cid:${cid}`) || (tsKey && existingKeys.has(tsKey)) || (legKey && existingKeys.has(legKey))) {
+        continue;
       }
+      await sendReportToServer('shift', { ...h, storeId, clientReportId: cid }, { isRetry: false });
     }
   } catch (err) {
     // Silently continue if DB temporarily unavailable
+  }
+}
+
+async function sendScanToServer(scanData, { isRetry = false, existingQueueId = null } = {}) {
+  const storeId = scanData.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo');
+  const payload = {
+    ...scanData,
+    storeId,
+    sourceRefId: scanData.sourceRefId || `scan_${storeId}_${cleanQueueStoreId(scanData.packNumber || 'p')}_${scanData.ticketNumber ?? 0}_${Date.now()}`
+  };
+  try {
+    const res = await fetch('/api/log-scan', {
+      method: 'POST',
+      headers: getAuthHeaders({ 'x-store-id': storeId }),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(4000)
+    });
+    if (res.ok) {
+      const okData = await res.json().catch(() => ({}));
+      if (okData && okData.persistedToDb === false) {
+        if (!isRetry) queueStoreItem(getPendingScansKey, storeId, { kind: 'scan', storeId, dedupKey: payload.sourceRefId, payload });
+        emitSyncStatus({ status: 'pending', storeId, error: okData.message || 'Scan not yet persisted to MySQL' });
+        return { ok: false, retryable: true, permanent: false, error: okData.message || 'DB persistence pending' };
+      }
+      return { ok: true, result: okData };
+    }
+    const cls = await classifyFailureResponse(res, storeId);
+    if (cls.permanent) {
+      recordFailedSyncItem(storeId, { queueId: existingQueueId, kind: 'scan', payload }, cls.status, cls.errData, cls.msg);
+      emitSyncStatus({ status: 'error', storeId, permanentFailure: true, error: cls.msg });
+      return { ok: false, retryable: false, permanent: true, status: cls.status, error: cls.msg };
+    }
+    if (!isRetry) queueStoreItem(getPendingScansKey, storeId, { kind: 'scan', storeId, dedupKey: payload.sourceRefId, payload });
+    emitSyncStatus({ status: cls.authRequired ? 'error' : 'pending', storeId, error: cls.msg });
+    return { ok: false, retryable: true, permanent: false, status: cls.status, error: cls.msg };
+  } catch (err) {
+    if (!isRetry) queueStoreItem(getPendingScansKey, storeId, { kind: 'scan', storeId, dedupKey: payload.sourceRefId, payload });
+    emitSyncStatus({ status: 'pending', storeId, error: err?.message || 'Network offline' });
+    return { ok: false, retryable: true, permanent: false, error: err?.message || 'Network offline' };
   }
 }
 
@@ -275,21 +619,56 @@ export async function syncHistoricalShiftsToDB(shiftHistory = []) {
  * Log an individual ticket scan / sale event to MySQL
  */
 export async function logTicketScanToDB(scanData) {
-  if (!scanData || !scanData.barcode) return;
+  if (!scanData || !scanData.barcode) return { ok: false, skipped: true };
+  return sendScanToServer(scanData, { isRetry: false });
+}
+
+async function sendInventoryOpToServer(opType, bodyPayload, { isRetry = false, existingQueueId = null } = {}) {
+  const endpoint = opType === 'configure_ticket' ? '/api/inventory/configure-ticket' : '/api/inventory/pending-ticket';
+  const storeId = bodyPayload.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo');
+  const payload = { ...bodyPayload, storeId };
+  const dedupKey = `${opType}:${storeId}:${payload.barcode || ''}`;
   try {
-    const storeId = scanData.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo');
-    const res = await fetch('/api/log-scan', {
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: getAuthHeaders({ 'x-store-id': storeId }),
-      body: JSON.stringify({ ...scanData, storeId }),
-      signal: AbortSignal.timeout(3000)
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5000)
     });
-    if (res.status === 403) {
-      await handleStoreAccessForbidden(res);
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data && data.persistedToDb === false) {
+        if (!isRetry) queueStoreItem(getPendingInventoryKey, storeId, { kind: 'inventory', opType, storeId, dedupKey, payload });
+        emitSyncStatus({ status: 'pending', storeId, error: data.message || 'Inventory write not confirmed in MySQL' });
+        return { ok: false, retryable: true, permanent: false, error: data.message || 'Database offline' };
+      }
+      emitSyncStatus({ status: 'synced', storeId });
+      return { ok: true, result: data };
     }
+    const cls = await classifyFailureResponse(res, storeId);
+    if (cls.permanent) {
+      recordFailedSyncItem(storeId, { queueId: existingQueueId, kind: opType, payload }, cls.status, cls.errData, cls.msg);
+      emitSyncStatus({ status: 'error', storeId, permanentFailure: true, error: cls.msg });
+      return { ok: false, retryable: false, permanent: true, status: cls.status, error: cls.msg };
+    }
+    if (!isRetry) queueStoreItem(getPendingInventoryKey, storeId, { kind: 'inventory', opType, storeId, dedupKey, payload });
+    emitSyncStatus({ status: cls.authRequired ? 'error' : 'pending', storeId, error: cls.msg });
+    return { ok: false, retryable: true, permanent: false, status: cls.status, error: cls.msg };
   } catch (err) {
-    // Silently continue if DB offline
+    if (!isRetry) queueStoreItem(getPendingInventoryKey, storeId, { kind: 'inventory', opType, storeId, dedupKey, payload });
+    emitSyncStatus({ status: 'pending', storeId, error: err?.message || 'Network offline' });
+    return { ok: false, retryable: true, permanent: false, error: err?.message || 'Network offline' };
   }
+}
+
+export async function savePendingTicketToDB(ticketData) {
+  if (!ticketData || !ticketData.barcode) return { ok: false, skipped: true };
+  return sendInventoryOpToServer('pending_ticket', ticketData, { isRetry: false });
+}
+
+export async function configureTicketOnDB(configData) {
+  if (!configData || !configData.barcode) return { ok: false, skipped: true };
+  return sendInventoryOpToServer('configure_ticket', configData, { isRetry: false });
 }
 
 export async function loadPOSStateFromDB(targetStoreId = null) {

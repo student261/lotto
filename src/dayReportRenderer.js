@@ -454,8 +454,20 @@ export function openDayReportModal(getStateOrState, sfx = null, options = {}) {
     const currentState = getState();
     const data = generateLiveDayReport(currentState, options);
     renderDayReportModalPreview(data, currentState, refreshModal);
-    // Asynchronously save/backup day report to MySQL database
-    saveDayReportToDB(data);
+    // Asynchronously save/backup day report to MySQL database and surface failures visibly
+    const reportSavePayload = {
+      ...data,
+      storeId: currentState?.storeId || data?.storeId,
+      clientReportId: data?.clientReportId || `day_${currentState?.storeId || 'store_amigo'}_${data?.reportDate || ''}_r${Number(currentState?.serverRevision) || 0}_${Math.round((Number(data?.totalSales) || 0) * 100)}_${Array.isArray(data?.boxes) ? data.boxes.length : 0}`
+    };
+    saveDayReportToDB(reportSavePayload).then(ok => {
+      if (!ok) {
+        const notify = options.showToast || (typeof window !== 'undefined' ? window.showToast : null);
+        if (notify) {
+          notify('Day Report kept locally — database unavailable or sync pending.', 'warning', 'Saved in browser only');
+        }
+      }
+    }).catch(() => {});
   };
 
   refreshModal();

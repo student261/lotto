@@ -110,6 +110,9 @@ function getDatabaseConfig() {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
+    connectTimeout: 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
     multipleStatements: true
   };
 
@@ -136,9 +139,11 @@ function getDatabaseConfig() {
     }
   }
 
-  // Load CA certificate if present for managed MySQL SSL connections
+  // Load CA certificate if present for remote managed MySQL SSL connections (skip loopback unless explicitly required)
+  const isLoopbackDb = config.host === 'localhost' || config.host === '127.0.0.1';
+  const sslEnabled = process.env.DB_SSL !== 'false' && (!isLoopbackDb || process.env.DB_SSL_REQUIRED === 'true');
   const caCertPath = process.env.DB_SSL_CA || process.env.DB_SSL_CA_PATH || path.join(__dirname, 'ca.pem');
-  if (fs.existsSync(caCertPath)) {
+  if (sslEnabled && fs.existsSync(caCertPath)) {
     try {
       config.ssl = {
         ca: fs.readFileSync(caCertPath, 'utf8'),
@@ -156,9 +161,31 @@ let pool = null;
 let isDbConnected = false;
 let isDbInitialized = false;
 let dbLastError = null;
+let isDbConnecting = false;
+let dbReconnectTimer = null;
+
+function isFatalDbConnectionError(err) {
+  if (!err) return false;
+  if (err.fatal) return true;
+  const code = String(err.code || '').toUpperCase();
+  return ['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST', 'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR', 'ER_SERVER_SHUTDOWN'].includes(code);
+}
+
+function markDatabaseOffline(err) {
+  isDbConnected = false;
+  dbLastError = err?.message || 'MySQL connection lost';
+  inventoryService.initInventoryService(null, false);
+}
+
+function isDbPersistenceRequired() {
+  return process.env.ALLOW_JSON_ONLY_STORAGE !== 'true';
+}
 
 // Initialize Database, Tables & Clean Views (Safe for local and cloud environments)
 async function initDatabase() {
+  if (isDbConnecting) return false;
+  isDbConnecting = true;
+  let candidatePool = null;
   try {
     // 1. In local non-production development only, attempt database creation if on localhost
     const isLocal = dbConfig.host === 'localhost' || dbConfig.host === '127.0.0.1';
@@ -168,15 +195,24 @@ async function initDatabase() {
           host: dbConfig.host,
           user: dbConfig.user,
           password: dbConfig.password,
-          port: dbConfig.port
+          port: dbConfig.port,
+          connectTimeout: 10000
         });
         await adminConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
         await adminConn.end();
       } catch (_) { }
     }
 
-    // 2. Connect pool directly to target database
-    pool = mysql.createPool(dbConfig);
+    // Close previous pool cleanly before reconnecting
+    if (pool) {
+      try { await pool.end(); } catch (_) { }
+      pool = null;
+    }
+
+    // 2. Connect pool directly to target database and verify socket immediately
+    candidatePool = mysql.createPool(dbConfig);
+    await candidatePool.query('SELECT 1');
+    pool = candidatePool;
 
     // 3. Execute safe schema.sql (uses CREATE TABLE IF NOT EXISTS)
     const schemaPath = path.join(__dirname, 'schema.sql');
@@ -196,14 +232,40 @@ async function initDatabase() {
     isDbInitialized = true;
     dbLastError = null;
     inventoryService.initInventoryService(pool, true);
+    await inventoryService.hydrateInventoryFromDatabase();
     console.log(`✅ [MySQL] Connected & synchronized with database "${dbConfig.database}" at ${dbConfig.host}:${dbConfig.port}`);
+    return true;
   } catch (err) {
+    if (candidatePool && candidatePool !== pool) {
+      try { await candidatePool.end(); } catch (_) { }
+    }
     isDbConnected = false;
     isDbInitialized = false;
     dbLastError = err.message;
     inventoryService.initInventoryService(null, false);
     console.warn(`⚠️ [MySQL] Connection error at ${dbConfig.host}:${dbConfig.port}: ${err.message}`);
+    return false;
+  } finally {
+    isDbConnecting = false;
   }
+}
+
+function startDbReconnectLoop() {
+  if (dbReconnectTimer) return;
+  dbReconnectTimer = setInterval(async () => {
+    if (isDbConnecting) return;
+    if (!isDbConnected || !pool) {
+      await initDatabase();
+      return;
+    }
+    try {
+      await pool.query('SELECT 1');
+    } catch (err) {
+      markDatabaseOffline(err);
+      await initDatabase();
+    }
+  }, 15000);
+  if (dbReconnectTimer.unref) dbReconnectTimer.unref();
 }
 
 // Hydrates in-memory cache with database-backed stores, catalog, and admins so state survives container restarts
@@ -407,6 +469,28 @@ async function syncAdminStateFromDatabase(db) {
       }
     } catch (_) { }
 
+    // Hydrate admin sub-collections & legacy registered_users from MySQL KV if local file was absent/wiped
+    try {
+      const [kvRows] = await db.query(
+        "SELECT state_key, state_json FROM platform_state_kv WHERE state_key IN ('admin_state_snapshot', 'registered_users')"
+      ).catch(() => [[]]);
+      for (const kv of (kvRows || [])) {
+        if (!kv?.state_json) continue;
+        try {
+          const parsed = JSON.parse(kv.state_json);
+          if (kv.state_key === 'admin_state_snapshot' && parsed && typeof parsed === 'object') {
+            for (const listKey of ['ticketRequests', 'approvedTickets', 'allocations', 'feedback']) {
+              if (Array.isArray(parsed[listKey]) && (!Array.isArray(st[listKey]) || st[listKey].length === 0)) {
+                st[listKey] = parsed[listKey];
+              }
+            }
+          } else if (kv.state_key === 'registered_users' && Array.isArray(parsed) && !fs.existsSync(USERS_FILE)) {
+            writeJsonFileAtomic(USERS_FILE, JSON.stringify(parsed, null, 2));
+          }
+        } catch (_) { }
+      }
+    } catch (_) { }
+
     saveAdminState(st);
   } catch (err) {
     console.warn('Notice syncing database state on boot:', err.message);
@@ -437,9 +521,11 @@ async function migrateCleanData(db) {
     await ensureColumn(db, 'active_dispensers', 'date', "DATE NOT NULL DEFAULT (CURRENT_DATE)");
     await ensureColumn(db, 'store_inventory', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
     await ensureColumn(db, 'daily_reports', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
+    await ensureColumn(db, 'daily_reports', 'client_report_id', 'VARCHAR(120) NULL');
     await ensureColumn(db, 'daily_reports', 'online_cashes', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
     await ensureColumn(db, 'daily_reports', 'lottery_jurisdiction', 'VARCHAR(10) NULL');
     await ensureColumn(db, 'shift_reports', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
+    await ensureColumn(db, 'shift_reports', 'client_report_id', 'VARCHAR(120) NULL');
     await ensureColumn(db, 'shift_reports', 'online_sales', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
     await ensureColumn(db, 'shift_reports', 'online_cashes', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
     await ensureColumn(db, 'shift_reports', 'lottery_jurisdiction', 'VARCHAR(10) NULL');
@@ -450,6 +536,7 @@ async function migrateCleanData(db) {
     await ensureColumn(db, 'shift_box_sales', 'is_countdown', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn(db, 'shift_box_sales', 'is_sold_out', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn(db, 'shift_box_sales', 'is_returned', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'ticket_scans_log', 'shift_number', 'INT NOT NULL DEFAULT 1');
     await ensureColumn(db, 'ticket_scans_log', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
 
     await db.query(`
@@ -504,6 +591,70 @@ async function migrateCleanData(db) {
         INDEX \`idx_token_hash\` (\`token_hash\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS \`pos_state_backups\` (
+        \`id\` VARCHAR(80) PRIMARY KEY,
+        \`store_id\` VARCHAR(60) NOT NULL,
+        \`backup_reason\` VARCHAR(60) NOT NULL DEFAULT 'snapshot',
+        \`server_revision\` INT NOT NULL DEFAULT 1,
+        \`shift_count\` INT NOT NULL DEFAULT 0,
+        \`active_box_count\` INT NOT NULL DEFAULT 0,
+        \`inventory_count\` INT NOT NULL DEFAULT 0,
+        \`state_data\` LONGTEXT NOT NULL,
+        \`created_by\` VARCHAR(80) NULL,
+        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX \`idx_backup_store_created\` (\`store_id\`, \`created_at\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS \`platform_state_kv\` (
+        \`state_key\` VARCHAR(80) PRIMARY KEY,
+        \`state_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // Safe store-scoped uniqueness migration for lottery_pack_inventory & report idempotency indexes
+    try {
+      const hasIndex = async (tableName, indexName) => {
+        const [idxRows] = await db.query(
+          `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+          [tableName, indexName]
+        );
+        return Array.isArray(idxRows) && idxRows.length > 0;
+      };
+      if (!(await hasIndex('daily_reports', 'uk_daily_client_report'))) {
+        const [dupDaily] = await db.query(
+          `SELECT store_id, client_report_id FROM daily_reports WHERE client_report_id IS NOT NULL GROUP BY store_id, client_report_id HAVING COUNT(*) > 1 LIMIT 1`
+        ).catch(() => [[]]);
+        if (!dupDaily || dupDaily.length === 0) {
+          await db.query('ALTER TABLE `daily_reports` ADD UNIQUE KEY `uk_daily_client_report` (`store_id`, `client_report_id`)');
+        }
+      }
+      if (!(await hasIndex('shift_reports', 'uk_shift_client_report'))) {
+        const [dupShift] = await db.query(
+          `SELECT store_id, client_report_id FROM shift_reports WHERE client_report_id IS NOT NULL GROUP BY store_id, client_report_id HAVING COUNT(*) > 1 LIMIT 1`
+        ).catch(() => [[]]);
+        if (!dupShift || dupShift.length === 0) {
+          await db.query('ALTER TABLE `shift_reports` ADD UNIQUE KEY `uk_shift_client_report` (`store_id`, `client_report_id`)');
+        }
+      }
+      if ((await hasIndex('lottery_pack_inventory', 'uk_physical_game_pack')) &&
+          !(await hasIndex('lottery_pack_inventory', 'uk_store_physical_game_pack'))) {
+        const [dupInv] = await db.query(
+          `SELECT store_id, game_id, pack_number FROM lottery_pack_inventory GROUP BY store_id, game_id, pack_number HAVING COUNT(*) > 1 LIMIT 1`
+        ).catch(() => [[]]);
+        if (dupInv && dupInv.length > 0) {
+          console.warn('⚠️ [MySQL Migration] Conflicting duplicate (store_id, game_id, pack_number) rows exist in lottery_pack_inventory — skipping unique index alteration.');
+        } else {
+          await db.query('ALTER TABLE `lottery_pack_inventory` DROP INDEX `uk_physical_game_pack`, ADD UNIQUE KEY `uk_store_physical_game_pack` (`store_id`, `game_id`, `pack_number`)');
+        }
+      }
+    } catch (idxErr) {
+      console.warn('⚠️ [MySQL Migration] Index migration notice:', idxErr.message);
+    }
 
     // Safe startup cleanup: Purge revoked records expired more than 1 hour ago (clock-skew safe)
     try {
@@ -854,18 +1005,24 @@ app.get('/', (req, res, next) => {
 // Safe Cloud & Railway Health Check Endpoint
 app.get(['/health', '/api/health'], async (req, res) => {
   let dbHealthy = false;
-  if (isDbConnected && pool) {
+  if (isDbInitialized && pool) {
     try {
       await pool.query('SELECT 1');
       dbHealthy = true;
-    } catch (_) { }
+      isDbConnected = true;
+      dbLastError = null;
+    } catch (err) {
+      markDatabaseOffline(err);
+    }
   }
+  const databaseStatus = dbHealthy ? 'connected' : (isDbConnecting ? 'initializing' : 'offline');
   res.status(200).json({
     status: 'ok',
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
-    database: dbHealthy ? 'connected' : (isDbConnected ? 'connected' : 'offline'),
-    databaseName: isDbConnected ? dbConfig.database : undefined,
+    database: databaseStatus,
+    databaseName: dbHealthy ? dbConfig.database : undefined,
+    databaseError: !dbHealthy ? (dbLastError || (isDbConnecting ? 'Initializing database' : 'MySQL not connected')) : undefined,
     version: '1.0.0'
   });
 });
@@ -873,10 +1030,15 @@ app.get(['/health', '/api/health'], async (req, res) => {
 // 1. Health & Connection Status Check
 app.get('/api/db-status', async (req, res) => {
   if (!pool || !isDbInitialized) {
-    return res.json({ connected: false, initializing: Boolean(pool), message: pool ? 'MySQL schema migration & hydration in progress...' : 'MySQL Pool is not initialized.', error: dbLastError });
+    return res.status(503).json({
+      connected: false,
+      initializing: Boolean(isDbConnecting),
+      message: isDbConnecting ? 'MySQL schema migration & hydration in progress...' : 'MySQL Pool is not initialized.',
+      error: dbLastError || 'Database offline'
+    });
   }
   try {
-    const [rows] = await pool.query('SELECT 1 + 1 AS solution');
+    await pool.query('SELECT 1 + 1 AS solution');
     isDbConnected = true;
     dbLastError = null;
     res.json({
@@ -888,8 +1050,7 @@ app.get('/api/db-status', async (req, res) => {
       status: 'Online & Synced'
     });
   } catch (err) {
-    isDbConnected = false;
-    dbLastError = err.message;
+    markDatabaseOffline(err);
     res.status(500).json({ connected: false, error: err.message });
   }
 });
@@ -912,8 +1073,9 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
       });
     }
   }
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
 
+  let conn = null;
   try {
     const reportDate = d.reportDate || formatLocalBusinessDate();
     const reportTime = d.reportTime || new Date().toLocaleTimeString('en-US');
@@ -929,14 +1091,30 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
       : (d.storeId || req.authorizedStoreId || 'store_amigo');
     const dayStoreRecord = (getAdminState()?.stores || []).find(s => s.storeId === targetStoreId) || req.storeRecord;
     const dayJur = parseStrictJurisdictionCode(d.lotteryJurisdiction || dayStoreRecord?.lotteryJurisdiction) || null;
+    const clientReportId = String(d.clientReportId || d.id || '').trim().slice(0, 120) || null;
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    if (clientReportId) {
+      const [existing] = await conn.query(
+        'SELECT id FROM daily_reports WHERE store_id = ? AND client_report_id = ? LIMIT 1',
+        [targetStoreId, clientReportId]
+      );
+      if (existing && existing.length > 0) {
+        await conn.commit();
+        return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: existing[0].id, message: 'Daily report already persisted.' });
+      }
+    }
+
     const query = `
       INSERT INTO daily_reports (
         report_date, report_time, user_id, store_name, total_scratcher_sales,
-        online_sales, cashes, online_cashes, total_sales, net_balance, boxes_data, store_id, lottery_jurisdiction
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        online_sales, cashes, online_cashes, total_sales, net_balance, boxes_data, store_id, lottery_jurisdiction, client_report_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
-    const [result] = await pool.query(query, [
+    const [result] = await conn.query(query, [
       reportDate,
       reportTime,
       d.userId || d.cashier || 'master',
@@ -949,7 +1127,8 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
       net,
       JSON.stringify(d.boxes || []),
       targetStoreId,
-      dayJur
+      dayJur,
+      clientReportId
     ]);
 
     const reportId = result.insertId;
@@ -968,7 +1147,7 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
             const openT = parseIntSafe(sr.open, 0);
             const closeT = parseIntSafe(sr.close, 0);
             const sold = computeReportBoxSoldCount({ ...sr, open: openT, close: closeT });
-            await pool.query(
+            await conn.query(
               `INSERT INTO day_box_sales (
                 report_id, date, box_number, game_name, pack_number, ticket_price,
                 opening_ticket, closing_ticket, tickets_sold, sales_amount
@@ -984,7 +1163,7 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
           const openT = parseIntSafe(b.open, 0);
           const closeT = parseIntSafe(b.close, 0);
           const sold = computeReportBoxSoldCount({ ...b, open: openT, close: closeT });
-          await pool.query(
+          await conn.query(
             `INSERT INTO day_box_sales (
               report_id, date, box_number, game_name, pack_number, ticket_price,
               opening_ticket, closing_ticket, tickets_sold, sales_amount
@@ -999,16 +1178,38 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
       }
     }
 
-    res.json({ success: true, insertId: reportId, message: 'Daily report saved with date and active boxes!' });
+    await conn.commit();
+    res.json({ success: true, persistedToDb: true, insertId: reportId, message: 'Daily report saved with date and active boxes!' });
   } catch (err) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    if (err?.code === 'ER_DUP_ENTRY' && (d.clientReportId || d.id)) {
+      try {
+        const dupStore = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : (d.storeId || req.authorizedStoreId || 'store_amigo');
+        const cid = String(d.clientReportId || d.id).trim().slice(0, 120);
+        const [ex] = await pool.query('SELECT id FROM daily_reports WHERE store_id = ? AND client_report_id = ? LIMIT 1', [dupStore, cid]);
+        if (ex && ex.length > 0) {
+          return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: ex[0].id, message: 'Daily report already persisted.' });
+        }
+      } catch (_) { }
+    }
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Database connection lost — daily report was not saved.' });
+    }
     console.error('Error saving daily report to MySQL:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, persistedToDb: false, error: err.message });
+  } finally {
+    if (conn) {
+      try { conn.release(); } catch (_) { }
+    }
   }
 });
 
 // 3. Get All Daily Reports
 app.get('/api/day-reports', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
@@ -1022,7 +1223,7 @@ app.get('/api/day-reports', requireStoreActive, async (req, res) => {
 
 // 4. Get Itemized Box Sales for a Day Report
 app.get('/api/day-report/:id/boxes', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
@@ -1055,12 +1256,14 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       });
     }
   }
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
 
+  let conn = null;
+  const targetStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (h.storeId || req.authorizedStoreId || 'store_amigo');
+  let rawClientId = null;
   try {
-    const targetStoreId = (req.storeSession && !req.adminSession)
-      ? req.storeSession.storeId
-      : (h.storeId || req.authorizedStoreId || 'store_amigo');
     const shiftStoreRecord = (getAdminState()?.stores || []).find(s => s.storeId === targetStoreId) || req.storeRecord;
     const payload = buildShiftReportPersistencePayload(h, targetStoreId, shiftStoreRecord?.lotteryJurisdiction || null);
     const {
@@ -1083,16 +1286,34 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       soldOutRows
     } = payload;
     const shiftCustomGames = Array.isArray(h.customGames) ? h.customGames : [];
+    rawClientId = String(h.clientReportId || h.id || (shiftNumber && endedAt ? `shift_${targetStoreId}_${shiftNumber}_${endedAt}` : '')).trim().slice(0, 120) || null;
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    if (rawClientId || (shiftNumber && startedAt && endedAt)) {
+      const [existing] = await conn.query(
+        `SELECT id FROM shift_reports
+         WHERE store_id = ?
+           AND ((? IS NOT NULL AND client_report_id = ?) OR (? IS NOT NULL AND ? IS NOT NULL AND shift_number = ? AND started_at = ? AND ended_at = ?))
+         LIMIT 1`,
+        [targetStoreId, rawClientId, rawClientId, startedAt || null, endedAt || null, shiftNumber, startedAt || '', endedAt || '']
+      );
+      if (existing && existing.length > 0) {
+        await conn.commit();
+        return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: existing[0].id, expectedCash, shiftDate, message: 'Shift report already persisted.' });
+      }
+    }
 
     const query = `
       INSERT INTO shift_reports (
         shift_number, shift_date, cashier, total_tickets_sold, total_sales_revenue,
         online_sales, cashes, online_cashes, drawer_float, actual_cash_counted, expected_cash,
-        drawer_over_short, slots_snapshot, sold_out_snapshot, lottery_jurisdiction, started_at, ended_at, store_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        drawer_over_short, slots_snapshot, sold_out_snapshot, lottery_jurisdiction, started_at, ended_at, store_id, client_report_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
-    const [result] = await pool.query(query, [
+    const [result] = await conn.query(query, [
       shiftNumber,
       shiftDate,
       cashier,
@@ -1110,7 +1331,8 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       effectiveJur,
       startedAt,
       endedAt,
-      targetStoreId
+      targetStoreId,
+      rawClientId
     ]);
 
     const shiftId = result.insertId;
@@ -1120,7 +1342,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       if (!so || !so.packNumber || so.packNumber === '---' || !so.gameName) continue;
       const sold = computeReportBoxSoldCount(so);
       const amt = so.salesAmount !== undefined ? parseNum(so.salesAmount, sold * parseNum(so.price, 0)) : (sold * parseNum(so.price, 0));
-      await pool.query(
+      await conn.query(
         `INSERT INTO shift_box_sales (
           shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
           ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
@@ -1148,7 +1370,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
 
         const sold = computeReportBoxSoldCount(s);
         const amt = sold * parseNum(s.price, 0);
-        await pool.query(
+        await conn.query(
           `INSERT INTO shift_box_sales (
             shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
             ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
@@ -1165,16 +1387,36 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       }
     }
 
-    res.json({ success: true, insertId: shiftId, expectedCash, shiftDate, message: 'Shift report saved with date and active boxes!' });
+    await conn.commit();
+    res.json({ success: true, persistedToDb: true, insertId: shiftId, expectedCash, shiftDate, message: 'Shift report saved with date and active boxes!' });
   } catch (err) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    if (err?.code === 'ER_DUP_ENTRY' && rawClientId) {
+      try {
+        const [ex] = await pool.query('SELECT id FROM shift_reports WHERE store_id = ? AND client_report_id = ? LIMIT 1', [targetStoreId, rawClientId]);
+        if (ex && ex.length > 0) {
+          return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: ex[0].id, message: 'Shift report already persisted.' });
+        }
+      } catch (_) { }
+    }
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Database connection lost — shift report was not saved.' });
+    }
     console.error('Error saving shift report to MySQL:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, persistedToDb: false, error: err.message });
+  } finally {
+    if (conn) {
+      try { conn.release(); } catch (_) { }
+    }
   }
 });
 
 // 6. Get All Shift Reports
 app.get('/api/shift-reports', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
@@ -1188,7 +1430,7 @@ app.get('/api/shift-reports', requireStoreActive, async (req, res) => {
 
 // 7. Get Itemized Box Sales for a Shift
 app.get('/api/shift-report/:id/boxes', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
@@ -1457,6 +1699,172 @@ function getPosStateFilePath(storeId = 'store_amigo') {
   return path.join(DATA_DIR, `pos_state_${cleanId}.json`);
 }
 
+function writeJsonFileAtomic(filePath, jsonText) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpFile, jsonText, 'utf8');
+    for (let i = 0; i < 4; i++) {
+      try {
+        fs.renameSync(tmpFile, filePath);
+        return;
+      } catch (renameErr) {
+        if ((renameErr.code === 'EPERM' || renameErr.code === 'EBUSY') && i < 3) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+          continue;
+        }
+        throw renameErr;
+      }
+    }
+  } catch (err) {
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) { }
+    fs.writeFileSync(filePath, jsonText, 'utf8');
+  }
+}
+
+async function loadExistingPosState(storeId, targetFile) {
+  let dbState = null;
+  let diskState = null;
+  if (isDbConnected && pool) {
+    try {
+      let [rows] = await pool.query('SELECT state_data FROM store_pos_state WHERE store_id = ? LIMIT 1', [storeId]);
+      if (rows.length === 0 && storeId === 'store_amigo') {
+        const [legacyRows] = await pool.query('SELECT state_data FROM pos_state WHERE id = 1 LIMIT 1');
+        rows = legacyRows;
+      }
+      if (rows.length > 0 && rows[0].state_data) {
+        dbState = JSON.parse(rows[0].state_data);
+      }
+    } catch (err) {
+      if (isFatalDbConnectionError(err)) markDatabaseOffline(err);
+    }
+  }
+  if (targetFile && fs.existsSync(targetFile)) {
+    try {
+      diskState = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+    } catch (_) { }
+  }
+  if (dbState && diskState) {
+    return (Number(diskState.serverRevision) || 0) > (Number(dbState.serverRevision) || 0) ? diskState : dbState;
+  }
+  return dbState || diskState || null;
+}
+
+function posStateHasCommittedData(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  return Boolean(
+    (obj.slots || []).some(s => s && (s.status === 'ACTIVE' || s.status === 'SOLD_OUT') && s.packNumber) ||
+    obj.shiftStatus === 'SHIFT_ENDED' ||
+    (obj.soldOutThisShift || []).length > 0 ||
+    (obj.shiftHistory || []).length > 0 ||
+    (obj.inStockInventory || []).length > 0 ||
+    (obj.inventory || []).length > 0 ||
+    (obj.partialTakeOuts || []).length > 0 ||
+    (obj.auditTrail || []).length > 0 ||
+    (obj.customGames || []).length > 0 ||
+    (obj.scPackCorrections && Object.keys(obj.scPackCorrections).length > 0) ||
+    Boolean(obj.dayReportCorrection)
+  );
+}
+
+async function archivePosStateBackup(storeId, stateObj, reason = 'backup', createdBy = 'system') {
+  if (!stateObj || stateObj.dataCleared) return null;
+  if (!posStateHasCommittedData(stateObj)) return null;
+  const backupId = `bkp_${String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanReason = String(reason || 'backup').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const envelope = {
+    id: backupId,
+    archivedAt: new Date().toISOString(),
+    reason,
+    storeId,
+    serverRevision: Number(stateObj.serverRevision) || 1,
+    createdBy,
+    state: stateObj
+  };
+  let backupFile = null;
+  try {
+    const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
+    backupFile = path.join(backupDir, `pos_state_${cleanId}_${cleanReason}_${Date.now()}.json`);
+    writeJsonFileAtomic(backupFile, JSON.stringify(envelope));
+  } catch (err) {
+    console.warn(`Warning archiving POS state disk backup for ${storeId}:`, err.message);
+  }
+  if (isDbConnected && pool) {
+    try {
+      const activeCount = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
+      const shiftCount = Array.isArray(stateObj.shiftHistory) ? stateObj.shiftHistory.length : 0;
+      const invCount = Array.isArray(stateObj.inStockInventory) ? stateObj.inStockInventory.length : 0;
+      await pool.query(
+        `INSERT INTO pos_state_backups (id, store_id, backup_reason, server_revision, shift_count, active_box_count, inventory_count, state_data, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [backupId, storeId, cleanReason, Number(stateObj.serverRevision) || 1, shiftCount, activeCount, invCount, JSON.stringify(stateObj), String(createdBy || 'system').slice(0, 80)]
+      );
+      return { backupId, backupFile, persistedToDb: true };
+    } catch (dbErr) {
+      if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      console.warn(`Warning archiving MySQL POS backup for ${storeId}:`, dbErr.message);
+    }
+  }
+  return backupFile ? { backupId, backupFile, persistedToDb: false } : null;
+}
+
+function mergePreservedShiftHistory(existingHistory, incomingHistory) {
+  const merged = new Map();
+  const keyOf = (sh) => sh ? `${sh.id || ''}|${sh.shiftNumber || ''}|${sh.startedAt || ''}|${sh.endedAt || ''}` : '';
+  for (const sh of (Array.isArray(existingHistory) ? existingHistory : [])) {
+    if (sh) merged.set(keyOf(sh), sh);
+  }
+  for (const sh of (Array.isArray(incomingHistory) ? incomingHistory : [])) {
+    if (sh) merged.set(keyOf(sh), sh);
+  }
+  return Array.from(merged.values()).sort((a, b) => new Date(a?.endedAt || a?.startedAt || 0) - new Date(b?.endedAt || b?.startedAt || 0));
+}
+
+function mergePreservedPosState(existingObj, incomingObj) {
+  if (!existingObj || !incomingObj || incomingObj.__explicitWipe || incomingObj.dataCleared) return incomingObj;
+  if (Array.isArray(existingObj.shiftHistory) && existingObj.shiftHistory.length > 0) {
+    incomingObj.shiftHistory = mergePreservedShiftHistory(existingObj.shiftHistory, incomingObj.shiftHistory);
+  }
+  // Preserve append-only audit trail across syncs
+  if (Array.isArray(existingObj.auditTrail) && existingObj.auditTrail.length > 0) {
+    const seen = new Map();
+    for (const item of [...(Array.isArray(incomingObj.auditTrail) ? incomingObj.auditTrail : []), ...existingObj.auditTrail]) {
+      if (!item) continue;
+      const k = item.id || `${item.timestamp || item.createdAt || ''}|${item.action || item.type || ''}|${item.packNumber || ''}`;
+      if (!seen.has(k)) seen.set(k, item);
+    }
+    incomingObj.auditTrail = Array.from(seen.values()).slice(0, 500);
+  }
+  // Preserve SC check-digit manual corrections & custom games missing from incoming payload
+  if (existingObj.scPackCorrections && typeof existingObj.scPackCorrections === 'object' && !Array.isArray(existingObj.scPackCorrections)) {
+    const nextCorr = { ...(incomingObj.scPackCorrections && typeof incomingObj.scPackCorrections === 'object' ? incomingObj.scPackCorrections : {}) };
+    for (const [k, v] of Object.entries(existingObj.scPackCorrections)) {
+      if (v && !(k in nextCorr)) nextCorr[k] = v;
+    }
+    incomingObj.scPackCorrections = nextCorr;
+  }
+  if (Array.isArray(existingObj.customGames) && existingObj.customGames.length > 0) {
+    const curGames = Array.isArray(incomingObj.customGames) ? [...incomingObj.customGames] : [];
+    const curKeys = new Set(curGames.map(g => `${g?.gameNumber || g?.gameId || g?.barcodePrefix || ''}|${g?.jurisdiction || 'GA'}`));
+    for (const eg of existingObj.customGames) {
+      if (!eg) continue;
+      const k = `${eg.gameNumber || eg.gameId || eg.barcodePrefix || ''}|${eg.jurisdiction || 'GA'}`;
+      if (!curKeys.has(k)) curGames.push(eg);
+    }
+    incomingObj.customGames = curGames;
+  }
+  if ((!Array.isArray(incomingObj.settingsReportEmails) || incomingObj.settingsReportEmails.length === 0) &&
+    Array.isArray(existingObj.settingsReportEmails) && existingObj.settingsReportEmails.length > 0) {
+    incomingObj.settingsReportEmails = [...existingObj.settingsReportEmails];
+  }
+  if (existingObj.dayReportCorrection && !incomingObj.dayReportCorrection) {
+    incomingObj.dayReportCorrection = existingObj.dayReportCorrection;
+  }
+  return incomingObj;
+}
+
 // 8. Full POS State Sync (Synchronizes active loaded boxes with Date)
 app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
   try {
@@ -1505,49 +1913,36 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
     const baseRevision = Number(stateObj.serverRevision) || 0;
     let nextRevision = baseRevision + 1;
 
-    // Safety guard against uninitialized blank clients wiping active store data,
-    // while ALWAYS preserving legitimate SHIFT_ENDED closes (even when all active boxes were marked SOLD_OUT)
-    if (fs.existsSync(targetFile)) {
-      try {
-        const existingRaw = fs.readFileSync(targetFile, 'utf8');
-        const existingObj = JSON.parse(existingRaw);
-        const incomingActive = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
-        const incomingHasCommittedState = Boolean(
-          incomingActive > 0 ||
-          stateObj.shiftStatus === 'SHIFT_ENDED' ||
-          (stateObj.slots || []).some(s => s && s.status === 'SOLD_OUT' && s.packNumber) ||
-          (stateObj.soldOutThisShift || []).length > 0 ||
-          (stateObj.shiftHistory || []).length > 0 ||
-          (stateObj.inStockInventory || []).length > 0
-        );
-        const existingActive = (existingObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
-        if (incomingActive === 0 && !incomingHasCommittedState && existingActive > 0 && !stateObj.__explicitWipe && !stateObj.dataCleared) {
-          return res.json({ success: true, storeId, message: 'Existing active dispenser state preserved (client uninitialized).' });
-        }
-        // Reject a copy older than what another device already saved (states saved before revisions count as 1)
-        const existingRevision = Number(existingObj.serverRevision) || 1;
-        const sameDevice = baseRevision > 0 && raw.deviceId && raw.deviceId === existingObj.lastWriterDeviceId;
-        if (baseRevision < existingRevision && !sameDevice && !stateObj.__explicitWipe && !stateObj.dataCleared) {
-          return res.status(409).json({ success: false, code: 'STALE_STATE', storeId, serverRevision: existingRevision, message: 'Newer data was saved from another device. Reload to continue.' });
-        }
-        nextRevision = Math.max(existingRevision, baseRevision) + 1;
-      } catch (_) { }
+    // Safety guard against uninitialized/stale clients wiping active or historical store data,
+    // while ALWAYS preserving legitimate SHIFT_ENDED closes and explicit wipes.
+    const existingObj = await loadExistingPosState(storeId, targetFile);
+    if (existingObj) {
+      const incomingActive = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
+      const incomingHasCommittedState = posStateHasCommittedData(stateObj);
+      const existingHasCommittedState = posStateHasCommittedData(existingObj);
+      if (incomingActive === 0 && !incomingHasCommittedState && existingHasCommittedState && !stateObj.__explicitWipe && !stateObj.dataCleared) {
+        return res.json({ success: true, persistedToDb: Boolean(isDbConnected && pool), storeId, serverRevision: Number(existingObj.serverRevision) || 1, message: 'Existing store POS state preserved (client uninitialized).' });
+      }
+      // Reject a copy older than what another device (or a wipe tombstone) already saved
+      const existingRevision = Number(existingObj.serverRevision) || 1;
+      const sameDevice = baseRevision > 0 && raw.deviceId && raw.deviceId === existingObj.lastWriterDeviceId && !existingObj.dataCleared;
+      if (baseRevision < existingRevision && !sameDevice && !stateObj.__explicitWipe && !stateObj.dataCleared) {
+        return res.status(409).json({ success: false, code: 'STALE_STATE', storeId, serverRevision: existingRevision, message: 'Newer data was saved from another device. Reload to continue.' });
+      }
+      if (stateObj.__explicitWipe || stateObj.dataCleared) {
+        await archivePosStateBackup(storeId, existingObj, 'sync_wipe', req.storeSession?.username || req.adminSession?.username || 'system');
+      } else {
+        mergePreservedPosState(existingObj, stateObj);
+      }
+      nextRevision = Math.max(existingRevision, baseRevision) + 1;
     }
+    const existingRevision = existingObj ? (Number(existingObj.serverRevision) || 1) : baseRevision;
     stateObj.serverRevision = nextRevision;
     stateObj.lastWriterDeviceId = typeof raw.deviceId === 'string' ? raw.deviceId.slice(0, 64) : null;
     const stateJson = JSON.stringify(stateObj);
 
-    let diskWriteOk = false;
-    try {
-      fs.writeFileSync(targetFile, stateJson, 'utf8');
-      diskWriteOk = true;
-    } catch (fsErr) {
-      console.warn(`Warning writing ${targetFile}:`, fsErr.message);
-    }
-
-    let dbWriteOk = true;
+    let dbWriteOk = false;
     if (isDbConnected && pool) {
-      dbWriteOk = false;
       try {
         await pool.query(
           `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
@@ -1564,19 +1959,43 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
         }
         dbWriteOk = true;
       } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
         console.warn('MySQL state sync warning:', dbErr.message);
       }
     }
 
-    if ((isDbConnected && pool && !dbWriteOk) || !diskWriteOk) {
-      return res.status(500).json({
+    // Do not advance serverRevision on local disk cache unless DB write succeeded (prevents self-409 on reconnect retry)
+    const diskStateObj = dbWriteOk ? stateObj : { ...stateObj, serverRevision: existingRevision, persistedToDb: false };
+    let diskWriteOk = false;
+    try {
+      writeJsonFileAtomic(targetFile, dbWriteOk ? stateJson : JSON.stringify(diskStateObj));
+      diskWriteOk = true;
+    } catch (fsErr) {
+      console.warn(`Warning writing ${targetFile}:`, fsErr.message);
+    }
+
+    // Never falsely report DB synchronization success when MySQL did not persist the write
+    const dbRequired = isDbPersistenceRequired();
+    if ((dbRequired && !dbWriteOk) || (!dbWriteOk && !diskWriteOk)) {
+      return res.status(503).json({
         success: false,
+        persistedToDb: false,
+        diskFallbackSaved: diskWriteOk,
+        code: 'DB_OFFLINE',
         storeId,
-        message: 'Failed to persist store POS state.'
+        serverRevision: existingRevision,
+        message: dbLastError ? `Database offline (${dbLastError}) — saved to local fallback only, NOT saved to MySQL.` : 'Database offline — changes were not persisted to MySQL.'
       });
     }
 
-    res.json({ success: true, storeId, serverRevision: nextRevision, message: `Active dispensers and state synchronized for store ${storeId}!` });
+    // Capture durable backup snapshot on every closed shift milestone
+    const prevShiftLen = Array.isArray(existingObj?.shiftHistory) ? existingObj.shiftHistory.length : 0;
+    const nextShiftLen = Array.isArray(stateObj.shiftHistory) ? stateObj.shiftHistory.length : 0;
+    if (dbWriteOk && stateObj.shiftStatus === 'SHIFT_ENDED' && (nextShiftLen > prevShiftLen || existingObj?.shiftStatus !== 'SHIFT_ENDED')) {
+      await archivePosStateBackup(storeId, stateObj, 'shift_close', req.storeSession?.username || req.adminSession?.username || stateObj.cashierName || 'system');
+    }
+
+    res.json({ success: true, persistedToDb: dbWriteOk, storeId, serverRevision: nextRevision, message: `Active dispensers and state synchronized for store ${storeId}!` });
   } catch (err) {
     console.error('Error synchronizing POS state:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -1643,62 +2062,339 @@ app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
   }
 });
 
-// 9a. Clear POS State across server & database (Isolated per storeId)
+// 9a. Clear POS State across server & database (Isolated per storeId; soft-archives snapshot first)
 app.post('/api/clear-pos-state', requireStoreActive, async (req, res) => {
   try {
     const requestedStoreId = req.query.storeId || req.body?.storeId || 'store_amigo';
     const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
+    const actor = req.adminSession?.username || req.storeSession?.username || 'system';
     const targetFile = getPosStateFilePath(storeId);
-    if (fs.existsSync(targetFile)) {
-      try { fs.unlinkSync(targetFile); } catch (_) { }
+    const existingObj = await loadExistingPosState(storeId, targetFile);
+    const backupMeta = (existingObj && !existingObj.dataCleared)
+      ? await archivePosStateBackup(storeId, existingObj, 'clear_pos_state', actor)
+      : null;
+    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        code: 'DB_OFFLINE',
+        message: 'Cannot clear remote POS state while database is offline.'
+      });
     }
+    const nextRevision = (Number(existingObj?.serverRevision) || 1) + 1;
+    const clearedTombstone = {
+      storeId,
+      dataCleared: true,
+      clearedAt: new Date().toISOString(),
+      clearedBy: actor,
+      lastBackupId: backupMeta?.backupId || null,
+      serverRevision: nextRevision,
+      lastWriterDeviceId: null,
+      shiftStatus: 'SHIFT_ENDED',
+      shiftNumber: 1,
+      slots: [],
+      shiftHistory: [],
+      inStockInventory: [],
+      inventory: [],
+      inventoryBarcodes: {},
+      soldOutThisShift: [],
+      partialTakeOuts: [],
+      soldBarcodes: [],
+      auditTrail: []
+    };
+    const clearedJson = JSON.stringify(clearedTombstone);
+    writeJsonFileAtomic(targetFile, clearedJson);
+    let dbCleared = false;
     if (isDbConnected && pool) {
       try {
-        await pool.query('DELETE FROM store_pos_state WHERE store_id = ?', [storeId]);
-      } catch (dbErr) {
-        console.warn('MySQL store_pos_state clear warning:', dbErr.message);
-      }
-    }
-    if (storeId === 'store_amigo') {
-      if (fs.existsSync(POS_STATE_FILE)) {
-        try { fs.unlinkSync(POS_STATE_FILE); } catch (_) { }
-      }
-      if (isDbConnected && pool) {
-        try {
+        await pool.query(
+          `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
+          [storeId, clearedJson]
+        );
+        if (storeId === 'store_amigo') {
+          if (fs.existsSync(POS_STATE_FILE)) {
+            try { fs.unlinkSync(POS_STATE_FILE); } catch (_) { }
+          }
           await pool.query('DELETE FROM pos_state WHERE id = 1');
           await pool.query('DELETE FROM active_dispensers');
-        } catch (dbErr) {
-          console.warn('MySQL clear warning:', dbErr.message);
+        }
+        dbCleared = true;
+      } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+        console.warn('MySQL clear warning:', dbErr.message);
+      }
+    }
+    if (isDbPersistenceRequired() && !dbCleared) {
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Failed to clear POS state in MySQL.' });
+    }
+    try {
+      recordAuditEvent(getAdminState(), {
+        adminUsername: actor,
+        actorRole: req.adminSession ? 'ADMIN' : 'STORE',
+        actionType: 'CLEAR_POS_STATE_ARCHIVED',
+        targetEntity: 'store_pos_state',
+        targetId: storeId,
+        storeId,
+        details: { backupId: backupMeta?.backupId || null, previousRevision: Number(existingObj?.serverRevision) || 1, newRevision: nextRevision }
+      });
+    } catch (_) { }
+    res.json({ success: true, persistedToDb: dbCleared, storeId, serverRevision: nextRevision, backupId: backupMeta?.backupId || null, message: `Server POS state archived and cleared for store ${storeId}!` });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 9a-2. List Available POS Backup Snapshots (MySQL + Disk, isolated per storeId)
+app.get('/api/pos-backups', requireStoreActive, async (req, res) => {
+  try {
+    const requestedStoreId = req.query.storeId || 'store_amigo';
+    const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
+    const byId = new Map();
+    if (isDbConnected && pool) {
+      try {
+        const [rows] = await pool.query(
+          `SELECT id, store_id, backup_reason, server_revision, shift_count, active_box_count, inventory_count, created_by, created_at
+           FROM pos_state_backups WHERE store_id = ? ORDER BY created_at DESC LIMIT 50`,
+          [storeId]
+        );
+        for (const r of (rows || [])) {
+          byId.set(r.id, {
+            id: r.id,
+            storeId: r.store_id,
+            reason: r.backup_reason,
+            serverRevision: Number(r.server_revision) || 1,
+            shiftCount: Number(r.shift_count) || 0,
+            activeBoxCount: Number(r.active_box_count) || 0,
+            inventoryCount: Number(r.inventory_count) || 0,
+            createdBy: r.created_by || 'system',
+            createdAt: r.created_at,
+            source: 'mysql'
+          });
+        }
+      } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      }
+    }
+    const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
+    if (fs.existsSync(backupDir)) {
+      const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+      for (const fname of fs.readdirSync(backupDir)) {
+        if (!fname.startsWith(`pos_state_${cleanId}_`) || !fname.endsWith('.json')) continue;
+        try {
+          const env = JSON.parse(fs.readFileSync(path.join(backupDir, fname), 'utf8'));
+          const bid = env.id || fname;
+          if (!byId.has(bid) && env.storeId === storeId && env.state) {
+            byId.set(bid, {
+              id: bid,
+              storeId,
+              reason: env.reason || 'disk_backup',
+              serverRevision: Number(env.serverRevision || env.state?.serverRevision) || 1,
+              shiftCount: Array.isArray(env.state.shiftHistory) ? env.state.shiftHistory.length : 0,
+              activeBoxCount: (env.state.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length,
+              inventoryCount: Array.isArray(env.state.inStockInventory) ? env.state.inStockInventory.length : 0,
+              createdBy: env.createdBy || 'system',
+              createdAt: env.archivedAt,
+              source: 'disk',
+              fileName: fname
+            });
+          }
+        } catch (_) { }
+      }
+    }
+    const backups = Array.from(byId.values()).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    res.json({ success: true, storeId, backups });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 9a-3. Restore Store POS State from Backup Snapshot (MySQL or Disk, strictly scoped)
+app.post('/api/restore-pos-backup', requireStoreActive, async (req, res) => {
+  try {
+    const { backupId, storeId: bodyStoreId } = req.body || {};
+    const requestedStoreId = req.query.storeId || bodyStoreId || 'store_amigo';
+    const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
+    if (!backupId) return res.status(400).json({ success: false, message: 'backupId is required.' });
+
+    let restoredState = null;
+    if (isDbConnected && pool) {
+      const [rows] = await pool.query(
+        'SELECT state_data FROM pos_state_backups WHERE id = ? AND store_id = ? LIMIT 1',
+        [String(backupId), storeId]
+      );
+      if (rows.length > 0 && rows[0].state_data) {
+        restoredState = JSON.parse(rows[0].state_data);
+      }
+    }
+    if (!restoredState) {
+      const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
+      if (fs.existsSync(backupDir)) {
+        const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+        for (const fname of fs.readdirSync(backupDir)) {
+          if (!fname.startsWith(`pos_state_${cleanId}_`) || !fname.endsWith('.json')) continue;
+          try {
+            const env = JSON.parse(fs.readFileSync(path.join(backupDir, fname), 'utf8'));
+            if ((env.id === backupId || fname === backupId) && env.storeId === storeId && env.state) {
+              restoredState = env.state;
+              break;
+            }
+          } catch (_) { }
         }
       }
     }
-    res.json({ success: true, storeId, message: `Server POS state cleared for store ${storeId}!` });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// 9b. Multi-client User Accounts Sync
-app.post('/api/sync-users', requireStoreActive, (req, res) => {
-  try {
-    const users = req.body;
-    if (Array.isArray(users)) {
-      fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf8');
-      return res.json({ success: true });
+    if (!restoredState) {
+      return res.status(404).json({ success: false, message: `Backup "${backupId}" not found for store ${storeId}.` });
     }
-    res.status(400).json({ success: false, message: 'Expected array of users' });
+
+    const targetFile = getPosStateFilePath(storeId);
+    const currentObj = await loadExistingPosState(storeId, targetFile);
+    const actor = req.adminSession?.username || req.storeSession?.username || 'system';
+    if (currentObj && !currentObj.dataCleared) {
+      await archivePosStateBackup(storeId, currentObj, 'pre_restore', actor);
+    }
+
+    const nextRevision = Math.max(Number(currentObj?.serverRevision) || 1, Number(restoredState.serverRevision) || 1) + 1;
+    restoredState.storeId = storeId;
+    restoredState.dataCleared = false;
+    delete restoredState.__explicitWipe;
+    restoredState.serverRevision = nextRevision;
+    restoredState.restoredFromBackupId = backupId;
+    restoredState.restoredAt = new Date().toISOString();
+    const stateJson = JSON.stringify(restoredState);
+
+    writeJsonFileAtomic(targetFile, stateJson);
+    let dbWriteOk = false;
+    if (isDbConnected && pool) {
+      await pool.query(
+        `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
+        [storeId, stateJson]
+      );
+      if (storeId === 'store_amigo') {
+        await pool.query(
+          `INSERT INTO pos_state (id, state_data) VALUES (1, ?)
+           ON DUPLICATE KEY UPDATE state_data = VALUES(state_data)`,
+          [stateJson]
+        );
+        await syncStateToNormalizedTables(restoredState, pool);
+      }
+      dbWriteOk = true;
+    }
+    if (isDbPersistenceRequired() && !dbWriteOk) {
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL offline — backup restore could not persist to database.' });
+    }
+    recordAuditEvent(getAdminState(), {
+      adminUsername: actor,
+      actorRole: req.adminSession ? 'ADMIN' : 'STORE',
+      actionType: 'RESTORE_POS_BACKUP',
+      targetEntity: 'store_pos_state',
+      targetId: storeId,
+      storeId,
+      details: { backupId, nextRevision }
+    });
+    res.json({ success: true, persistedToDb: dbWriteOk, storeId, serverRevision: nextRevision, state: restoredState, message: `Restored backup ${backupId} for store ${storeId}.` });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-app.get('/api/load-users', requireStoreActive, (req, res) => {
+function getStoreUsersFilePath(storeId = 'store_amigo') {
+  const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(DATA_DIR, `registered_users_${cleanId}.json`);
+}
+
+function isPlatformAdminAccountRecord(u) {
+  if (!u || typeof u !== 'object') return false;
+  const role = String(u.role || '').toUpperCase();
+  const sName = String(u.signInName || u.username || '').toLowerCase();
+  return Boolean(u.isAdmin === true || role === 'SUPER_ADMIN' || sName === 'admin' || sName === 'superadmin');
+}
+
+function filterUsersForStorePartition(list, storeId) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const u of list) {
+    if (!u || typeof u !== 'object') continue;
+    if (isPlatformAdminAccountRecord(u)) continue;
+    if (u.storeId && u.storeId !== storeId) continue;
+    out.push({ ...u, storeId });
+  }
+  return out;
+}
+
+// 9b. Multi-client User Accounts Sync (MySQL + File fallback, strictly partitioned per storeId)
+app.post('/api/sync-users', requireStoreActive, async (req, res) => {
   try {
-    if (fs.existsSync(USERS_FILE)) {
+    const storeId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.body?.storeId || req.headers['x-store-id'] || req.authorizedStoreId || 'store_amigo');
+    const rawBody = req.body;
+    const rawUsers = Array.isArray(rawBody) ? rawBody : (Array.isArray(rawBody?.users) ? rawBody.users : null);
+    if (!rawUsers) {
+      return res.status(400).json({ success: false, message: 'Expected array of users' });
+    }
+    const scopedUsers = filterUsersForStorePartition(rawUsers, storeId);
+    const serialized = JSON.stringify(scopedUsers, null, 2);
+    writeJsonFileAtomic(getStoreUsersFilePath(storeId), serialized);
+    let dbOk = false;
+    if (isDbConnected && pool) {
+      try {
+        await pool.query(
+          `INSERT INTO platform_state_kv (state_key, state_json) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE state_json = VALUES(state_json), updated_at = CURRENT_TIMESTAMP`,
+          [`registered_users:${storeId}`, serialized]
+        );
+        dbOk = true;
+      } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      }
+    }
+    if (isDbPersistenceRequired() && !dbOk) {
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Users cached locally only — database offline.' });
+    }
+    return res.json({ success: true, storeId, persistedToDb: dbOk, count: scopedUsers.length });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/load-users', requireStoreActive, async (req, res) => {
+  try {
+    const storeId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.headers['x-store-id'] || req.authorizedStoreId || 'store_amigo');
+    const storeUsersFile = getStoreUsersFilePath(storeId);
+    if (isDbConnected && pool) {
+      try {
+        const [rows] = await pool.query(
+          'SELECT state_json FROM platform_state_kv WHERE state_key = ? LIMIT 1',
+          [`registered_users:${storeId}`]
+        );
+        if (rows.length > 0 && rows[0].state_json) {
+          const parsed = filterUsersForStorePartition(JSON.parse(rows[0].state_json), storeId);
+          return res.json({ success: true, storeId, users: parsed, source: 'mysql' });
+        }
+        if (storeId === 'store_amigo') {
+          const [legacyRows] = await pool.query("SELECT state_json FROM platform_state_kv WHERE state_key = 'registered_users' LIMIT 1");
+          if (legacyRows.length > 0 && legacyRows[0].state_json) {
+            const parsed = filterUsersForStorePartition(JSON.parse(legacyRows[0].state_json), 'store_amigo');
+            return res.json({ success: true, storeId, users: parsed, source: 'mysql' });
+          }
+        }
+      } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      }
+    }
+    if (fs.existsSync(storeUsersFile)) {
+      const raw = fs.readFileSync(storeUsersFile, 'utf8');
+      return res.json({ success: true, storeId, users: filterUsersForStorePartition(JSON.parse(raw), storeId), source: 'disk' });
+    }
+    if (storeId === 'store_amigo' && fs.existsSync(USERS_FILE)) {
       const raw = fs.readFileSync(USERS_FILE, 'utf8');
-      return res.json({ success: true, users: JSON.parse(raw) });
+      return res.json({ success: true, storeId, users: filterUsersForStorePartition(JSON.parse(raw), 'store_amigo'), source: 'disk' });
     }
-    res.json({ success: false, message: 'No users file found' });
+    res.json({ success: false, storeId, users: [], message: 'No users found for store' });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1710,17 +2406,16 @@ app.get('/api/active-dispensers', requireStoreActive, async (req, res) => {
     ? req.storeSession.storeId
     : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
   if (scopedStoreId !== 'store_amigo') {
-    const storeFile = getPosStateFilePath(scopedStoreId);
-    if (fs.existsSync(storeFile)) {
-      try {
-        const sObj = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
-        const slots = (sObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber);
-        return res.json({ success: true, storeId: scopedStoreId, dispensers: slots });
-      } catch (_) { }
+    try {
+      const storeFile = getPosStateFilePath(scopedStoreId);
+      const sObj = await loadExistingPosState(scopedStoreId, storeFile);
+      const slots = (sObj?.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber);
+      return res.json({ success: true, storeId: scopedStoreId, dispensers: slots });
+    } catch (_) {
+      return res.json({ success: true, storeId: scopedStoreId, dispensers: [] });
     }
-    return res.json({ success: true, storeId: scopedStoreId, dispensers: [] });
   }
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
     const [rows] = await pool.query('SELECT * FROM active_dispensers ORDER BY box_number');
     res.json({ success: true, dispensers: rows });
@@ -1731,7 +2426,7 @@ app.get('/api/active-dispensers', requireStoreActive, async (req, res) => {
 
 // 11. Store Inventory (Table Query - Scoped by store_id)
 app.get('/api/inventory', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
@@ -1783,35 +2478,63 @@ app.post('/api/log-scan', requireStoreActive, async (req, res) => {
           barcode: s.barcode
         });
       } catch (invErr) {
+        if (invErr?.code === 'DB_OFFLINE' || invErr?.statusCode === 503) {
+          return res.status(503).json({
+            success: false,
+            persistedToDb: false,
+            code: 'DB_OFFLINE',
+            message: invErr.message
+          });
+        }
         inventoryError = invErr.message;
-        // If the pack was already depleted or oversold, log and return appropriate status
         console.warn(`[POS Inventory Notice] Sale update for pack #${cleanPack}: ${invErr.message}`);
       }
     }
 
+    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        code: 'DB_OFFLINE',
+        message: 'Database is offline — scan was not persisted to MySQL.'
+      });
+    }
+
     // 2. Insert into ticket_scans_log (MySQL when connected)
+    let scanDbOk = false;
     if (isDbConnected && pool) {
       try {
         await pool.query(
           `INSERT INTO ticket_scans_log (
-            barcode, box_number, game_name, pack_number,
+            date, time, barcode, box_number, game_name, pack_number,
             ticket_number, ticket_price, cashier, shift_number, store_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            s.barcode || 'UNKNOWN', s.boxNumber || 0,
+            dateStr, timeStr, s.barcode || 'UNKNOWN', s.boxNumber || 0,
             s.gameName || 'Scratch Off', s.packNumber || '---',
             parseIntSafe(s.ticketNumber, 0), parseNum(s.price, 0),
             s.cashier || 'master', parseIntSafe(s.shiftNumber, 1),
             storeId || 'store_amigo'
           ]
         );
+        scanDbOk = true;
       } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
         console.warn('MySQL log-scan insert warning:', dbErr.message);
+        if (isDbPersistenceRequired()) {
+          return res.status(503).json({
+            success: false,
+            persistedToDb: false,
+            code: 'DB_OFFLINE',
+            message: `Database error persisting ticket scan: ${dbErr.message}`
+          });
+        }
       }
     }
 
     res.json({
       success: true,
+      persistedToDb: scanDbOk,
       message: inventoryError ? `Scan recorded (${inventoryError})` : 'Scan logged and pack inventory updated.',
       inventory: inventoryResult,
       notice: inventoryError || null
@@ -1823,7 +2546,7 @@ app.post('/api/log-scan', requireStoreActive, async (req, res) => {
 
 // 13. Query Human-Readable SQL Views Directly
 app.get('/api/views/:viewName', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   const allowedViews = [
     'v_current_dispenser_rack',
     'v_daily_sales_overview',
@@ -2851,7 +3574,27 @@ function getAdminState() {
 
 function saveAdminState(st) {
   try {
-    fs.writeFileSync(ADMIN_STATE_FILE, JSON.stringify(st, null, 2), 'utf8');
+    const payload = JSON.stringify(st, null, 2);
+    writeJsonFileAtomic(ADMIN_STATE_FILE, payload);
+    if (isDbConnected && pool && st && typeof st === 'object') {
+      // Persist non-session admin config/requests/allocations snapshot to MySQL for container restarts
+      const dbMirror = JSON.stringify({
+        stores: st.stores || [],
+        catalog: st.catalog || [],
+        ticketRequests: st.ticketRequests || [],
+        approvedTickets: st.approvedTickets || [],
+        allocations: st.allocations || [],
+        feedback: st.feedback || [],
+        lotteryStates: st.lotteryStates || []
+      });
+      pool.query(
+        `INSERT INTO platform_state_kv (state_key, state_json) VALUES ('admin_state_snapshot', ?)
+         ON DUPLICATE KEY UPDATE state_json = VALUES(state_json), updated_at = CURRENT_TIMESTAMP`,
+        [dbMirror]
+      ).catch(dbErr => {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      });
+    }
   } catch (e) {
     console.error('Error saving admin state file:', e);
   }
@@ -2948,15 +3691,31 @@ async function requireStoreActive(req, res, next) {
         message: 'Access Denied: Store session is invalid or has been revoked due to store status change. Please log in again.'
       });
     }
-    if (explicitStoreId && session.storeId && explicitStoreId !== session.storeId) {
+    const requestedIds = [
+      req.headers['x-store-id'],
+      req.body?.storeId,
+      req.body?.fromStoreId,
+      req.query?.storeId
+    ].map(v => String(v || '').trim()).filter(Boolean);
+    const mismatchId = requestedIds.find(id => session.storeId && id !== session.storeId);
+    if (mismatchId) {
       return res.status(403).json({
         success: false,
         code: 'STORE_ACCESS_DENIED',
-        message: `Access Denied: Store session for "${session.storeId}" cannot access "${explicitStoreId}".`
+        message: `Access Denied: Store session for "${session.storeId}" cannot access "${mismatchId}".`
       });
     }
     req.storeSession = session;
     req.authorizedStoreId = session.storeId;
+  }
+
+  // Enforce fail-closed authentication on all store POS routes (prevent anonymous access/overwrites)
+  if (!req.adminSession && !req.storeSession) {
+    return res.status(401).json({
+      success: false,
+      code: 'AUTH_REQUIRED',
+      message: 'Authentication required. Please sign in to access store POS data.'
+    });
   }
 
   const storeId = req.storeSession?.storeId || explicitStoreId || 'store_amigo';
@@ -3057,38 +3816,38 @@ app.post('/api/auth/login', async (req, res) => {
 
     // In-memory state fallbacks (merged without dropping DB candidates)
     if (Array.isArray(st.admins)) {
-        for (const a of st.admins) {
-          const isMatch = (
-            (a.email || '').toLowerCase().trim() === normIdentifier ||
-            (a.username || '').toLowerCase().trim() === normIdentifier ||
-(a.id || '').toLowerCase().trim() === normIdentifier
+      for (const a of st.admins) {
+        const isMatch = (
+          (a.email || '').toLowerCase().trim() === normIdentifier ||
+          (a.username || '').toLowerCase().trim() === normIdentifier ||
+          (a.id || '').toLowerCase().trim() === normIdentifier
         ) && a.is_active !== false;
-if (isMatch && !adminCandidates.some(c => (c.username || '').toLowerCase() === (a.username || '').toLowerCase())) {
-  adminCandidates.push(a);
-}
+        if (isMatch && !adminCandidates.some(c => (c.username || '').toLowerCase() === (a.username || '').toLowerCase())) {
+          adminCandidates.push(a);
+        }
       }
     }
     if (Array.isArray(st.storeUsers)) {
-    for (const u of st.storeUsers) {
-      const isMatch = (
-        (u.email || '').toLowerCase().trim() === normIdentifier ||
-        (u.username || '').toLowerCase().trim() === normIdentifier ||
-        (u.normalizedEmail || '').toLowerCase().trim() === normIdentifier ||
-        (u.id || '').toLowerCase().trim() === normIdentifier ||
-      (u.storeId || u.store_id || '').toLowerCase().trim() === normIdentifier
+      for (const u of st.storeUsers) {
+        const isMatch = (
+          (u.email || '').toLowerCase().trim() === normIdentifier ||
+          (u.username || '').toLowerCase().trim() === normIdentifier ||
+          (u.normalizedEmail || '').toLowerCase().trim() === normIdentifier ||
+          (u.id || '').toLowerCase().trim() === normIdentifier ||
+          (u.storeId || u.store_id || '').toLowerCase().trim() === normIdentifier
         ) && u.isActive !== false;
-      if (isMatch && !storeCandidates.some(c => c.id === u.id || ((c.store_id || c.storeId) === (u.storeId || u.store_id) && (c.username || '').toLowerCase() === (u.username || '').toLowerCase()))) {
-        storeCandidates.push(u);
+        if (isMatch && !storeCandidates.some(c => c.id === u.id || ((c.store_id || c.storeId) === (u.storeId || u.store_id) && (c.username || '').toLowerCase() === (u.username || '').toLowerCase()))) {
+          storeCandidates.push(u);
+        }
       }
     }
-  }
 
-  // 2. Verify submitted password strictly against stored PBKDF2 hashes across matching candidates
-  let matchedAdmin = adminCandidates.find(a => verifyPassword(rawPassword, a.password_hash)) || null;
-  let isAdminMatch = Boolean(matchedAdmin);
+    // 2. Verify submitted password strictly against stored PBKDF2 hashes across matching candidates
+    let matchedAdmin = adminCandidates.find(a => verifyPassword(rawPassword, a.password_hash)) || null;
+    let isAdminMatch = Boolean(matchedAdmin);
 
-  let matchedStoreUser = null;
-  let isStoreMatch = false;
+    let matchedStoreUser = null;
+    let isStoreMatch = false;
     for (const candidate of storeCandidates) {
       const sHash = candidate.password_hash || candidate.passwordHash;
       if (verifyPassword(rawPassword, sHash)) {
@@ -6717,6 +7476,15 @@ app.get('/api/store/allocations', requireStoreActive, (req, res) => {
   res.json({ success: true, allocations });
 });
 
+function sendInventoryRouteError(res, err, fallbackStatus = 400) {
+  if (err?.code === 'DB_OFFLINE' || err?.statusCode === 503) {
+    return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: err.message });
+  }
+  const msg = String(err?.message || 'Inventory error');
+  const status = msg.includes('Access Denied') || msg.includes('Unauthorized') ? 403 : fallbackStatus;
+  return res.status(status).json({ success: false, message: msg });
+}
+
 // Store: Receive allocated pack into store inventory
 app.post('/api/store/receive-allocation', requireStoreActive, async (req, res) => {
   const storeId = (req.storeSession && !req.adminSession)
@@ -6729,22 +7497,25 @@ app.post('/api/store/receive-allocation', requireStoreActive, async (req, res) =
     return res.status(404).json({ success: false, message: 'Allocation record not found for this store.' });
   }
 
-  alloc.status = 'RECEIVED';
-  alloc.receivedAt = new Date().toISOString();
-  saveAdminState(st);
-
-  // Authoritatively record receipt in enterprise inventoryService
   try {
     await inventoryService.confirmStoreReceipt({
       storeId,
       packNumber: alloc.packNumber,
+      gameId: alloc.gameId,
       receivedBy: receivedBy || 'cashier'
     });
   } catch (invErr) {
+    if (invErr?.code === 'DB_OFFLINE' || invErr?.statusCode === 503) {
+      return sendInventoryRouteError(res, invErr);
+    }
     console.warn('Inventory confirmation warning:', invErr.message);
   }
 
-  res.json({ success: true, allocation: alloc, message: `Pack #${alloc.packNumber} received.` });
+  alloc.status = 'RECEIVED';
+  alloc.receivedAt = new Date().toISOString();
+  saveAdminState(st);
+
+  res.json({ success: true, persistedToDb: isDbConnected && Boolean(pool), allocation: alloc, message: `Pack #${alloc.packNumber} received.` });
 });
 
 // ============================================================================
@@ -6804,7 +7575,7 @@ app.get('/api/inventory/packs', requireStoreActive, (req, res) => {
 
 // Store Confirms Receipt of Allocated Pack
 app.post('/api/inventory/receive', requireStoreActive, async (req, res) => {
-  const { storeId, packNumber, packId, receivedBy } = req.body || {};
+  const { storeId, packNumber, packId, gameId, receivedBy } = req.body || {};
   const effectiveStoreId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
     : (storeId || req.authorizedStoreId || 'store_amigo');
@@ -6813,11 +7584,12 @@ app.post('/api/inventory/receive', requireStoreActive, async (req, res) => {
       storeId: effectiveStoreId,
       packNumber,
       packId,
+      gameId,
       receivedBy: receivedBy || 'cashier'
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -6835,9 +7607,9 @@ app.post('/api/inventory/activate', requireStoreActive, async (req, res) => {
       boxNumber,
       activatedBy: activatedBy || 'cashier'
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -6870,10 +7642,9 @@ app.post('/api/inventory/sale', requireStoreActive, async (req, res) => {
       cashier: cashier || 'cashier',
       barcode
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    const isAuth = err.message && err.message.includes('Access Denied');
-    res.status(isAuth ? 403 : 400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -6903,9 +7674,9 @@ app.post('/api/inventory/reconcile-shift', requireStoreActive, async (req, res) 
       closedBy: closedBy || 'cashier',
       posLoggedSalesByPack: posLoggedSalesByPack || {}
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -6913,9 +7684,9 @@ app.post('/api/inventory/reconcile-shift', requireStoreActive, async (req, res) 
 app.post('/api/inventory/adjust', requireAdminRole, async (req, res) => {
   try {
     const result = await inventoryService.adjustPackInventory(req.body);
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -6923,29 +7694,37 @@ app.post('/api/inventory/adjust', requireAdminRole, async (req, res) => {
 app.post('/api/inventory/discontinue', requireAdminRole, async (req, res) => {
   try {
     const result = await inventoryService.discontinuePack(req.body);
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Return Pack to Warehouse
 app.post('/api/inventory/return', requireStoreActive, async (req, res) => {
   try {
-    const result = await inventoryService.returnPackToWarehouse(req.body);
-    res.json(result);
+    const body = req.body || {};
+    const effectiveStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (body.storeId || req.authorizedStoreId || 'store_amigo');
+    const result = await inventoryService.returnPackToWarehouse({ ...body, storeId: effectiveStoreId });
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Store-to-Store Transfer
 app.post('/api/inventory/transfer', requireStoreActive, async (req, res) => {
   try {
-    const result = await inventoryService.transferPackBetweenStores(req.body);
-    res.json(result);
+    const body = req.body || {};
+    const effectiveFromStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (body.fromStoreId || body.storeId || req.authorizedStoreId || 'store_amigo');
+    const result = await inventoryService.transferPackBetweenStores({ ...body, fromStoreId: effectiveFromStoreId });
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -6988,7 +7767,10 @@ app.post('/api/inventory/resolve-discrepancy', requireAdminRole, async (req, res
 });
 
 app.get('/api/inventory/ledger', requireStoreActive, (req, res) => {
-  const ledger = inventoryService.getInventoryLedger(req.query);
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+  const ledger = inventoryService.getInventoryLedger({ ...req.query, storeId: effectiveStoreId });
   res.json({ success: true, count: ledger.length, ledger });
 });
 
@@ -7020,6 +7802,15 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
     const cashier = String(body.cashier || req.user?.username || 'master').trim();
     const sessionInfo = body.sessionInfo ? String(body.sessionInfo).trim() : null;
 
+    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        code: 'DB_OFFLINE',
+        message: 'Database is offline — pending ticket was not persisted to MySQL.'
+      });
+    }
+
     if (isDbConnected && pool) {
       // 1. Check existing record
       const [existing] = await pool.query(
@@ -7031,6 +7822,7 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
         const row = existing[0];
         return res.json({
           success: true,
+          persistedToDb: true,
           isNew: false,
           isFirstScan: false,
           isPending: row.status === 'PENDING_SETUP',
@@ -7055,6 +7847,7 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
 
       return res.json({
         success: true,
+        persistedToDb: true,
         isNew: true,
         isFirstScan: true,
         isPending: true,
@@ -7069,9 +7862,10 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
       });
     }
 
-    // Fallback if DB is offline (In-memory / JSON)
+    // Only reachable when ALLOW_JSON_ONLY_STORAGE=true in dev
     return res.json({
       success: true,
+      persistedToDb: false,
       isNew: true,
       isFirstScan: true,
       isPending: true,
@@ -7088,6 +7882,10 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
       }
     });
   } catch (err) {
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Database connection lost — pending ticket was not persisted.' });
+    }
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -7145,6 +7943,16 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
       return res.status(400).json({ success: false, error: 'Box number must be between 1 and 100.' });
     }
 
+    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        code: 'DB_OFFLINE',
+        error: 'Database is offline — ticket configuration was not persisted to MySQL.',
+        message: 'Database is offline — ticket configuration was not persisted to MySQL.'
+      });
+    }
+
     if (isDbConnected && pool) {
       // Box availability check: check if occupied and handle replaceAction
       const [occupied] = await pool.query(
@@ -7171,22 +7979,24 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
         }
       }
 
-      // Check if dispenser box is occupied in active_dispensers
-      const [dispOccupied] = await pool.query(
-        "SELECT * FROM active_dispensers WHERE box_number = ? AND game_name != ? AND game_name IS NOT NULL AND game_name != ''",
-        [boxNumber, gameName]
-      );
-      if (dispOccupied.length > 0) {
-        if (body.replaceAction === 'empty' || body.replaceAction === 'replace' || body.replaceAction === 'return') {
-          await pool.query(
-            "DELETE FROM active_dispensers WHERE box_number = ?",
-            [boxNumber]
-          );
-        } else {
-          return res.status(400).json({
-            success: false,
-            error: `Box #${boxNumber} is currently occupied by active dispenser pack (${dispOccupied[0].game_name}).`
-          });
+      // Check legacy active_dispensers ONLY for store_amigo (global table has no store_id)
+      if (effectiveStoreId === 'store_amigo') {
+        const [dispOccupied] = await pool.query(
+          "SELECT * FROM active_dispensers WHERE box_number = ? AND game_name != ? AND game_name IS NOT NULL AND game_name != ''",
+          [boxNumber, gameName]
+        );
+        if (dispOccupied.length > 0) {
+          if (body.replaceAction === 'empty' || body.replaceAction === 'replace' || body.replaceAction === 'return') {
+            await pool.query(
+              "DELETE FROM active_dispensers WHERE box_number = ?",
+              [boxNumber]
+            );
+          } else {
+            return res.status(400).json({
+              success: false,
+              error: `Box #${boxNumber} is currently occupied by active dispenser pack (${dispOccupied[0].game_name}).`
+            });
+          }
         }
       }
 
@@ -7220,14 +8030,16 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
 
       return res.json({
         success: true,
+        persistedToDb: true,
         message: `Ticket successfully configured and assigned to Box #${boxNumber}`,
         ticket: updated[0]
       });
     }
 
-    // Offline / Local state fallback
+    // Only reachable when ALLOW_JSON_ONLY_STORAGE=true in dev
     res.json({
       success: true,
+      persistedToDb: false,
       message: `Ticket successfully configured and assigned to Box #${boxNumber}`,
       ticket: {
         store_id: effectiveStoreId,
@@ -7240,6 +8052,10 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
       }
     });
   } catch (err) {
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', error: 'Database connection lost — ticket configuration was not persisted.' });
+    }
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -7301,6 +8117,8 @@ if (process.env.NO_SERVER_LISTEN !== 'true') {
     console.log(`🚀 LottoTrack Backend API Server running at http://${HOST}:${PORT}`);
     initDatabase().catch(err => {
       console.warn('Database initialization warning on boot:', err.message);
+    }).finally(() => {
+      startDbReconnectLoop();
     });
   });
 }
