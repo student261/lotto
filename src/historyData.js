@@ -5,6 +5,9 @@ import { isSameBusinessDay } from './dayReportData.js';
 import {
   calculateSlotSoldTickets,
   calculateSoldOutRecordTickets,
+  calculateSoldOutRecordSalesAmount,
+  calculateReportSlotSoldTickets,
+  resolveHistoricalShiftTotals,
   isBoxActive,
   isBoxSoldOut,
   isBoxEmpty,
@@ -380,7 +383,7 @@ function buildCurrentClosedShiftRecord(state) {
   });
   dedupedSoldOut.forEach(so => {
     const sold = calculateSoldOutRecordTickets(so);
-    const amt = so.salesAmount !== undefined ? Number(so.salesAmount) : (sold * (Number(so.price) || 0));
+    const amt = calculateSoldOutRecordSalesAmount(so);
     totalSold += sold;
     totalRevenue += amt;
   });
@@ -396,7 +399,7 @@ function buildCurrentClosedShiftRecord(state) {
       })
     );
     if (!alreadyListed) {
-      const sold = s.ticketsSold !== undefined ? Number(s.ticketsSold) : calculateSlotSoldTickets(s);
+      const sold = calculateReportSlotSoldTickets(s);
       totalSold += sold;
       totalRevenue += sold * (Number(s.price) || 0);
     }
@@ -432,8 +435,8 @@ function buildCurrentClosedShiftRecord(state) {
     inStockSafeCount: Array.isArray(state.inStockInventory) ? state.inStockInventory.length : 0,
     removedCount: Array.isArray(state.partialTakeOuts) ? state.partialTakeOuts.length : 0,
     emptySlotsCount: getDispenserBoxCounts(state, state.storeId, state.storesList || []).empty,
-    slotsSnapshot: JSON.parse(JSON.stringify(slots)),
-    soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut)),
+    slotsSnapshot: JSON.parse(JSON.stringify(slots.map(s => (isBoxSoldOut(s) && !s.carriedOverSoldOut) ? { ...s, ticketsSold: calculateReportSlotSoldTickets(s) } : s))),
+    soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut.map(so => ({ ...so, ticketsSold: calculateSoldOutRecordTickets(so), salesAmount: calculateSoldOutRecordSalesAmount(so) })))),
     storeName: state.storeName || '',
     storeAddress: state.storeAddress || '',
     storeId: state.storeId || null,
@@ -488,8 +491,7 @@ export function getHistoryScreenData(state) {
     const startStr = h.startedAt ? new Date(h.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : (h.started || '—');
     const closeStr = h.endedAt ? new Date(h.endedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : (h.closed || '—');
     const person = h.cashier || h.cashierName || h.employee || state?.cashierName || 'Clerk';
-    const tickets = Number(h.totalTicketsSold !== undefined ? h.totalTicketsSold : (h.tickets || 0));
-    const sales = Number(h.totalSalesRevenue !== undefined ? h.totalSalesRevenue : (h.sales || 0));
+    const { tickets, sales } = resolveHistoricalShiftTotals(h);
 
     return {
       id: h.id || `live_shift_${shiftNum}`,

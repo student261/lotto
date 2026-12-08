@@ -10,7 +10,7 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import * as inventoryService from './inventoryService.js';
 import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction } from './src/scel.js';
-import { computeReportBoxSoldCount, isStrictPackCollision, calculateExpectedDrawerCash, calculateSlotRemainingTickets } from './src/data.js';
+import { computeReportBoxSoldCount, calculateSoldOutRecordSalesAmount, resolveHistoricalShiftTotals, isStrictPackCollision, calculateExpectedDrawerCash, calculateSlotRemainingTickets } from './src/data.js';
 
 dotenv.config();
 
@@ -54,7 +54,8 @@ const formatLocalBusinessDate = (val = null) => {
 
 const buildShiftReportPersistencePayload = (h = {}, targetStoreId = 'store_amigo', fallbackStoreJur = null) => {
   const floatVal = parseNum(h.drawerFloat, 0);
-  const lottoSales = parseNum(h.totalSalesRevenue, 0);
+  const resolvedTotals = resolveHistoricalShiftTotals(h);
+  const lottoSales = parseNum(resolvedTotals.sales, 0);
   const onlineSales = parseNum(h.onlineSales, 0);
   const cashes = parseNum(h.cashes, 0);
   const onlineCashes = parseNum(h.onlineCashes, 0);
@@ -82,7 +83,7 @@ const buildShiftReportPersistencePayload = (h = {}, targetStoreId = 'store_amigo
     shiftNumber: parseIntSafe(h.shiftNumber, 1),
     shiftDate,
     cashier: h.cashier || 'master',
-    totalTicketsSold: parseIntSafe(h.totalTicketsSold, 0),
+    totalTicketsSold: parseIntSafe(resolvedTotals.tickets, 0),
     totalSalesRevenue: lottoSales,
     onlineSales,
     cashes,
@@ -642,7 +643,7 @@ async function migrateCleanData(db) {
         }
       }
       if ((await hasIndex('lottery_pack_inventory', 'uk_physical_game_pack')) &&
-          !(await hasIndex('lottery_pack_inventory', 'uk_store_physical_game_pack'))) {
+        !(await hasIndex('lottery_pack_inventory', 'uk_store_physical_game_pack'))) {
         const [dupInv] = await db.query(
           `SELECT store_id, game_id, pack_number FROM lottery_pack_inventory GROUP BY store_id, game_id, pack_number HAVING COUNT(*) > 1 LIMIT 1`
         ).catch(() => [[]]);
@@ -1341,7 +1342,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
     for (const so of soldOutRows) {
       if (!so || !so.packNumber || so.packNumber === '---' || !so.gameName) continue;
       const sold = computeReportBoxSoldCount(so);
-      const amt = so.salesAmount !== undefined ? parseNum(so.salesAmount, sold * parseNum(so.price, 0)) : (sold * parseNum(so.price, 0));
+      const amt = calculateSoldOutRecordSalesAmount(so);
       await conn.query(
         `INSERT INTO shift_box_sales (
           shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
@@ -7071,8 +7072,9 @@ app.get('/api/admin/reports', requireAdminRole, (req, res) => {
         // Shift History
         const shifts = Array.isArray(raw.shiftHistory) ? raw.shiftHistory : [];
         shifts.forEach(sh => {
-          const shiftSold = Number(sh.totalTicketsSold ?? sh.ticketsSold ?? 0);
-          const shiftRev = Number(sh.totalSalesRevenue ?? sh.salesRevenue ?? (shiftSold * 2));
+          const resolvedSh = resolveHistoricalShiftTotals(sh);
+          const shiftSold = Number(resolvedSh.tickets ?? 0);
+          const shiftRev = Number(resolvedSh.sales ?? (shiftSold * 2));
           const shiftCash = Number(sh.cashes ?? 0);
           const shiftOverShort = Number(sh.drawerOverShort ?? 0);
           const shiftCounted = Number(sh.actualCashCounted ?? sh.countedCash ?? 0);

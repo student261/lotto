@@ -2,7 +2,7 @@
 import './style.css';
 import './design-system.css';
 import './responsive.css';
-import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, reconcileConflictingStates, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix } from './data.js';
+import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, reconcileConflictingStates, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix } from './data.js';
 import { sfx, voice } from './audio.js';
 import { setupDayReportHandlers, openDayReportModal, printDayReport, populateDayReportDOM } from './dayReportRenderer.js';
 import { getDayReportData, getScreenDayReportData } from './dayReportData.js';
@@ -1153,7 +1153,7 @@ export function getShiftSalesTotals() {
   });
   dedupedSoldOut.forEach(so => {
     const sold = calculateSoldOutRecordTickets(so);
-    const amt = so.salesAmount !== undefined ? so.salesAmount : (sold * (so.price || 0));
+    const amt = calculateSoldOutRecordSalesAmount(so);
     totalSold += sold;
     totalRevenue += amt;
   });
@@ -1164,7 +1164,7 @@ export function getShiftSalesTotals() {
       isSameSoldOutPackForBoxReport(so, s, { ...ctx, jurisdiction: s.jurisdiction || ctx.jurisdiction })
     );
     if (!alreadyInSoldOut) {
-      const sold = s.ticketsSold !== undefined ? Number(s.ticketsSold) : calculateSlotSoldTickets(s);
+      const sold = calculateReportSlotSoldTickets(s);
       totalSold += sold;
       totalRevenue += sold * (s.price || 0);
     }
@@ -3273,22 +3273,22 @@ function renderHeaderAndMetrics() {
   // 2. Aggregate across past shifts properly by date
   const todayPastTickets = (state.shiftHistory || [])
     .filter(h => isToday(h.endedAt || h.startedAt))
-    .reduce((acc, h) => acc + (h.totalTicketsSold || 0), 0);
+    .reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0);
   const totalTodayTickets = todayPastTickets + currentShiftTickets;
 
   const todayPastRevenue = (state.shiftHistory || [])
     .filter(h => isToday(h.endedAt || h.startedAt))
-    .reduce((acc, h) => acc + (h.totalSalesRevenue || 0), 0);
+    .reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).sales, 0);
   const totalTodayRevenue = todayPastRevenue + currentShiftSales;
 
   const weekPastTickets = (state.shiftHistory || [])
     .filter(h => isThisWeek(h.endedAt || h.startedAt))
-    .reduce((acc, h) => acc + (h.totalTicketsSold || 0), 0);
+    .reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0);
   const totalWeekTickets = weekPastTickets + currentShiftTickets;
 
   const monthPastTickets = (state.shiftHistory || [])
     .filter(h => isThisMonth(h.endedAt || h.startedAt))
-    .reduce((acc, h) => acc + (h.totalTicketsSold || 0), 0);
+    .reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0);
   const totalMonthTickets = monthPastTickets + currentShiftTickets;
 
   const hasLiveSales = Boolean(totalTodayRevenue > 0 || currentShiftSales > 0);
@@ -3640,7 +3640,7 @@ function renderDispenserRack() {
     } else if (state.shiftStatus === 'IN_PROGRESS') {
       displaySoldNumber = calculateSlotSoldTickets(slot);
     } else if (state.shiftStatus === 'SHIFT_ENDED') {
-      displaySoldNumber = slot.scannedInEndShift ? (slot.ticketsSold !== undefined ? slot.ticketsSold : calculateSlotSoldTickets(slot)) : calculateSlotSoldTickets(slot);
+      displaySoldNumber = slot.scannedInEndShift ? calculateReportSlotSoldTickets(slot) : calculateSlotSoldTickets(slot);
     } else {
       displaySoldNumber = calculateSlotSoldTickets(slot);
     }
@@ -7968,7 +7968,7 @@ function buildEndShiftModalSoldOutItems() {
           gameId: s.gameId || null,
           jurisdiction: s.jurisdiction || state.lotteryJurisdiction || null,
           gameName: s.gameName || 'Pack Sold Out',
-          ticketsSold: s.ticketsSold !== undefined ? s.ticketsSold : calculateSlotSoldTickets(s),
+          ticketsSold: calculateReportSlotSoldTickets(s),
           isSoldOutPack: true
         });
       }
@@ -8325,7 +8325,7 @@ function collectSessionSoldOutList({ includeReturns = false, includeCarriedRack 
         deduped.push({
           ...s,
           closeTicket: s.currentTicket,
-          ticketsSold: s.ticketsSold !== undefined ? s.ticketsSold : calculateSlotSoldTickets(s),
+          ticketsSold: calculateReportSlotSoldTickets(s),
           isSoldOut: true
         });
       }
@@ -8871,7 +8871,7 @@ function renderShiftClosedReportPreview() {
     const boxSoldOuts = reportSoldOut.filter(so => so && Number(so.boxNumber) === box);
     boxSoldOuts.forEach(so => {
       const sold = calculateSoldOutRecordTickets(so);
-      const amount = so.salesAmount !== undefined ? so.salesAmount : (sold * (so.price || 0));
+      const amount = calculateSoldOutRecordSalesAmount(so);
       const startStr = String(so.startTicket !== undefined ? so.startTicket : 0).padStart(3, '0');
       const closeStr = String(so.closeTicket ?? (so.isCountdown ? 0 : ((so.startTicket || 0) + sold))).padStart(3, '0');
       const isSold = sold > 0 || (Boolean(so.isSoldOut) && !so.isReturned);
@@ -8896,7 +8896,7 @@ function renderShiftClosedReportPreview() {
 
     // Also include slot itself if unreplaced current-shift SOLD_OUT and not already in boxSoldOuts
     if (isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction }))) {
-      const sold = slot.ticketsSold !== undefined ? slot.ticketsSold : calculateSlotSoldTickets(slot);
+      const sold = calculateReportSlotSoldTickets(slot);
       const amount = sold * (slot.price || 0);
       const startStr = String(slot.startTicket !== undefined ? slot.startTicket : 0).padStart(3, '0');
       const closeStr = String(slot.currentTicket ?? (slot.isCountdown ? 0 : ((slot.startTicket || 0) + sold))).padStart(3, '0');
@@ -9056,7 +9056,7 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
     const boxSoldOuts = dedupedSoldOut.filter(so => so && Number(so.boxNumber) === Number(boxNum));
     boxSoldOuts.forEach(so => {
       const sold = calculateSoldOutRecordTickets(so);
-      const amount = so.salesAmount !== undefined ? so.salesAmount : (sold * (so.price || 0));
+      const amount = calculateSoldOutRecordSalesAmount(so);
       const startNum = so.startTicket !== undefined ? so.startTicket : 0;
       const closeNum = (so.closeTicket !== undefined && so.closeTicket !== null)
         ? so.closeTicket
@@ -9134,7 +9134,7 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
         // Untouched unscanned slot: completely excluded from report rows
       }
     } else if (slot && isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction }))) {
-      const sold = slot.ticketsSold !== undefined ? slot.ticketsSold : calculateSlotSoldTickets(slot);
+      const sold = calculateReportSlotSoldTickets(slot);
       const amount = sold * (slot.price || 0);
       const startNum = slot.startTicket !== undefined ? slot.startTicket : 0;
       const closeNum = slot.currentTicket !== undefined ? slot.currentTicket : 0;
@@ -9364,7 +9364,7 @@ function openShiftReportModal() {
       // Also include sold-out packs on the printed 80mm receipt
       soldOutPacks.forEach(so => {
         const sold = calculateSoldOutRecordTickets(so);
-        const amt = so.salesAmount !== undefined ? so.salesAmount : (sold * (so.price || 0));
+        const amt = calculateSoldOutRecordSalesAmount(so);
         const row = document.createElement('div');
         row.className = 'receipt-row has-sales';
         const boxStr = `#${String(so.boxNumber).padStart(2, '0')}*`;
@@ -9591,7 +9591,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
   // Physical pack cumulative progress is preserved across shift boundaries.
   state.slots.forEach(s => {
     if (isBoxActive(s)) {
-      const shiftSold = (s.ticketsSold !== undefined && s.ticketsSold !== null && s.ticketsSold > 0) ? s.ticketsSold : calculateSlotSoldTickets(s);
+      const shiftSold = (s.ticketsSold !== undefined && s.ticketsSold !== null && s.ticketsSold > 0) ? calculateReportSlotSoldTickets(s) : calculateSlotSoldTickets(s);
       s.previousShiftSold = shiftSold;
       const priorPackSold = (s.packCumulativeSold !== undefined && s.packCumulativeSold !== null)
         ? s.packCumulativeSold
@@ -9834,7 +9834,7 @@ function renderInventoryStatusModal() {
       const prevStart = Number(prevAct.startTicket ?? 0);
       const spStart = Number(soRec.startTicket ?? 0);
       if (isDesc ? (prevStart > spStart) : (prevStart < spStart)) {
-        const pSold = prevAct.ticketsSold !== undefined ? Number(prevAct.ticketsSold) : calculateSlotSoldTickets(prevAct);
+        const pSold = calculateReportSlotSoldTickets(prevAct);
         if (pSold > 0) priorSold += pSold;
       }
     }
@@ -16362,6 +16362,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
         const row = document.createElement('tr');
         const actCount = h.activationsCount || 0;
+        const resolvedRowTotals = resolveHistoricalShiftTotals(h);
         row.innerHTML = `
         <td>
           <span class="history-shift-badge">
@@ -16370,8 +16371,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         </td>
         <td class="history-cashier-cell">${h.cashier || 'Clerk'}</td>
         <td class="history-date-cell">${dateFormatted}</td>
-        <td class="history-tickets-cell">${(h.totalTicketsSold || 0).toLocaleString()}</td>
-        <td class="history-sales-cell">$${Number(h.totalSalesRevenue || 0).toFixed(2)}</td>
+        <td class="history-tickets-cell">${resolvedRowTotals.tickets.toLocaleString()}</td>
+        <td class="history-sales-cell">$${Number(resolvedRowTotals.sales || 0).toFixed(2)}</td>
         <td class="history-act-cell">
           ${actCount > 0 ? `<span class="history-act-badge">${actCount}</span>` : `<span class="history-act-zero">0</span>`}
         </td>
@@ -16458,10 +16459,11 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       reportBodyRows.appendChild(row);
     });
 
+    const resolvedHist = resolveHistoricalShiftTotals(h);
     if (rows.length === 0) {
-      if ((h.totalTicketsSold || 0) > 0 || (h.totalSalesRevenue || 0) > 0) {
-        totalSold = h.totalTicketsSold || 0;
-        totalRevenue = h.totalSalesRevenue || 0;
+      if (resolvedHist.tickets > 0 || resolvedHist.sales > 0) {
+        totalSold = resolvedHist.tickets;
+        totalRevenue = resolvedHist.sales;
         const row = document.createElement('tr');
         row.innerHTML = `<td colspan="7" style="text-align:center; padding:20px; color:#94a3b8; font-style:italic;">
         Historical ${isDailyMode ? 'Day' : 'Shift'} #${h.shiftNumber} &bull; Total Sold: ${totalSold} tickets &bull; Revenue: $${Number(totalRevenue).toFixed(2)}
@@ -16476,8 +16478,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       }
     } else {
       // If calculated totals are higher than historical summary (due to auto-restored sold-out packs), use calculated totals
-      totalSold = Math.max(totalSold, h.totalTicketsSold || 0);
-      totalRevenue = Math.max(totalRevenue, h.totalSalesRevenue || 0);
+      totalSold = Math.max(totalSold, resolvedHist.tickets);
+      totalRevenue = Math.max(totalRevenue, resolvedHist.sales);
     }
 
     repTicketsSold.textContent = totalSold;
@@ -17825,15 +17827,18 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
       const isDaily = state.settings?.operationMode !== 'SHIFTS';
       const headers = [isDaily ? 'Day / Shift' : 'Shift #', 'Cashier', 'Started At', 'Ended At', 'Tickets Sold', 'Revenue ($)', 'Activations'];
-      const rows = state.shiftHistory.map(h => [
-        h.shiftNumber,
-        `"${h.cashier || ''}"`,
-        `"${h.startedAt || ''}"`,
-        `"${h.endedAt || ''}"`,
-        h.totalTicketsSold || 0,
-        Number(h.totalSalesRevenue || 0).toFixed(2),
-        h.activationsCount || 0
-      ]);
+      const rows = state.shiftHistory.map(h => {
+        const resolved = resolveHistoricalShiftTotals(h);
+        return [
+          h.shiftNumber,
+          `"${h.cashier || ''}"`,
+          `"${h.startedAt || ''}"`,
+          `"${h.endedAt || ''}"`,
+          resolved.tickets,
+          Number(resolved.sales || 0).toFixed(2),
+          h.activationsCount || 0
+        ];
+      });
 
       const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
       const encodedUri = encodeURI(csvContent);
@@ -18185,15 +18190,15 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const stLastShiftMail = document.getElementById('stLastShiftMail');
 
       if (lastHistory && !state.dataCleared) {
+        const lastHistTotals = resolveHistoricalShiftTotals(lastHistory);
         if (stLastShiftNo) stLastShiftNo.textContent = `#${lastHistory.shiftNumber || 1}`;
         if (stLastShiftBy) stLastShiftBy.textContent = `${lastHistory.cashier || 'Cashier'} · closed ${lastHistory.closedAt || lastHistory.endedAt ? new Date(lastHistory.endedAt || lastHistory.closedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) : 'Earlier'}`;
-        if (stLastShiftTickets) stLastShiftTickets.textContent = lastHistory.totalTicketsSold ?? 0;
+        if (stLastShiftTickets) stLastShiftTickets.textContent = lastHistTotals.tickets;
         const actBoxes = Array.isArray(lastHistory.slotsSnapshot)
           ? lastHistory.slotsSnapshot.filter(isBoxActive).length
           : (lastHistory.activeBoxesCount || 0);
         if (stLastShiftBoxes) stLastShiftBoxes.textContent = `${actBoxes} boxes`;
-        const rev = lastHistory.totalSalesRevenue !== undefined ? lastHistory.totalSalesRevenue : (lastHistory.totalSalesAmount || 0);
-        if (stLastShiftSales) stLastShiftSales.textContent = `$${Number(rev || 0).toFixed(2)}`;
+        if (stLastShiftSales) stLastShiftSales.textContent = `$${Number(lastHistTotals.sales || 0).toFixed(2)}`;
         if (stLastShiftMail) stLastShiftMail.textContent = lastHistory.emailStatus === 'sent' ? 'Email sent' : 'Report saved';
       } else {
         if (stLastShiftNo) stLastShiftNo.textContent = 'None';

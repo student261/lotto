@@ -311,7 +311,7 @@ test('2.5: Countdown sold, remaining & full-pack sell-out edge cases', () => {
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 150, currentTicket: 145, packSize: 150 }), 5);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 149, packSize: 150 }), 0);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 150, packSize: 150, status: 'SOLD_OUT' }), 150);
-  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 150, packSize: 150, status: 'SOLD_OUT' }), 150);
+  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 150, packSize: 150, status: 'SOLD_OUT' }), 2);
   assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 150, packSize: 150, price: 2 }), 150);
   assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 0, currentTicket: 145, packSize: 150, price: 2 }), 146);
   assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 149, currentTicket: 140, packSize: 150, price: 2 }), 141);

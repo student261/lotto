@@ -3,7 +3,7 @@
 // Exact Match to User-Provided Reference Designs
 // =============================================================
 
-import { toTitleCaseGameName, calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateExpectedDrawerCash, isBoxActive, isBoxSoldOut, isStrictPackCollision } from './data.js';
+import { toTitleCaseGameName, calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateExpectedDrawerCash, isBoxActive, isBoxSoldOut, isStrictPackCollision } from './data.js';
 import { deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 import { sfx } from './audio.js';
 import { getAuthHeaders } from './dbSync.js';
@@ -108,7 +108,7 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
     const sold = calculateSoldOutRecordTickets(sp);
     if (sold <= 0 && !isTrueSoldOutRecord(sp)) return;
     const price = Number(sp.price) || 1;
-    const amt = sp.salesAmount !== undefined ? Number(sp.salesAmount) : (sold * price);
+    const amt = calculateSoldOutRecordSalesAmount(sp);
     const start = sp.startTicket !== undefined ? sp.startTicket : 0;
     const close = sp.closeTicket !== undefined ? sp.closeTicket : (sp.packSize || 0);
     totalTickets += sold;
@@ -129,7 +129,7 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
     if (!isBoxSoldOut(s) || s.carriedOverSoldOut) return;
     const alreadyInList = todaySoldOuts.some(sp => isSameSoldOutPackForBoxReport(sp, s, engineCtx));
     if (alreadyInList) return;
-    const sold = s.ticketsSold !== undefined ? Number(s.ticketsSold) : calculateSlotSoldTickets(s);
+    const sold = calculateReportSlotSoldTickets(s);
     const price = Number(s.price) || 1;
     const amt = sold * price;
     const start = s.startTicket !== undefined ? s.startTicket : 0;
@@ -303,15 +303,18 @@ export function openPastDaysModal(state, onViewDayReport = null) {
   if (!modal) return;
 
   const pastDaysData = (state?.shiftHistory && state.shiftHistory.length > 0)
-    ? state.shiftHistory.map((s, idx) => ({
-        day: s.date || `Day #${s.shiftNumber || idx + 1}`,
-        cashier: s.cashier || s.cashierName || '—',
-        initial: (s.cashier || s.cashierName || '-').charAt(0).toUpperCase(),
-        openClose: s.openClose || ((s.openedTime || s.closedTime) ? `${s.openedTime || '—'} — ${s.closedTime || '—'}` : '—'),
-        tickets: Number(s.totalTicketsSold !== undefined ? s.totalTicketsSold : (s.tickets || 0)),
-        sales: Number(s.totalSalesRevenue !== undefined ? s.totalSalesRevenue : (s.sales || 0)),
-        activated: s.activationsCount || 0
-      }))
+    ? state.shiftHistory.map((s, idx) => {
+        const totals = resolveHistoricalShiftTotals(s);
+        return {
+          day: s.date || `Day #${s.shiftNumber || idx + 1}`,
+          cashier: s.cashier || s.cashierName || '—',
+          initial: (s.cashier || s.cashierName || '-').charAt(0).toUpperCase(),
+          openClose: s.openClose || ((s.openedTime || s.closedTime) ? `${s.openedTime || '—'} — ${s.closedTime || '—'}` : '—'),
+          tickets: totals.tickets,
+          sales: totals.sales,
+          activated: s.activationsCount || 0
+        };
+      })
     : [];
 
   // Header Badge

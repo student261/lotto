@@ -716,6 +716,13 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
     if (!isSoldOutFlag || priorSoldBase <= 0) return soldVal;
     return Math.min(soldVal, Math.max(0, packSize - priorSoldBase));
   };
+  const isPartial = Boolean(slot.isReturned || slot.isPartialTakeOut || slot.isDiscontinued || slot.isDamaged);
+  const hasTerminalClose = rawCurr !== null && rawCurr !== undefined && rawCurr !== '' && Number.isFinite(current) && current >= packSize;
+  // Terminal SOLD_OUT rule (GA & SC): inclusive count through packSize only when explicitly SOLD_OUT at >= packSize.
+  if (isSoldOutFlag && !isPartial && packSize > 0 && hasTerminalClose) {
+    if (start >= packSize) return 0;
+    return capSoldOutToRemainingPack(Math.min(packSize, Math.max(0, packSize - start + 1)));
+  }
 
   // Infer pack direction cleanly for untyped multi-shift slots using saved packStartTicket / priorSoldBase
   let resolvedCountdown = typeof slot.isCountdown === 'boolean' ? slot.isCountdown : null;
@@ -852,9 +859,29 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null) {
   return Math.max(0, packSize - current);
 }
 
+export function isStaleCountdownTerminalSoldOutRecord(rec) {
+  if (!rec || rec.carriedOverSoldOut) return false;
+  const isPartial = Boolean(rec.isReturned || rec.isPartialTakeOut || rec.isDiscontinued || rec.isDamaged);
+  if (isPartial || !(rec.status === 'SOLD_OUT' || rec.isSoldOut) || rec.isCountdown !== true) return false;
+  if (Number(rec.packCumulativeSoldBase) > 0) return false;
+  const packSize = Number(resolvePackSizeForRecord(rec) || 0);
+  const start = Number(rec.startTicket ?? rec.openTicket ?? rec.open ?? 0);
+  const rawClose = rec.currentTicket ?? rec.closeTicket ?? rec.close;
+  if (rawClose === null || rawClose === undefined || rawClose === '' || !Number.isFinite(packSize) || packSize <= 0) return false;
+  const close = Number(rawClose);
+  if (!Number.isFinite(start) || !Number.isFinite(close) || close < packSize || start >= packSize) return false;
+  const rawSold = (rec.ticketsSold !== undefined && rec.ticketsSold !== null) ? rec.ticketsSold : rec.sold;
+  if (rawSold === undefined || rawSold === null || rawSold === '' || rawSold === '-') return false;
+  const storedSold = Number(rawSold);
+  if (!Number.isFinite(storedSold) || storedSold <= 0) return false;
+  const oldBuggy = start === 0 ? 1 : Math.min(packSize, start + 1);
+  const corrected = Math.min(packSize, Math.max(0, packSize - start + 1));
+  return storedSold === oldBuggy && storedSold !== corrected;
+}
+
 export function calculateSoldOutRecordTickets(so) {
   if (!so) return 0;
-  if (so.ticketsSold !== undefined && so.ticketsSold !== null) return Math.max(0, Number(so.ticketsSold) || 0);
+  if (so.ticketsSold !== undefined && so.ticketsSold !== null && !isStaleCountdownTerminalSoldOutRecord(so)) return Math.max(0, Number(so.ticketsSold) || 0);
   const start = so.startTicket ?? so.openTicket ?? so.open ?? 0;
   const close = so.closeTicket ?? so.currentTicket ?? so.close ?? 0;
   const isPartial = Boolean(so.isReturned || so.isPartialTakeOut || so.isDiscontinued || so.isDamaged);
@@ -888,7 +915,8 @@ export function computeReportBoxSoldCount(boxOrSlot) {
     const n = parseFloat(String(v).replace(/[^0-9.-]/g, ''));
     return isNaN(n) ? def : n;
   };
-  if (boxOrSlot.sold !== undefined && boxOrSlot.sold !== null && boxOrSlot.sold !== '-') {
+  const isStaleTerminal = isStaleCountdownTerminalSoldOutRecord(boxOrSlot);
+  if (!isStaleTerminal && boxOrSlot.sold !== undefined && boxOrSlot.sold !== null && boxOrSlot.sold !== '-') {
     const n = parseInt(String(boxOrSlot.sold), 10);
     if (!isNaN(n) && n >= 0) return n;
   }
@@ -900,9 +928,9 @@ export function computeReportBoxSoldCount(boxOrSlot) {
     boxOrSlot.endShiftResolution === 'CARRY_FORWARD' ||
     boxOrSlot.scannedInEndShift === false
   );
-  if (!isNaN(explicitSold) && explicitSold > 0) return explicitSold;
+  if (!isStaleTerminal && !isNaN(explicitSold) && explicitSold > 0) return explicitSold;
   if (!isNaN(explicitSold) && explicitSold === 0 && isUnscannedZero) return 0;
-  if (boxOrSlot.isSoldOut || boxOrSlot.isReturned) {
+  if (isStaleTerminal || boxOrSlot.isSoldOut || boxOrSlot.isReturned) {
     return calculateSoldOutRecordTickets(boxOrSlot);
   }
   const start = boxOrSlot.startTicket !== undefined ? parseSafe(boxOrSlot.startTicket, 0) : parseSafe(boxOrSlot.open, 0);
@@ -916,6 +944,69 @@ export function computeReportBoxSoldCount(boxOrSlot) {
     price: parseMoney(boxOrSlot.price, 0),
     packSize: boxOrSlot.packSize ? parseSafe(boxOrSlot.packSize, 0) : undefined
   });
+}
+
+export function calculateSoldOutRecordSalesAmount(so) {
+  if (!so) return 0;
+  const sold = calculateSoldOutRecordTickets(so);
+  if (so.salesAmount !== undefined && so.salesAmount !== null && !isStaleCountdownTerminalSoldOutRecord(so)) {
+    return Number(so.salesAmount) || 0;
+  }
+  return sold * (Number(so.price) || 0);
+}
+
+export function calculateReportSlotSoldTickets(slot) {
+  if (!slot) return 0;
+  if (isStaleCountdownTerminalSoldOutRecord(slot)) {
+    return calculateSlotSoldTickets(slot);
+  }
+  return (slot.ticketsSold !== undefined && slot.ticketsSold !== null)
+    ? Number(slot.ticketsSold)
+    : calculateSlotSoldTickets(slot);
+}
+
+export function resolveHistoricalShiftTotals(h) {
+  if (!h) return { tickets: 0, sales: 0 };
+  const rawTickets = Number(h.totalTicketsSold !== undefined ? h.totalTicketsSold : (h.tickets || 0));
+  const rawSales = Number(h.totalSalesRevenue !== undefined ? h.totalSalesRevenue : (h.sales !== undefined ? h.sales : (h.totalSalesAmount || 0)));
+  if (h.isCurrentClosedShift) return { tickets: rawTickets, sales: rawSales };
+  const hasStale = (Array.isArray(h.soldOutSnapshot) && h.soldOutSnapshot.some(isStaleCountdownTerminalSoldOutRecord))
+    || (Array.isArray(h.slotsSnapshot) && h.slotsSnapshot.some(isStaleCountdownTerminalSoldOutRecord));
+  if (!hasStale) return { tickets: rawTickets, sales: rawSales };
+  let oldStaleTickets = 0;
+  let oldStaleSales = 0;
+  let newStaleTickets = 0;
+  let newStaleSales = 0;
+  const seen = new Set();
+  for (const so of (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : [])) {
+    if (!isStaleCountdownTerminalSoldOutRecord(so)) continue;
+    seen.add(`${so.boxNumber || ''}:${so.packNumber || ''}`);
+    const oldT = Number((so.ticketsSold !== undefined && so.ticketsSold !== null) ? so.ticketsSold : so.sold) || 0;
+    const oldA = (so.salesAmount !== undefined && so.salesAmount !== null) ? Number(so.salesAmount) : (oldT * (Number(so.price) || 0));
+    oldStaleTickets += oldT;
+    oldStaleSales += oldA;
+    newStaleTickets += calculateSoldOutRecordTickets(so);
+    newStaleSales += calculateSoldOutRecordSalesAmount(so);
+  }
+  for (const s of (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : [])) {
+    if (!isStaleCountdownTerminalSoldOutRecord(s)) continue;
+    if (seen.has(`${s.boxNumber || ''}:${s.packNumber || ''}`)) continue;
+    const oldT = Number((s.ticketsSold !== undefined && s.ticketsSold !== null) ? s.ticketsSold : s.sold) || 0;
+    const oldA = oldT * (Number(s.price) || 0);
+    const newT = calculateSlotSoldTickets(s);
+    oldStaleTickets += oldT;
+    oldStaleSales += oldA;
+    newStaleTickets += newT;
+    newStaleSales += newT * (Number(s.price) || 0);
+  }
+  // Only heal if the shift header still contains the unhealed stale totals (never double-subtract an already healed header).
+  if (rawTickets < oldStaleTickets || rawSales < oldStaleSales) {
+    return { tickets: rawTickets, sales: rawSales };
+  }
+  return {
+    tickets: Math.max(0, rawTickets + (newStaleTickets - oldStaleTickets)),
+    sales: Math.max(0, rawSales + (newStaleSales - oldStaleSales))
+  };
 }
 
 export function cleanGameTitle(name) {

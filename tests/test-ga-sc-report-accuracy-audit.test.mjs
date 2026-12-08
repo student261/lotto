@@ -76,16 +76,16 @@ test('1.1 Owner Decision #4: Countdown rules across active, sold-out, replacemen
   assert.strictEqual(computeReportBoxSoldCount(new30At24), 5);
   assert.strictEqual(serverComputeSold(new30At24), 5);
 
-  // Opening at #022 and marking sold out through #000 -> 23 sold, 0 remaining
+  // Opening at #022 and marking sold out: close=030 terminal marker -> 30-22+1=9; close=000 physical bottom scan -> 23 sold
   const part30SoldOut = { packSize: 30, price: 10, startTicket: 22, currentTicket: 30, isCountdown: true, status: 'SOLD_OUT', isSoldOut: true };
-  assert.strictEqual(calculateSlotSoldTickets(part30SoldOut), 23);
+  assert.strictEqual(calculateSlotSoldTickets(part30SoldOut), 9);
   assert.strictEqual(calculateSlotRemainingTickets(part30SoldOut), 0);
   assert.strictEqual(calculateSoldOutRecordTickets({ ...part30SoldOut, closeTicket: 0 }), 23);
   assert.strictEqual(serverComputeSold({ ...part30SoldOut, closeTicket: 0 }), 23);
 
-  // Opening at #000 and marking sold out -> 1 sold
+  // Opening at #000 and marking sold out: close=030 terminal marker -> 30 sold; close=000 physical bottom -> 1 sold
   const last1SoldOut = { packSize: 30, price: 10, startTicket: 0, currentTicket: 30, isCountdown: true, status: 'SOLD_OUT', isSoldOut: true };
-  assert.strictEqual(calculateSlotSoldTickets(last1SoldOut), 1);
+  assert.strictEqual(calculateSlotSoldTickets(last1SoldOut), 30);
   assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 0, packSize: 30, isCountdown: true, isSoldOut: true }), 1);
   assert.strictEqual(serverComputeSold({ startTicket: 0, closeTicket: 0, packSize: 30, isCountdown: true, isSoldOut: true }), 1);
 

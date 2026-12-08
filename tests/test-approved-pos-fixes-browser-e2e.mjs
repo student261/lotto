@@ -386,7 +386,7 @@ async function run() {
         s8Curr: s8.currentTicket,
         s8Sold: s8.ticketsSold,
         hasOldAndNew8: Boolean(row8Old && row8New && row8New.sold === 24),
-        row9SoldOut: Boolean(row9 && row9.isSoldOut && row9.sold === 25),
+        row9SoldOut: Boolean(row9 && row9.isSoldOut && row9.sold === 26),
         row10Tag: row10?.statusTag,
         reportHasZeroLabel: reportHtml.includes('Sold Out (0 sold)')
       };
@@ -396,7 +396,7 @@ async function run() {
     assert(unscannedConfirmRes.modalOpen && unscannedConfirmRes.subtitle.includes('Select only boxes that are SOLD OUT') && unscannedConfirmRes.listText.includes('Box #9') && !step1Opened.hasCarryAllBtn && step1Opened.modalOpen && step1Opened.step1Visible && step2Visible && reportEnded,
       'Get Report prompts confirmation for unscanned Box 9, then completes Step 1 -> Step 2 -> Report');
     assert(batchCDRes.hasOldAndNew8, 'Shift report renders BOTH Box 8 old sold-out pack AND replacement pack (24 sold)');
-    assert(batchCDRes.row9SoldOut, 'Confirmed unscanned Box 9 marked SOLD_OUT with 25 sold in Shift Report');
+    assert(batchCDRes.row9SoldOut, 'Confirmed unscanned Box 9 marked SOLD_OUT with 26 sold in Shift Report');
     assert(batchCDRes.row10Tag === 'Sold Out (0 sold)' && batchCDRes.reportHasZeroLabel, 'Report renders explicit zero-sales Sold Out (0 sold)');
 
     ws.close();

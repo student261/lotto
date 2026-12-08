@@ -122,10 +122,10 @@ test('Unit 2: Zero-sales SOLD_OUT & carriedOverSoldOut never inflate ASC/DESC ti
     boxNumber: 10, startTicket: 24, closeTicket: 24, packSize: 30, isCountdown: true, isSoldOut: true, ticketsSold: 0
   }), 0);
 
-  // Partial DESC sold-out (start 24 down to 000 = 25 tickets sold when close=packSize)
+  // Partial DESC terminal SOLD_OUT (start 24 through close=30 terminal marker = 30 - 24 + 1 = 7 tickets sold)
   assert.strictEqual(calculateSoldOutRecordTickets({
     boxNumber: 18, startTicket: 24, closeTicket: 30, packSize: 30, isCountdown: true, isSoldOut: true
-  }), 25);
+  }), 7);
 
   // Carried-over unreplaced prior-shift SOLD_OUT must return 0 in current shift/day math
   const carried = { boxNumber: 12, status: 'SOLD_OUT', isSoldOut: true, carriedOverSoldOut: true, packNumber: '0011707', price: 2, packSize: 150, startTicket: 0, currentTicket: 150, isCountdown: false };

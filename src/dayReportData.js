@@ -3,6 +3,10 @@
 import {
   calculateSlotSoldTickets,
   calculateSoldOutRecordTickets,
+  calculateSoldOutRecordSalesAmount,
+  calculateReportSlotSoldTickets,
+  isStaleCountdownTerminalSoldOutRecord,
+  resolveHistoricalShiftTotals,
   calculateSlotRemainingTickets,
   resolvePackSizeForRecord,
   calculateScratchProfit,
@@ -617,12 +621,12 @@ function computeSameDaySoldOutLifecycle(record, shiftsList, boxNum, state, engin
       const spStart = Number(record.startTicket ?? 0);
       const progressed = resolvedCountdown ? (prevStart > spStart) : (prevStart < spStart);
       if (progressed) {
-        const pSold = prevActive.ticketsSold !== undefined ? Number(prevActive.ticketsSold) : calculateSlotSoldTickets(prevActive);
+        const pSold = calculateReportSlotSoldTickets(prevActive);
         if (pSold > 0) priorSoldSamePack += pSold;
       }
     }
   }
-  const baseSoldRaw = record.ticketsSold !== undefined && record.ticketsSold !== null
+  const baseSoldRaw = (record.ticketsSold !== undefined && record.ticketsSold !== null && !isStaleCountdownTerminalSoldOutRecord(record))
     ? Number(record.ticketsSold)
     : calculateSoldOutRecordTickets({ ...record, isCountdown: resolvedCountdown });
   const totalPackSold = record.isReturned
@@ -1002,13 +1006,14 @@ export function getScreenDayReportData(state, options = {}) {
         const cName = h.cashier || h.cashierName || state?.cashierName || '—';
         const sStart = h.startedAt ? new Date(h.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) : '—';
         const sEnd = h.endedAt ? new Date(h.endedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) : '—';
+        const totals = resolveHistoricalShiftTotals(h);
         return {
           id: sNum,
           name: `Shift #${sNum} · ${cName}`,
           cashier: cName,
           time: `${sStart} – ${sEnd}`,
-          total: Number(h.totalSalesRevenue || 0),
-          tickets: Number(h.totalTicketsSold || 0),
+          total: totals.sales,
+          tickets: totals.tickets,
           isOpen: false
         };
       });
@@ -1394,13 +1399,14 @@ export function getScreenDayReportData(state, options = {}) {
       const cName = h.cashierName || h.cashier || 'Cashier';
       const sStart = h.startedAt ? new Date(h.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) : '—';
       const sEnd = h.endedAt ? new Date(h.endedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }) : '—';
+      const totals = resolveHistoricalShiftTotals(h);
       shifts.push({
         id: sNum,
         name: `Shift #${sNum} · ${cName}`,
         cashier: cName,
         time: `${sStart} – ${sEnd}`,
-        total: Number(h.totalSalesRevenue || 0),
-        tickets: Number(h.totalTicketsSold || 0),
+        total: totals.sales,
+        tickets: totals.tickets,
         isOpen: false
       });
     });
@@ -1529,8 +1535,8 @@ export function getTodayVsYesterdayComparison(state) {
 
   // 1. TODAY'S TOTALS (past closed shifts of today + current shift)
   const todayPastShifts = (state?.shiftHistory || []).filter(h => isToday(h.endedAt || h.startedAt));
-  const todayPastTickets = todayPastShifts.reduce((acc, h) => acc + Number(h.totalTicketsSold || 0), 0);
-  const todayPastRevenue = todayPastShifts.reduce((acc, h) => acc + Number(h.totalSalesRevenue || 0), 0);
+  const todayPastTickets = todayPastShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0);
+  const todayPastRevenue = todayPastShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).sales, 0);
   const todayPastCashes = todayPastShifts.reduce((acc, h) => acc + Number(h.cashes || 0), 0);
   const todayPastOnline = todayPastShifts.reduce((acc, h) => acc + Number(h.onlineSales || 0), 0);
   const todayPastOnlineCashes = todayPastShifts.reduce((acc, h) => acc + Number(h.onlineCashes || 0), 0);
@@ -1560,7 +1566,7 @@ export function getTodayVsYesterdayComparison(state) {
   dedupedCurrentSoldOut.forEach(so => {
     const sSold = calculateSoldOutRecordTickets(so);
     currentShiftTickets += sSold;
-    currentShiftRevenue += so.salesAmount !== undefined ? so.salesAmount : (sSold * (so.price || 0));
+    currentShiftRevenue += calculateSoldOutRecordSalesAmount(so);
   });
 
   const currentCashes = Number(state?.cashes || 0);
@@ -1594,8 +1600,8 @@ export function getTodayVsYesterdayComparison(state) {
 
   // 2. YESTERDAY'S TOTALS (from actual recorded shift history of yesterday)
   const yesterdayShifts = (state?.shiftHistory || []).filter(h => isYesterday(h.endedAt || h.startedAt));
-  const yesterdayTickets = yesterdayShifts.reduce((acc, h) => acc + Number(h.totalTicketsSold || 0), 0);
-  const yesterdayRevenue = yesterdayShifts.reduce((acc, h) => acc + Number(h.totalSalesRevenue || 0), 0);
+  const yesterdayTickets = yesterdayShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0);
+  const yesterdayRevenue = yesterdayShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).sales, 0);
   const yesterdayCashes = yesterdayShifts.reduce((acc, h) => acc + Number(h.cashes || 0), 0);
   const yesterdayOnline = yesterdayShifts.reduce((acc, h) => acc + Number(h.onlineSales || 0), 0);
   const yesterdayOnlineCashes = yesterdayShifts.reduce((acc, h) => acc + Number(h.onlineCashes || 0), 0);

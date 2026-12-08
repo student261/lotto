@@ -95,7 +95,7 @@ test('C1: Explicit ASC and DESC ticket calculations match exact lottery rules', 
   assert.strictEqual(determinePackDirection(60, 59), true);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 59, currentTicket: 35, packSize: 60, isCountdown: true }), 24);
   assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 59, currentTicket: 35, packSize: 60, isCountdown: true }), 36);
-  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 24, currentTicket: 60, packSize: 60, status: 'SOLD_OUT', isCountdown: true }), 25);
+  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 24, currentTicket: 60, packSize: 60, status: 'SOLD_OUT', isCountdown: true }), 37);
   assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 24, currentTicket: 60, packSize: 60, status: 'SOLD_OUT', isCountdown: true }), 0);
 });
 

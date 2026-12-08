@@ -173,7 +173,7 @@ async function run() {
     assert.equal(confirmModal.subtitle, 'Select only boxes that are SOLD OUT. Unchecked boxes stay active and unchanged.');
     assert.equal(confirmModal.count, '2');
     assert.equal(confirmModal.rows.length, 2);
-    assert.ok(confirmModal.rows[0].includes('Box #4') && confirmModal.rows[0].includes('UNSCANNED BOX 4') && confirmModal.rows[0].includes('50 tickets'));
+    assert.ok(confirmModal.rows[0].includes('Box #4') && confirmModal.rows[0].includes('UNSCANNED BOX 4') && confirmModal.rows[0].includes('51 tickets'));
     assert.ok(confirmModal.rows[1].includes('Box #11') && confirmModal.rows[1].includes('UNSCANNED ZERO') && confirmModal.rows[1].includes('0 tickets'));
     console.log('  PASS: 1. Get Report opens consolidated screen with Boxes 4 & 11 and exact selective prompt');
 
@@ -206,7 +206,7 @@ async function run() {
     })()`);
     assert.equal(step1AndReport.b4Status, 'ACTIVE', 'Box 4 stays ACTIVE until final confirm');
     assert.equal(step1AndReport.b11Status, 'ACTIVE', 'Box 11 stays ACTIVE until final confirm');
-    assert.ok(step1AndReport.soldListText.includes('Box #4') && step1AndReport.soldListText.includes('will be sold out (50 sold)'));
+    assert.ok(step1AndReport.soldListText.includes('Box #4') && step1AndReport.soldListText.includes('will be sold out (51 sold)'));
     assert.ok(step1AndReport.soldListText.includes('Box #11') && step1AndReport.soldListText.includes('will be sold out (0 sold)'));
 
     let ended = false;
@@ -227,16 +227,16 @@ async function run() {
       return {
         r4Sold: r4?.sold, r4IsSoldOut: r4?.isSoldOut, r4Amt: r4?.amount,
         r11Sold: r11?.sold, r11IsSoldOut: r11?.isSoldOut, r11Tag: r11?.statusTag,
-        repHasBox4: repHtml.includes('UNSCANNED BOX 4') && repHtml.includes('250.00'),
+        repHasBox4: repHtml.includes('UNSCANNED BOX 4') && repHtml.includes('255.00'),
         repHasZero: repHtml.includes('Sold Out (0 sold)'),
         s4AfterStatus: s4After?.status, s4AfterCarried: s4After?.carriedOverSoldOut,
         s11AfterStatus: s11After?.status, s11AfterCarried: s11After?.carriedOverSoldOut,
         newShiftStatus: window.state.shiftStatus
       };
     })()`);
-    assert.equal(reportAndNextShift.r4Sold, 50);
+    assert.equal(reportAndNextShift.r4Sold, 51);
     assert.equal(reportAndNextShift.r4IsSoldOut, true);
-    assert.equal(reportAndNextShift.r4Amt, 250);
+    assert.equal(reportAndNextShift.r4Amt, 255);
     assert.equal(reportAndNextShift.r11Sold, 0);
     assert.equal(reportAndNextShift.r11IsSoldOut, true);
     assert.equal(reportAndNextShift.r11Tag, 'Sold Out (0 sold)');
