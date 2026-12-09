@@ -782,7 +782,7 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
       return capSoldOutToRemainingPack(Math.max(0, start - current));
     }
     if (start === 0 && current === packSize - 1) return 0;
-    if (start === current) return 0;
+    if (start === current) return (start === 0 && slot.countdownSteppedDown && packSize > 1) ? (packSize - 1) : 0;
     if (start === 0 && current > 0 && current < packSize) {
       return Math.max(0, (packSize - 1) - current); // Brand-new 30-pack first scan #024 -> 29 - 24 = 5 sold
     }
@@ -3143,7 +3143,7 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
     merged.customGames = curGames;
   }
   if ((!Array.isArray(merged.settingsReportEmails) || merged.settingsReportEmails.length === 0) &&
-      Array.isArray(localState?.settingsReportEmails) && localState.settingsReportEmails.length > 0) {
+    Array.isArray(localState?.settingsReportEmails) && localState.settingsReportEmails.length > 0) {
     merged.settingsReportEmails = [...localState.settingsReportEmails];
   }
   if (localState?.dayReportCorrection) {

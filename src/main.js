@@ -484,6 +484,7 @@ function resetSlotToEmpty(slot) {
   slot.activatedDateStr = null;
   slot.activatedAt = null;
   delete slot.isCountdown;
+  delete slot.countdownSteppedDown;
   delete slot.carriedOverSoldOut;
   delete slot.endShiftResolution;
   delete slot.pendingEndShiftBarcode;
@@ -550,14 +551,15 @@ function stepSingleTicketSale(slot) {
   let soldOut = false;
   if (isDescending) {
     slot.isCountdown = true;
-    if (start === 0 && current === 0 && !(slot.packCumulativeSold > 0)) {
-      // Unstarted countdown roll at 000 starts dispensing from the top ticket (packSize - 1)
-      slot.startTicket = packSize - 1;
+    if (start === 0 && current === 0 && !(slot.packCumulativeSold > 0) && !slot.countdownSteppedDown) {
+      // Unstarted countdown roll at 000 starts dispensing from the top ticket while preserving startTicket=0 for full-pack SOLD_OUT (packSize - 0 = 30)
+      slot.countdownSteppedDown = true;
       slot.currentTicket = Math.max(0, packSize - 2);
     } else if (start === 0 && current === packSize - 1) {
-      slot.startTicket = packSize - 1;
+      slot.countdownSteppedDown = true;
       slot.currentTicket = Math.max(0, packSize - 2);
     } else if (current > 0) {
+      if (start === 0) slot.countdownSteppedDown = true;
       slot.currentTicket = current - 1;
     } else {
       slot.currentTicket = packSize;
@@ -9612,6 +9614,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
       s.scannedInEndShift = false;
       s.declaredOutThere = false;
       s.isSoldOut = false;
+      delete s.countdownSteppedDown;
       delete s.endShiftResolution;
       s.daysActive = (s.daysActive || 0) + 1;
     } else if (isBoxSoldOut(s)) {
