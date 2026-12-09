@@ -35,12 +35,232 @@ import {
   reapproveSuspendedStore
 } from './adminStoreSync.js';
 import { normalizeLotteryJurisdiction } from './scel.js';
+import {
+  getLotteryEngine,
+  parseStrictJurisdictionCode,
+  resolveStrictStoreJurisdiction,
+  parseStoreLotteryBarcode,
+  formatStorePackNumber,
+  getCanonicalPackIdentity
+} from './lotteryEngine.js';
+import { getStoresList, saveStoresList } from './data.js';
 
 // States & ticket formats managed in the admin "States & Formats" tab (server: /api/admin/lottery-states)
 let cachedLotteryStates = [
   { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', isActive: true },
   { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', isActive: true }
 ];
+
+const STATE_PREVIEW_DEFAULT_SAMPLES = Object.freeze({
+  GA: '16480183788000',
+  SC: '1705-002921-5-069'
+});
+
+const STATE_PREVIEW_SPEC = Object.freeze({
+  GA: {
+    requirement: '7 digits (complete 7-digit book number, leading zeros preserved)',
+    packExample: '0183788 (complete 7-digit GA book identity)',
+    formatDesc: '14-digit continuous numeric (GGGG-PPPPPPP-TTT) or dashed; retains full 7-digit pack identity.'
+  },
+  SC: {
+    requirement: '6 digits + separate 1-digit check digit (leading zeros preserved)',
+    packExample: '002921 · Check digit: 5 (kept separate; never shown as 7th digit)',
+    formatDesc: 'SCEL printed/scanned format: GGGG-PPPPPP-C-TTT (optional suffix); canonical identity uses 6-digit pack + separate check digit.'
+  }
+});
+
+function escAdminHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function getStrictStoreJurisdictionInfo(storeRecord) {
+  if (!storeRecord) return { ok: false, jurisdiction: null, bookDigits: null, stateCode: null };
+  const explicit = storeRecord.lotteryJurisdiction || storeRecord.lotteryState || null;
+  return resolveStrictStoreJurisdiction({
+    storeId: storeRecord.storeId || storeRecord.id || null,
+    explicitJurisdiction: explicit
+  });
+}
+
+function syncAdminStoresIntoPosList(adminStores = []) {
+  if (!Array.isArray(adminStores) || adminStores.length === 0) return;
+  try {
+    const posStores = getStoresList();
+    let changed = false;
+    for (const s of adminStores) {
+      if (!s || !s.storeId) continue;
+      const resolved = getStrictStoreJurisdictionInfo(s);
+      const jur = resolved.ok ? resolved.jurisdiction : null;
+      const existing = posStores.find(p => p && (p.id === s.storeId || p.storeId === s.storeId));
+      if (existing) {
+        if (s.storeName && existing.name !== s.storeName) { existing.name = s.storeName; changed = true; }
+        if (s.address && existing.address !== s.address) { existing.address = s.address; changed = true; }
+        if (s.retailerNumber && existing.retailerNumber !== s.retailerNumber) { existing.retailerNumber = s.retailerNumber; changed = true; }
+        if (jur && existing.lotteryJurisdiction !== jur) { existing.lotteryJurisdiction = jur; changed = true; }
+        if (s.lotteryState && existing.lotteryState !== s.lotteryState) { existing.lotteryState = s.lotteryState; changed = true; }
+      } else {
+        posStores.push({
+          id: s.storeId,
+          storeId: s.storeId,
+          name: s.storeName || s.storeId,
+          address: s.address || '',
+          retailerNumber: s.retailerNumber || '',
+          phone: s.phone || '',
+          totalBoxes: Number(s.totalBoxes) || 65,
+          status: s.softwareAccessStatus || s.authorizationStatus || 'ACTIVE',
+          lotteryJurisdiction: jur,
+          lotteryState: s.lotteryState || jur || null
+        });
+        changed = true;
+      }
+    }
+    if (changed) saveStoresList(posStores);
+  } catch (_) { }
+}
+
+function populatePreviewStateOptions() {
+  const sel = document.getElementById('adminPreviewStateSelect');
+  if (!sel) return;
+  const prevVal = sel.value || 'GA';
+  const merged = [];
+  const seen = new Set();
+  for (const base of [
+    { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA' },
+    { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC' },
+    ...cachedLotteryStates
+  ]) {
+    const code = String(base?.code || '').trim().toUpperCase();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    merged.push({ ...base, code });
+  }
+  sel.innerHTML = merged.map(st =>
+    `<option value="${escAdminHtml(st.code)}">${escAdminHtml(st.name)} (${escAdminHtml(st.code)}) · ${Number(st.bookDigits) === 6 ? '6-digit pack + check digit' : '7-digit book'}</option>`
+  ).join('');
+  sel.value = seen.has(prevVal) ? prevVal : 'GA';
+}
+
+// Pure read-only preview evaluation using the real GA and SC lottery engines.
+function renderAdminStatePreview({ resetSample = false } = {}) {
+  const selectEl = document.getElementById('adminPreviewStateSelect');
+  const inputEl = document.getElementById('adminPreviewBarcodeInput');
+  const outputEl = document.getElementById('adminStatePreviewOutput');
+  if (!selectEl || !outputEl) return;
+
+  const selectedCode = String(selectEl.value || 'GA').trim().toUpperCase();
+  const stCfg = cachedLotteryStates.find(s => String(s?.code || '').toUpperCase() === selectedCode) || null;
+  const ruleCode = parseStrictJurisdictionCode(stCfg?.barcodeRule || selectedCode);
+  const engine = ruleCode ? getLotteryEngine(ruleCode) : null;
+  const spec = ruleCode ? STATE_PREVIEW_SPEC[ruleCode] : null;
+  const defaultSample = ruleCode ? STATE_PREVIEW_DEFAULT_SAMPLES[ruleCode] : '';
+
+  if (inputEl && (resetSample || !inputEl.value.trim())) {
+    inputEl.value = defaultSample;
+  }
+  const sampleRaw = (inputEl?.value || defaultSample || '').trim();
+
+  const expectedDigits = engine ? Number(engine.bookDigits) : null;
+  const configuredDigits = stCfg ? Number(stCfg.bookDigits) : expectedDigits;
+  const isConfigValid = Boolean(engine && spec && expectedDigits === configuredDigits);
+  const stateDisplayName = stCfg?.name || engine?.name || selectedCode;
+  const statusLabel = isConfigValid
+    ? `Configuration Valid · ${ruleCode} Engine Active`
+    : 'Configuration Mismatch / Unsupported Reader';
+
+  const parsed = engine && sampleRaw ? parseStoreLotteryBarcode(sampleRaw, [], ruleCode) : null;
+  const canonical = parsed?.isValid ? getCanonicalPackIdentity(parsed, { jurisdiction: ruleCode }) : null;
+  const formattedPack = parsed?.isValid ? formatStorePackNumber(parsed, '—', ruleCode) : '—';
+  const checkDigitText = parsed?.isValid
+    ? (ruleCode === 'SC'
+      ? (canonical?.checkDigit || parsed.checkDigit || parsed.checkCode || '—')
+      : `${parsed.checkCode || 'N/A'} (embedded inside 7-digit book)`)
+    : '—';
+
+  const parseBadge = parsed?.isValid
+    ? `<span class="badge-status approved">Sample Valid (${escAdminHtml(ruleCode)})</span>`
+    : `<span class="badge-status rejected">Rejected / Invalid Sample</span>`;
+
+  outputEl.innerHTML = `
+    <div class="admin-state-preview-status-bar">
+      <div>
+        <strong style="color:var(--admin-heading-color);">${escAdminHtml(stateDisplayName)} (${escAdminHtml(selectedCode)})</strong>
+        <span style="margin-left:8px; font-size:0.78rem; color:var(--admin-text-muted);">Reader: ${escAdminHtml(ruleCode || 'UNKNOWN')}</span>
+      </div>
+      <span class="badge-status ${isConfigValid ? 'approved' : 'rejected'}" data-preview-config-valid="${isConfigValid ? 'true' : 'false'}">${escAdminHtml(statusLabel)}</span>
+    </div>
+    <div class="admin-state-preview-kv">
+      <div class="admin-state-preview-card">
+        <div class="admin-review-kv-label">State Name &amp; Code</div>
+        <div class="admin-review-kv-val">${escAdminHtml(stateDisplayName)} (${escAdminHtml(selectedCode)})</div>
+      </div>
+      <div class="admin-state-preview-card">
+        <div class="admin-review-kv-label">Book-Number Digit Requirement</div>
+        <div class="admin-review-kv-val">${escAdminHtml(spec?.requirement || 'Unsupported state configuration')}</div>
+      </div>
+      <div class="admin-state-preview-card">
+        <div class="admin-review-kv-label">Pack-Number Example</div>
+        <div class="admin-review-kv-val mono">${escAdminHtml(spec?.packExample || '—')}</div>
+      </div>
+      <div class="admin-state-preview-card">
+        <div class="admin-review-kv-label">Barcode Format Description</div>
+        <div class="admin-review-kv-val">${escAdminHtml(spec?.formatDesc || 'No barcode reader registered.')}</div>
+      </div>
+    </div>
+    <div class="admin-state-preview-result">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span class="admin-review-section-title" style="margin:0;">Read-Only Engine Parse Output</span>
+        ${parseBadge}
+      </div>
+      ${parsed?.isValid ? `
+        <div class="admin-state-preview-result-grid">
+          <div>
+            <div class="admin-review-kv-label">Recognized Game</div>
+            <div class="admin-review-kv-val">#${escAdminHtml(parsed.gameNumber || '—')} · ${escAdminHtml(parsed.gameName || parsed.game?.name || 'Catalog Game')}</div>
+          </div>
+          <div>
+            <div class="admin-review-kv-label">${ruleCode === 'SC' ? 'Display Pack Number (6 digits)' : 'Complete Pack Identity (7 digits)'}</div>
+            <div class="admin-review-kv-val mono" data-preview-pack="${escAdminHtml(formattedPack)}">${escAdminHtml(formattedPack)}</div>
+          </div>
+          <div>
+            <div class="admin-review-kv-label">Check Digit</div>
+            <div class="admin-review-kv-val mono" data-preview-check="${escAdminHtml(checkDigitText)}">${escAdminHtml(checkDigitText)}</div>
+          </div>
+          <div>
+            <div class="admin-review-kv-label">Ticket Number</div>
+            <div class="admin-review-kv-val mono">${escAdminHtml(parsed.ticketString || '—')}</div>
+          </div>
+          <div>
+            <div class="admin-review-kv-label">Canonical Identity Key</div>
+            <div class="admin-review-kv-val mono">${escAdminHtml(canonical?.identityKey || '—')}</div>
+          </div>
+          <div>
+            <div class="admin-review-kv-label">Standard / Display Barcode</div>
+            <div class="admin-review-kv-val mono">${escAdminHtml(parsed.displayBarcode || parsed.standardBarcode || sampleRaw)}</div>
+          </div>
+        </div>
+      ` : `
+        <div style="margin-top:8px; font-size:0.82rem; color:#ef4444;" data-preview-error="true">
+          ${escAdminHtml(parsed?.error || 'Enter a barcode to validate against the selected state engine.')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
+let _adminStatePreviewWired = false;
+function wireAdminStatePreviewControls() {
+  if (_adminStatePreviewWired) return;
+  const selectEl = document.getElementById('adminPreviewStateSelect');
+  const inputEl = document.getElementById('adminPreviewBarcodeInput');
+  const resetBtn = document.getElementById('btnAdminPreviewSampleReset');
+  const testBtn = document.getElementById('btnAdminPreviewRunTest');
+  if (!selectEl || !inputEl) return;
+  _adminStatePreviewWired = true;
+  selectEl.addEventListener('change', () => renderAdminStatePreview({ resetSample: true }));
+  inputEl.addEventListener('input', () => renderAdminStatePreview({ resetSample: false }));
+  resetBtn?.addEventListener('click', () => renderAdminStatePreview({ resetSample: true }));
+  testBtn?.addEventListener('click', () => renderAdminStatePreview({ resetSample: false }));
+}
 
 function lotteryStateOptions(selectedCode) {
   return cachedLotteryStates
@@ -61,21 +281,31 @@ async function renderLotteryStatesPane() {
   const list = document.getElementById('adminLotteryStatesList');
   if (!list) return;
   const states = await refreshLotteryStatesCache();
-  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   list.innerHTML = `
-    <table class="admin-table" style="width:100%;">
-      <thead><tr><th>Code</th><th>State</th><th>Book number</th><th>Barcode reader</th><th>Sign-up</th><th></th></tr></thead>
-      <tbody>${states.map(st => `
-        <tr>
-          <td><strong>${esc(st.code)}</strong></td>
-          <td>${esc(st.name)}</td>
-          <td>${st.bookDigits} digits</td>
-          <td>${st.barcodeRule === 'SC' ? 'South Carolina style (6-digit pack + check digit)' : 'Georgia style (7-digit book)'}</td>
-          <td>${st.isActive !== false ? 'Shown' : 'Hidden'}</td>
-          <td><button type="button" class="btn-action-sm btn-info" data-edit-state="${esc(st.code)}">Edit</button></td>
-        </tr>`).join('')}
-      </tbody>
-    </table>`;
+    <div class="admin-table-wrapper admin-states-table-wrapper">
+      <table class="admin-data-table admin-states-table">
+        <thead>
+          <tr>
+            <th class="col-state-code">Code</th>
+            <th class="col-state-name">State</th>
+            <th class="col-state-digits">Book number</th>
+            <th class="col-state-rule">Barcode reader</th>
+            <th class="col-state-signup">Sign-up</th>
+            <th class="col-state-actions">Edit</th>
+          </tr>
+        </thead>
+        <tbody>${states.map(st => `
+          <tr>
+            <td class="col-state-code"><strong>${escAdminHtml(st.code)}</strong></td>
+            <td class="col-state-name">${escAdminHtml(st.name)}</td>
+            <td class="col-state-digits">${Number(st.bookDigits)} digits</td>
+            <td class="col-state-rule">${st.barcodeRule === 'SC' ? 'South Carolina style (6-digit pack + check digit)' : 'Georgia style (7-digit book)'}</td>
+            <td class="col-state-signup">${st.isActive !== false ? 'Shown' : 'Hidden'}</td>
+            <td class="col-state-actions"><button type="button" class="btn-action-sm btn-info" data-edit-state="${escAdminHtml(st.code)}">Edit</button></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
   list.querySelectorAll('[data-edit-state]').forEach(btn => btn.addEventListener('click', () => {
     const st = states.find(x => x.code === btn.dataset.editState);
     if (!st) return;
@@ -86,6 +316,9 @@ async function renderLotteryStatesPane() {
     document.getElementById('adminStateActiveCheckbox').checked = st.isActive !== false;
     document.getElementById('adminStateNameInput').focus();
   }));
+  populatePreviewStateOptions();
+  wireAdminStatePreviewControls();
+  renderAdminStatePreview();
 }
 
 document.addEventListener('submit', async (e) => {
@@ -464,28 +697,38 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
     });
   });
 
-  // Switch to Store POS button (Sidebar + Topbar)
-  const handleSwitchToPos = () => {
+  // Switch to Store POS helper (used by header/sidebar store_admin + per-store Switch to POS buttons)
+  const switchAdminToStorePos = (targetStoreId = 'store_admin') => {
     sfx.keypad?.();
-    const targetStoreId = 'store_admin';
+    const cleanStoreId = String(targetStoreId || 'store_admin').trim() || 'store_admin';
+    const adminState = getLocalAdminState();
+    syncAdminStoresIntoPosList(adminState.stores || []);
+    const storeRec = (adminState.stores || []).find(s => s && s.storeId === cleanStoreId);
+    const jurInfo = getStrictStoreJurisdictionInfo(storeRec || { storeId: cleanStoreId });
     try {
       const rawSess = sessionStorage.getItem('lotto_session_user') || localStorage.getItem('lotto_session_user');
       if (rawSess) {
         const parsed = JSON.parse(rawSess);
         parsed.activeView = 'pos';
-        parsed.posStoreId = targetStoreId;
+        parsed.posStoreId = cleanStoreId;
         const updated = JSON.stringify(parsed);
         sessionStorage.setItem('lotto_session_user', updated);
         localStorage.setItem('lotto_session_user', updated);
       }
     } catch (_) { }
     if (typeof window.switchStore === 'function') {
-      window.switchStore(targetStoreId);
+      window.switchStore(cleanStoreId);
     }
     showSellCounterView();
     window.location.hash = '';
     history.replaceState(null, '', window.location.pathname);
-    showToast('Switched to Admin Store POS counter view.', 'info');
+    const jurLabel = jurInfo.ok ? `${jurInfo.jurisdiction} · ${jurInfo.bookDigits}-digit` : 'Unconfigured State';
+    showToast(`Switched to ${storeRec?.storeName || cleanStoreId} POS (${jurLabel}).`, 'info');
+  };
+  // Topbar/sidebar "Switch to Store POS" strictly enters Admin's own store_admin context
+  const handleSwitchToPos = () => {
+    const targetStoreId = 'store_admin';
+    switchAdminToStorePos(targetStoreId);
   };
   document.getElementById('btnAdminSwitchToStore')?.addEventListener('click', handleSwitchToPos);
   document.getElementById('btnAdminTopSwitchPos')?.addEventListener('click', handleSwitchToPos);
@@ -1277,7 +1520,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
     async function renderActiveAdminPane() {
       if (window.location.hash.startsWith('#admin/')) {
         const sub = window.location.hash.replace('#admin/', '').trim().toLowerCase();
-        if (['overview', 'applications', 'stores', 'feedback', 'audit'].includes(sub)) {
+        if (['overview', 'applications', 'stores', 'feedback', 'audit', 'states'].includes(sub)) {
           activeAdminTab = sub;
           document.querySelectorAll('#adminDashboardSubnav .admin-subnav-tab').forEach(b => {
             b.classList.toggle('active', b.dataset.adminTab === sub);
@@ -1290,7 +1533,8 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         applications: 'paneAdminApplications',
         stores: 'paneAdminStores',
         feedback: 'paneAdminFeedback',
-        audit: 'paneAdminAudit'
+        audit: 'paneAdminAudit',
+        states: 'paneAdminStates'
       };
 
       Object.entries(paneMap).forEach(([tabKey, paneId]) => {
@@ -1299,6 +1543,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       });
 
       await syncAdminStateFromServer();
+      syncAdminStoresIntoPosList(getLocalAdminState().stores || []);
       updateAdminBadges();
 
       if (activeAdminTab === 'overview') renderOverview();
@@ -1306,6 +1551,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       else if (activeAdminTab === 'stores') renderStores();
       else if (activeAdminTab === 'feedback') renderFeedback();
       else if (activeAdminTab === 'audit') renderAudit();
+      else if (activeAdminTab === 'states') renderLotteryStatesPane();
     }
 
     function updateAdminBadges() {
@@ -1844,8 +2090,17 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         </div>
         <div style="padding:8px 10px; border-radius:8px; background:rgba(148,163,184,0.08);">
           <div style="font-size:0.72rem; color:var(--admin-text-muted);">Jurisdiction</div>
-          <span class="badge-status ${normalizeLotteryJurisdiction(s.lotteryJurisdiction) === 'SC' ? 'info' : 'active'}">${escapeHtml(normalizeLotteryJurisdiction(s.lotteryJurisdiction))}</span>
+          ${(() => {
+            const ctrlJur = getStrictStoreJurisdictionInfo(s);
+            return ctrlJur.ok
+              ? `<span class="badge-status ${ctrlJur.jurisdiction === 'SC' ? 'info' : 'active'}">${escapeHtml(ctrlJur.jurisdiction)} · ${ctrlJur.bookDigits}d</span>`
+              : `<span class="badge-status pending">Unconfigured</span>`;
+          })()}
         </div>
+      </div>
+
+      <div style="display:flex; justify-content:flex-end;">
+        <button type="button" id="btnCtrlSwitchToPos" class="btn-action-sm btn-info">Switch to POS (${escapeHtml(s.storeName)})</button>
       </div>
 
       ${isSuspended && s.suspensionReason ? `<div style="padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.35); color:#ef4444;"><strong>Active Suspension Reason:</strong> ${escapeHtml(s.suspensionReason)} <div style="font-size:0.75rem; margin-top:2px;">Suspended at ${s.suspendedAt ? new Date(s.suspendedAt).toLocaleString() : ''} by ${escapeHtml(s.suspendedBy || 'admin')}</div></div>` : ''}
@@ -1932,6 +2187,11 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       </div>
     `;
 
+      document.getElementById('btnCtrlSwitchToPos')?.addEventListener('click', () => {
+        storeCtrlModal?.close();
+        switchAdminToStorePos(storeId);
+      });
+
       document.getElementById('btnCtrlInspectAppDocs')?.addEventListener('click', () => {
         storeCtrlModal?.close();
         if (app) openReviewAppModal(app.id);
@@ -1965,6 +2225,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
           sfx.win?.();
           showToast(res.message || '✓ Store lottery state updated.', 'success');
           await syncAdminStateFromServer();
+          syncAdminStoresIntoPosList(getLocalAdminState().stores || []);
           renderActiveAdminPane();
           openStoreControlModal(storeId);
         } else {
@@ -2023,8 +2284,13 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         const docBadge = `<span class="badge-status ${docSt === 'APPROVED' ? 'approved' : (docSt === 'ACTION_REQUIRED' || docSt === 'REJECTED' ? 'rejected' : 'pending')}">${escapeHtml(docSt)}</span>`;
         const retBadge = `<span class="badge-status ${retSt === 'VALID' ? 'approved' : (retSt === 'INVALID' || retSt === 'SUSPENDED' ? 'rejected' : 'pending')}">${escapeHtml(retSt)}</span>`;
         const accBadge = `<span class="badge-status ${isSuspended ? 'suspended' : 'active'}">${escapeHtml(accSt)}</span>`;
-        const jur = normalizeLotteryJurisdiction(s.lotteryJurisdiction);
-        const jurBadge = `<span class="badge-status ${jur === 'SC' ? 'info' : 'active'}" style="font-size:0.68rem; margin-left:4px;" title="Lottery Jurisdiction: ${jur === 'SC' ? 'South Carolina (SC)' : 'Georgia (GA)'}">${escapeHtml(jur)}</span>`;
+        const jurInfo = getStrictStoreJurisdictionInfo(s);
+        const stateCode = s.lotteryState || (jurInfo.ok ? jurInfo.jurisdiction : '');
+        const jurCellHtml = jurInfo.ok
+          ? `<span class="badge-status ${jurInfo.jurisdiction === 'SC' ? 'info' : 'active'}" title="Lottery Jurisdiction: ${jurInfo.jurisdiction === 'SC' ? 'South Carolina (SC)' : 'Georgia (GA)'}">${escapeHtml(jurInfo.jurisdiction)}</span>
+             <div style="font-size:0.72rem; color:#94a3b8; margin-top:3px;">${jurInfo.jurisdiction === 'SC' ? 'South Carolina · 6d pack' : 'Georgia · 7d book'}${stateCode && stateCode !== jurInfo.jurisdiction ? ` (${escapeHtml(stateCode)})` : ''}</div>`
+          : `<span class="badge-status pending">Unconfigured</span>
+             <div style="font-size:0.72rem; color:#94a3b8; margin-top:3px;">Set GA or SC</div>`;
 
         const planLabel = s.subscription ? `${s.subscription.planName} ($${s.subscription.amountPaid || 0})` : 'Standard';
         const docsLabel = s.licenseFilesCount ? `${s.licenseFilesCount} file(s)` : '';
@@ -2034,9 +2300,10 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         return `
         <tr>
           <td>
-            <strong style="color:var(--admin-heading-color);">${escapeHtml(s.storeName)}</strong>${jurBadge}
+            <strong style="color:var(--admin-heading-color);">${escapeHtml(s.storeName)}</strong>
             <div style="font-family:var(--mono); font-size:0.72rem; color:#94a3b8;">${escapeHtml(s.storeId)} · ${escapeHtml(planLabel)}</div>
           </td>
+          <td>${jurCellHtml}</td>
           <td>
             <div>${escapeHtml(s.ownerUsername || s.ownerName || '')}</div>
             <div style="font-family:var(--mono); font-size:0.74rem; color:#94a3b8;">${escapeHtml(s.retailerNumber || 'Pending')} ${docsLabel ? '· ' + escapeHtml(docsLabel) : ''}</div>
@@ -2046,14 +2313,21 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
           <td>${retBadge}</td>
           <td>${accBadge}${reasonLine}</td>
           <td style="white-space:nowrap;">
-            <button type="button" class="btn-action-sm btn-secondary btn-inspect-store" data-store-id="${escapeHtml(s.storeId)}">Review / Control</button>
-            ${isSuspended
-            ? `<button type="button" class="btn-action-sm btn-approve btn-reactivate-store" data-store-id="${escapeHtml(s.storeId)}">Reapprove</button>`
-            : `<button type="button" class="btn-action-sm btn-suspend btn-suspend-store" data-store-id="${escapeHtml(s.storeId)}">Suspend</button>`}
+            <div class="admin-store-actions-cell">
+              <button type="button" class="btn-action-sm btn-info btn-switch-store-pos" data-store-id="${escapeHtml(s.storeId)}">Switch to POS</button>
+              <button type="button" class="btn-action-sm btn-secondary btn-inspect-store" data-store-id="${escapeHtml(s.storeId)}">Review / Control</button>
+              ${isSuspended
+              ? `<button type="button" class="btn-action-sm btn-approve btn-reactivate-store" data-store-id="${escapeHtml(s.storeId)}">Reapprove</button>`
+              : `<button type="button" class="btn-action-sm btn-suspend btn-suspend-store" data-store-id="${escapeHtml(s.storeId)}">Suspend</button>`}
+            </div>
           </td>
         </tr>
       `;
       }).join('');
+
+      tbody.querySelectorAll('.btn-switch-store-pos').forEach(btn => {
+        btn.addEventListener('click', () => switchAdminToStorePos(btn.dataset.storeId));
+      });
 
       tbody.querySelectorAll('.btn-inspect-store').forEach(btn => {
         btn.addEventListener('click', () => openStoreControlModal(btn.dataset.storeId));

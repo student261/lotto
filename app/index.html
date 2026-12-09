@@ -4582,10 +4582,11 @@
               </div>
             </div>
             <div class="admin-table-wrapper">
-              <table class="admin-data-table">
+              <table class="admin-data-table admin-stores-table">
                 <thead>
                   <tr>
                     <th>Store &amp; Plan</th>
+                    <th>State / Jurisdiction</th>
                     <th>Owner &amp; Retailer #</th>
                     <th>Subscription</th>
                     <th>Documents</th>
@@ -4663,36 +4664,64 @@
             <div id="adminLotteryStatesList"></div>
             <form id="adminLotteryStateForm" class="admin-review-section" style="margin-top: 16px;" novalidate>
               <div class="admin-review-section-title">Add or edit a state</div>
-              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; align-items: end;">
-                <div>
+              <div class="admin-state-form-grid">
+                <div class="admin-state-field">
                   <label class="admin-form-label" for="adminStateCodeInput">State code</label>
                   <input id="adminStateCodeInput" class="admin-form-input" maxlength="5" placeholder="e.g. FL" required>
                 </div>
-                <div>
+                <div class="admin-state-field">
                   <label class="admin-form-label" for="adminStateNameInput">State name</label>
                   <input id="adminStateNameInput" class="admin-form-input" maxlength="60" placeholder="e.g. Florida" required>
                 </div>
-                <div>
+                <div class="admin-state-field">
                   <label class="admin-form-label" for="adminStateDigitsSelect">Book number digits</label>
                   <select id="adminStateDigitsSelect" class="admin-form-select">
                     <option value="7">7 digits (e.g. 0018902)</option>
                     <option value="6">6 digits (e.g. 045114)</option>
                   </select>
                 </div>
-                <div>
+                <div class="admin-state-field">
                   <label class="admin-form-label" for="adminStateRuleSelect">Barcode reader</label>
                   <select id="adminStateRuleSelect" class="admin-form-select">
                     <option value="GA">Georgia style</option>
                     <option value="SC">South Carolina style</option>
                   </select>
                 </div>
-                <label style="display: flex; gap: 8px; align-items: center; font-size: 0.85rem;">
-                  <input type="checkbox" id="adminStateActiveCheckbox" checked> Show at sign-up
+                <label class="admin-state-checkbox-label" for="adminStateActiveCheckbox">
+                  <input type="checkbox" id="adminStateActiveCheckbox" checked>
+                  <span>Show at sign-up</span>
                 </label>
-                <button type="submit" class="btn-action-sm btn-approve">Save state</button>
+                <button type="submit" class="btn-action-sm btn-approve admin-state-submit-btn">Save state</button>
               </div>
               <p id="adminLotteryStateMsg" role="status" style="margin: 8px 0 0; font-size: 0.84rem;"></p>
             </form>
+            <div id="adminStatePreviewSection" class="admin-review-section admin-state-preview-section">
+              <div class="admin-state-preview-header">
+                <div>
+                  <div class="admin-review-section-title" style="margin-bottom: 4px;">State Configuration Preview &amp; Barcode Format Tester</div>
+                  <p class="admin-state-preview-note">Read-only verification using the live Georgia and South Carolina engines. Previewing never alters any store jurisdiction, inventory, or barcode record.</p>
+                </div>
+                <span class="badge-status info" id="adminStatePreviewModeBadge">Read-Only Preview</span>
+              </div>
+              <div class="admin-state-preview-controls">
+                <div class="admin-state-field">
+                  <label class="admin-form-label" for="adminPreviewStateSelect">Select state to preview</label>
+                  <select id="adminPreviewStateSelect" class="admin-form-select">
+                    <option value="GA">Georgia (GA) · 7-digit book</option>
+                    <option value="SC">South Carolina (SC) · 6-digit pack + check digit</option>
+                  </select>
+                </div>
+                <div class="admin-state-field">
+                  <label class="admin-form-label" for="adminPreviewBarcodeInput">Sample barcode / pack to test (read-only)</label>
+                  <input id="adminPreviewBarcodeInput" class="admin-form-input" type="text" placeholder="Enter GA or SC sample barcode" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="admin-state-preview-actions">
+                  <button type="button" id="btnAdminPreviewSampleReset" class="btn-action-sm btn-secondary">Load Valid Example</button>
+                  <button type="button" id="btnAdminPreviewRunTest" class="btn-action-sm btn-info">Preview Format</button>
+                </div>
+              </div>
+              <div id="adminStatePreviewOutput" class="admin-state-preview-output" aria-live="polite"></div>
+            </div>
           </div>
         </div>
 

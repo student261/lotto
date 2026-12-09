@@ -1970,3 +1970,251 @@ html:not([data-theme="dark"]):not([data-admin-theme="dark"]) .admin-modal,
     box-sizing: border-box !important;
   }
 }
+
+/* ----------------------------------------------------------------------------
+   12. Lottery States Table, Form Alignment & Read-Only State Preview
+   ---------------------------------------------------------------------------- */
+#viewAdminDashboard .admin-states-table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--admin-border-subtle);
+  border-radius: 10px;
+  background: var(--admin-bg-surface);
+}
+
+#viewAdminDashboard .admin-states-table {
+  width: 100%;
+  min-width: 680px;
+  table-layout: fixed;
+}
+
+#viewAdminDashboard .admin-states-table thead th,
+#viewAdminDashboard .admin-states-table tbody td {
+  padding: 12px 16px;
+  text-align: left;
+  vertical-align: middle;
+}
+
+#viewAdminDashboard .admin-states-table .col-state-code {
+  width: 84px;
+  white-space: nowrap;
+}
+
+#viewAdminDashboard .admin-states-table .col-state-name {
+  width: 160px;
+}
+
+#viewAdminDashboard .admin-states-table .col-state-digits {
+  width: 128px;
+  white-space: nowrap;
+}
+
+#viewAdminDashboard .admin-states-table .col-state-rule {
+  width: auto;
+}
+
+#viewAdminDashboard .admin-states-table .col-state-signup {
+  width: 104px;
+  white-space: nowrap;
+}
+
+#viewAdminDashboard .admin-states-table .col-state-actions {
+  width: 96px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+#viewAdminDashboard .admin-state-form-grid {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.7fr) minmax(150px, 1.15fr) minmax(175px, 1.3fr) minmax(175px, 1.3fr) auto auto;
+  gap: 12px 14px;
+  align-items: end;
+}
+
+#viewAdminDashboard .admin-state-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+#viewAdminDashboard .admin-state-field .admin-form-input,
+#viewAdminDashboard .admin-state-field .admin-form-select {
+  width: 100%;
+  min-width: 0;
+}
+
+#viewAdminDashboard .admin-state-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  font-size: 0.85rem;
+  color: var(--admin-heading-color);
+  white-space: nowrap;
+  cursor: pointer;
+  margin: 0;
+}
+
+#viewAdminDashboard .admin-state-submit-btn {
+  height: 38px;
+  padding: 0 18px;
+  white-space: nowrap;
+  align-self: end;
+}
+
+#viewAdminDashboard .admin-state-preview-section {
+  margin-top: 16px;
+  margin-bottom: 0;
+}
+
+#viewAdminDashboard .admin-state-preview-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+#viewAdminDashboard .admin-state-preview-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--admin-text-muted);
+}
+
+#viewAdminDashboard .admin-state-preview-controls {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(240px, 1.3fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin-bottom: 14px;
+}
+
+#viewAdminDashboard .admin-state-preview-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+#viewAdminDashboard .admin-state-preview-actions .btn-action-sm {
+  height: 38px;
+}
+
+#viewAdminDashboard .admin-state-preview-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--admin-border-subtle);
+  background: var(--admin-bg-surface);
+  margin-bottom: 12px;
+}
+
+#viewAdminDashboard .admin-state-preview-kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+
+#viewAdminDashboard .admin-state-preview-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--admin-border-subtle);
+  background: var(--admin-bg-surface);
+  min-width: 0;
+}
+
+#viewAdminDashboard .admin-state-preview-result {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--admin-border-subtle);
+  background: var(--admin-bg-surface);
+}
+
+#viewAdminDashboard .admin-state-preview-result-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+
+#viewAdminDashboard .admin-store-actions-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#viewAdminDashboard .admin-stores-table thead th,
+#viewAdminDashboard .admin-stores-table tbody td {
+  padding: 12px 11px;
+}
+
+#viewAdminDashboard .admin-stores-table tbody td:last-child {
+  white-space: normal;
+  min-width: 195px;
+}
+
+#viewAdminDashboard .admin-stores-table .admin-store-actions-cell .btn-action-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+}
+
+@media (max-width: 1100px) {
+  #viewAdminDashboard .admin-state-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #viewAdminDashboard .admin-state-submit-btn {
+    justify-self: end;
+  }
+
+  #viewAdminDashboard .admin-state-preview-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #viewAdminDashboard .admin-state-preview-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+
+  #viewAdminDashboard .admin-state-preview-result-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  #viewAdminDashboard .admin-state-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #viewAdminDashboard .admin-state-submit-btn {
+    width: 100%;
+    justify-self: stretch;
+  }
+
+  #viewAdminDashboard .admin-state-preview-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #viewAdminDashboard .admin-state-preview-actions {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  #viewAdminDashboard .admin-state-preview-actions .btn-action-sm {
+    flex: 1 1 0;
+  }
+
+  #viewAdminDashboard .admin-state-preview-kv,
+  #viewAdminDashboard .admin-state-preview-result-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
