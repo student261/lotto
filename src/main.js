@@ -1171,7 +1171,12 @@ function findMatchingShiftCorrection(boxNum, packNumber = '') {
   const corrs = getCorrectionsForDate(state);
   return corrs.find(c =>
     Number(c.boxNumber ?? c.box) === Number(boxNum) &&
-    (!c.packNumber || !packNumber || isPackNumberMatch(packNumber, c.packNumber))
+    (
+      (!c.origPackNumber && !c.packNumber) ||
+      !packNumber ||
+      isPackNumberMatch(packNumber, c.origPackNumber || c.packNumber) ||
+      isPackNumberMatch(packNumber, c.newPackNumber || c.packNumber)
+    )
   ) || null;
 }
 
@@ -9030,15 +9035,20 @@ function renderShiftClosedReportPreview() {
     ...getStoreEngineCtx()
   });
 
-  function applyPreviewCorrection(box, packNumber, startTicket, closeTicket, sold, price, amount) {
+  function applyPreviewCorrection(box, packNumber, gameNumber, gameName, startTicket, closeTicket, sold, price, amount) {
     const corr = findMatchingShiftCorrection(box, packNumber);
-    if (!corr) return { startTicket, closeTicket, sold, amount, isCorrected: false };
+    if (!corr) return { packNumber, gameNumber, gameName, startTicket, closeTicket, sold, price, amount, isCorrected: false };
     const newSold = Number(corr.newSold ?? sold ?? 0);
+    const nextPrice = corr.newPrice !== undefined ? Number(corr.newPrice) : (corr.price !== undefined ? Number(corr.price) : (price || 0));
     return {
+      packNumber: corr.newPackNumber ?? corr.packNumber ?? packNumber,
+      gameNumber: corr.newGameNumber !== undefined ? corr.newGameNumber : (corr.gameNumber ?? gameNumber),
+      gameName: corr.newGameName || corr.gameName || gameName,
       startTicket: (corr.newOpen !== undefined && corr.newOpen !== null) ? Number(corr.newOpen) : startTicket,
       closeTicket: (corr.newClose !== undefined && corr.newClose !== null) ? Number(corr.newClose) : closeTicket,
       sold: newSold,
-      amount: Number(corr.newAmount ?? (newSold * (price || 0))),
+      price: nextPrice,
+      amount: Number(corr.newAmount ?? (newSold * nextPrice)),
       isCorrected: true
     };
   }
@@ -9053,7 +9063,7 @@ function renderShiftClosedReportPreview() {
       const baseAmount = calculateSoldOutRecordSalesAmount(so);
       const baseStart = so.startTicket !== undefined ? so.startTicket : 0;
       const baseClose = so.closeTicket ?? (isSlotCountdownDisplay(so, getStoreEngineCtx()) ? 0 : ((so.startTicket || 0) + baseSold));
-      const { startTicket, closeTicket, sold, amount, isCorrected } = applyPreviewCorrection(box, so.packNumber, baseStart, baseClose, baseSold, so.price || 1, baseAmount);
+      const { packNumber: effPack, gameNumber: effGameNum, gameName: effGameName, startTicket, closeTicket, sold, price: effPrice, amount, isCorrected } = applyPreviewCorrection(box, so.packNumber, so.barcodePrefix || '', so.gameName, baseStart, baseClose, baseSold, so.price || 1, baseAmount);
       const startStr = String(startTicket).padStart(3, '0');
       const closeStr = String(closeTicket).padStart(3, '0');
       const isSold = sold > 0 || (Boolean(so.isSoldOut) && !so.isReturned);
@@ -9062,16 +9072,18 @@ function renderShiftClosedReportPreview() {
       const badgeText = so.isReturned ? 'RETURNED' : (sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT');
       const badgeColor = so.isReturned ? '#b45309' : '#dc2626';
       const corrBadge = isCorrected ? ' <span style="font-size:0.75rem; color:#1d4ed8; font-weight:700;">(Corrected)</span>' : '';
-      const gameNumPrefix = so.barcodePrefix ? `#${so.barcodePrefix} \u00b7 ` : '';
-      const soPackFormatted = formatStorePackNumber(so, '', so.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(so, '');
+      const gameNumPrefix = effGameNum ? `#${effGameNum} \u00b7 ` : '';
+      const soPackFormatted = (effPack && effPack !== so.packNumber)
+        ? (formatStorePackNumber(effPack, '', so.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(effPack, ''))
+        : (formatStorePackNumber(so, '', so.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(so, ''));
       rowsHtml += `
         <tr class="${rowClass}" style="${rowStyle}">
           <td style="font-weight:700;">${box}</td>
           <td style="font-family:monospace;">${soPackFormatted}</td>
-          <td>${gameNumPrefix}${cleanGameTitle(so.gameName)} <span style="font-size:0.75rem; color:${badgeColor}; font-weight:700;">(${badgeText})</span>${corrBadge}</td>
+          <td>${gameNumPrefix}${cleanGameTitle(effGameName)} <span style="font-size:0.75rem; color:${badgeColor}; font-weight:700;">(${badgeText})</span>${corrBadge}</td>
           <td class="td-rep-num">${startStr}</td>
           <td class="td-rep-num">${closeStr}</td>
-          <td class="td-rep-num">${so.price || 1}</td>
+          <td class="td-rep-num">${effPrice}</td>
           <td class="td-rep-num" style="font-weight:700;">${amount.toFixed(2)}</td>
         </tr>
       `;
@@ -9083,23 +9095,25 @@ function renderShiftClosedReportPreview() {
       const baseAmount = baseSold * (slot.price || 0);
       const baseStart = slot.startTicket !== undefined ? slot.startTicket : 0;
       const baseClose = slot.currentTicket ?? (isSlotCountdownDisplay(slot, getStoreEngineCtx()) ? 0 : ((slot.startTicket || 0) + baseSold));
-      const { startTicket, closeTicket, sold, amount, isCorrected } = applyPreviewCorrection(box, slot.packNumber, baseStart, baseClose, baseSold, slot.price || 1, baseAmount);
+      const { packNumber: effPack, gameNumber: effGameNum, gameName: effGameName, startTicket, closeTicket, sold, price: effPrice, amount, isCorrected } = applyPreviewCorrection(box, slot.packNumber, slot.barcodePrefix || '', slot.gameName, baseStart, baseClose, baseSold, slot.price || 1, baseAmount);
       const startStr = String(startTicket).padStart(3, '0');
       const closeStr = String(closeTicket).padStart(3, '0');
       const rowClass = 'row-sold';
       const rowStyle = 'background-color: #fee2e2 !important; color: #991b1b !important; font-weight: 600;';
       const soldLabel = sold === 0 ? 'Sold Out (0 sold)' : 'SOLD OUT';
       const corrBadge = isCorrected ? ' <span style="font-size:0.75rem; color:#1d4ed8; font-weight:700;">(Corrected)</span>' : '';
-      const gameNumPrefix = slot.barcodePrefix ? `#${slot.barcodePrefix} \u00b7 ` : '';
-      const slotSoPackFormatted = formatStorePackNumber(slot, '', slot.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(slot, '');
+      const gameNumPrefix = effGameNum ? `#${effGameNum} \u00b7 ` : '';
+      const slotSoPackFormatted = (effPack && effPack !== slot.packNumber)
+        ? (formatStorePackNumber(effPack, '', slot.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(effPack, ''))
+        : (formatStorePackNumber(slot, '', slot.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(slot, ''));
       rowsHtml += `
         <tr class="${rowClass}" style="${rowStyle}">
           <td style="font-weight:700;">${box}</td>
           <td style="font-family:monospace;">${slotSoPackFormatted}</td>
-          <td>${gameNumPrefix}${cleanGameTitle(slot.gameName)} <span style="font-size:0.75rem; color:#dc2626; font-weight:700;">(${soldLabel})</span>${corrBadge}</td>
+          <td>${gameNumPrefix}${cleanGameTitle(effGameName)} <span style="font-size:0.75rem; color:#dc2626; font-weight:700;">(${soldLabel})</span>${corrBadge}</td>
           <td class="td-rep-num">${startStr}</td>
           <td class="td-rep-num">${closeStr}</td>
-          <td class="td-rep-num">${slot.price || 1}</td>
+          <td class="td-rep-num">${effPrice}</td>
           <td class="td-rep-num" style="font-weight:700;">${amount.toFixed(2)}</td>
         </tr>
       `;
@@ -9115,7 +9129,11 @@ function renderShiftClosedReportPreview() {
         const baseAmount = baseSold * (slot.price || 0);
         const baseStart = slot.startTicket !== undefined ? slot.startTicket : 0;
         const baseClose = slot.currentTicket !== undefined ? slot.currentTicket : 0;
-        const { startTicket, closeTicket, sold, amount, isCorrected } = applyPreviewCorrection(box, slot.packNumber, baseStart, baseClose, baseSold, slot.price || 1, baseAmount);
+        const { packNumber: effPack, gameNumber: effGameNum, gameName: effGameName, startTicket, closeTicket, sold, price: effPrice, amount, isCorrected } = applyPreviewCorrection(box, slot.packNumber, slot.barcodePrefix || '', slot.gameName, baseStart, baseClose, baseSold, slot.price || 1, baseAmount);
+        const effPackFormatted = (effPack && effPack !== slot.packNumber)
+          ? (formatStorePackNumber(effPack, '', slot.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(effPack, ''))
+          : slotPackFormatted;
+        const gameNumPrefix = effGameNum ? `#${effGameNum} \u00b7 ` : '';
         const startStr = String(startTicket).padStart(3, '0');
         const closeStr = String(closeTicket).padStart(3, '0');
         const isSold = sold > 0;
@@ -9125,11 +9143,11 @@ function renderShiftClosedReportPreview() {
         rowsHtml += `
           <tr class="${rowClass}" style="${rowStyle}">
             <td style="font-weight:700;">${box}</td>
-            <td style="font-family:monospace;">${slotPackFormatted}</td>
-            <td>${cleanGameTitle(slot.gameName)}${corrBadge}</td>
+            <td style="font-family:monospace;">${effPackFormatted}</td>
+            <td>${gameNumPrefix}${cleanGameTitle(effGameName)}${corrBadge}</td>
             <td class="td-rep-num">${startStr}</td>
             <td class="td-rep-num">${closeStr}</td>
-            <td class="td-rep-num">${slot.price || 1}</td>
+            <td class="td-rep-num">${effPrice}</td>
             <td class="td-rep-num" style="font-weight:700;">${amount.toFixed(2)}</td>
           </tr>
         `;
@@ -23308,13 +23326,16 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
     const shiftSelect = document.getElementById('crShiftSelect');
     const boxSelect = document.getElementById('crBoxSelect');
-    const fieldSelect = document.getElementById('crFieldSelect');
+    const gameNameInput = document.getElementById('crGameNameInput');
+    const gameNumberInput = document.getElementById('crGameNumberInput');
+    const packNumberInput = document.getElementById('crPackNumberInput');
+    const priceInput = document.getElementById('crPriceInput');
     const newOpenInput = document.getElementById('crOpeningPosInput');
     const newCloseInput = document.getElementById('crClosingPosInput') || document.getElementById('crNewCloseInput');
     const newSoldInput = document.getElementById('crSoldTicketsInput');
     const calcText = document.getElementById('crCalcBannerText');
     const reasonInput = document.getElementById('crReasonInput');
-    const managerPin = document.getElementById('crPinInput') || document.getElementById('crManagerPin');
+    let lastEditedTicketField = 'close';
 
     const parseLineSelection = () => {
       const raw = String(boxSelect?.value || '');
@@ -23336,13 +23357,19 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     function syncFieldsFromEdit(sourceField) {
       const line = findSelectedLine();
       if (!line) return;
+      if (sourceField === 'open' || sourceField === 'close' || sourceField === 'sold') {
+        lastEditedTicketField = sourceField;
+      }
       const packSize = Number(line.packSize || 100);
-      const price = Number(line.price || 1);
+      const basePrice = Number(line.price || 1);
+      const rawPriceVal = parseFloat(priceInput?.value);
+      const effPrice = (priceInput && Number.isFinite(rawPriceVal) && rawPriceVal >= 0) ? rawPriceVal : basePrice;
       const corrCtx = getStoreEngineCtx();
       const isCd = isSlotCountdownDisplay(line, corrCtx);
       const curOpen = parseInt(line.open, 10) || 0;
       const curClose = parseInt(line.close, 10) || 0;
       const curSold = Number(line.sold || 0);
+      const curAmt = Number(line.total ?? (curSold * basePrice));
 
       let calcOpen = parseInt(newOpenInput?.value, 10);
       let calcClose = parseInt(newCloseInput?.value, 10);
@@ -23353,44 +23380,50 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
       if (sourceField === 'open') {
         calcOpen = Math.max(0, Math.min(packSize, calcOpen));
-        calcClose = curClose;
-        calcSold = calculateSlotSoldTickets({ packSize, price, startTicket: calcOpen, currentTicket: calcClose, isCountdown: isCd, status: line.isSoldOut ? 'SOLD_OUT' : 'ACTIVE', isSoldOut: Boolean(line.isSoldOut), isReturned: Boolean(line.isReturned) }, null, null, corrCtx);
-        if (newCloseInput) newCloseInput.value = String(calcClose);
+        calcClose = Math.max(0, Math.min(packSize, calcClose));
+        calcSold = calculateSlotSoldTickets({ packSize, price: effPrice, startTicket: calcOpen, currentTicket: calcClose, isCountdown: isCd, status: line.isSoldOut ? 'SOLD_OUT' : 'ACTIVE', isSoldOut: Boolean(line.isSoldOut), isReturned: Boolean(line.isReturned) }, null, null, corrCtx);
+        if (newOpenInput) newOpenInput.value = String(calcOpen);
         if (newSoldInput) newSoldInput.value = String(calcSold);
       } else if (sourceField === 'sold') {
         calcSold = Math.max(0, Math.min(packSize, calcSold));
-        calcOpen = curOpen;
-        calcClose = isCd ? Math.max(0, curOpen - calcSold) : Math.min(packSize, curOpen + calcSold);
-        if (newOpenInput) newOpenInput.value = String(calcOpen);
+        calcOpen = Math.max(0, Math.min(packSize, calcOpen));
+        calcClose = isCd ? Math.max(0, calcOpen - calcSold) : Math.min(packSize, calcOpen + calcSold);
+        if (newSoldInput) newSoldInput.value = String(calcSold);
         if (newCloseInput) newCloseInput.value = String(calcClose);
       } else if (sourceField === 'close') {
         calcClose = Math.max(0, Math.min(packSize, calcClose));
-        calcOpen = curOpen;
-        calcSold = calculateSlotSoldTickets({ packSize, price, startTicket: calcOpen, currentTicket: calcClose, isCountdown: isCd, status: line.isSoldOut ? 'SOLD_OUT' : 'ACTIVE', isSoldOut: Boolean(line.isSoldOut), isReturned: Boolean(line.isReturned) }, null, null, corrCtx);
-        if (newOpenInput) newOpenInput.value = String(calcOpen);
+        calcOpen = Math.max(0, Math.min(packSize, calcOpen));
+        calcSold = calculateSlotSoldTickets({ packSize, price: effPrice, startTicket: calcOpen, currentTicket: calcClose, isCountdown: isCd, status: line.isSoldOut ? 'SOLD_OUT' : 'ACTIVE', isSoldOut: Boolean(line.isSoldOut), isReturned: Boolean(line.isReturned) }, null, null, corrCtx);
+        if (newCloseInput) newCloseInput.value = String(calcClose);
         if (newSoldInput) newSoldInput.value = String(calcSold);
       }
 
       if (calcText) {
         const diffTix = calcSold - curSold;
-        const diffAmt = diffTix * price;
+        const newAmt = Number((calcSold * effPrice).toFixed(2));
+        const diffAmt = newAmt - curAmt;
         const signTix = diffTix >= 0 ? `+${diffTix}` : `${diffTix}`;
         const signAmt = diffAmt >= 0 ? `+$${diffAmt.toFixed(2)}` : `-$${Math.abs(diffAmt).toFixed(2)}`;
-        const activeField = fieldSelect?.value || sourceField || 'close';
-        const cfNote = (activeField === 'close' && !line.isSoldOut && !line.isReturned)
+        const effPackDisp = String(packNumberInput?.value || line.packNumber || '').trim();
+        const cfNote = (lastEditedTicketField === 'close' && calcClose !== curClose && !line.isSoldOut && !line.isReturned)
           ? ' · Closing position carries forward to next opening'
           : ' · Does not alter live inventory';
-        calcText.textContent = `Box ${line.box} (${line.packNumber || ''}): ${String(calcOpen).padStart(3, '0')}→${String(calcClose).padStart(3, '0')} = ${calcSold} tix (${signTix}, ${signAmt})${cfNote}`;
+        calcText.textContent = `Box ${line.box} (${effPackDisp}): ${String(calcOpen).padStart(3, '0')}→${String(calcClose).padStart(3, '0')} = ${calcSold} tix ($${newAmt.toFixed(2)} · ${signTix}, ${signAmt})${cfNote}`;
       }
     }
 
     function populateLineInputs() {
       const line = findSelectedLine();
       if (!line) return;
+      lastEditedTicketField = 'close';
+      if (gameNameInput) gameNameInput.value = String(line.gameName ?? line.game ?? '');
+      if (gameNumberInput) gameNumberInput.value = String(line.gameNumber || '');
+      if (packNumberInput) packNumberInput.value = String(line.packNumber || line.pack || '');
+      if (priceInput) priceInput.value = String(line.price ?? 1);
       if (newOpenInput) newOpenInput.value = String(parseInt(line.open, 10) || 0);
       if (newCloseInput) newCloseInput.value = String(parseInt(line.close, 10) || 0);
       if (newSoldInput) newSoldInput.value = String(Number(line.sold || 0));
-      syncFieldsFromEdit(fieldSelect?.value || 'close');
+      syncFieldsFromEdit('meta');
     }
 
     function openCorrectReportModal() {
@@ -23439,9 +23472,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         }
       }
 
-      if (fieldSelect) fieldSelect.value = 'close';
       if (reasonInput) reasonInput.value = '';
-      if (managerPin) managerPin.value = '';
       populateLineInputs();
 
       if (typeof modal.showModal === 'function') modal.showModal();
@@ -23453,10 +23484,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     document.getElementById('btnModalShiftRepCorrect')?.addEventListener('click', openCorrectReportModal);
 
     boxSelect?.addEventListener('change', populateLineInputs);
-    fieldSelect?.addEventListener('change', () => syncFieldsFromEdit(fieldSelect.value));
-    newOpenInput?.addEventListener('input', () => { if (fieldSelect) fieldSelect.value = 'open'; syncFieldsFromEdit('open'); });
-    newCloseInput?.addEventListener('input', () => { if (fieldSelect) fieldSelect.value = 'close'; syncFieldsFromEdit('close'); });
-    newSoldInput?.addEventListener('input', () => { if (fieldSelect) fieldSelect.value = 'sold'; syncFieldsFromEdit('sold'); });
+    gameNameInput?.addEventListener('input', () => syncFieldsFromEdit('meta'));
+    gameNumberInput?.addEventListener('input', () => syncFieldsFromEdit('meta'));
+    packNumberInput?.addEventListener('input', () => syncFieldsFromEdit('meta'));
+    priceInput?.addEventListener('input', () => syncFieldsFromEdit('meta'));
+    newOpenInput?.addEventListener('input', () => syncFieldsFromEdit('open'));
+    newCloseInput?.addEventListener('input', () => syncFieldsFromEdit('close'));
+    newSoldInput?.addEventListener('input', () => syncFieldsFromEdit('sold'));
 
     function closeCorrectionModal() {
       sfx.keypad();
@@ -23475,12 +23509,11 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     btnSave?.addEventListener('click', () => {
       sfx.keypad();
       const sel = parseLineSelection();
-      const field = fieldSelect?.value || 'close';
+      const field = lastEditedTicketField || 'close';
       const val = field === 'open'
         ? newOpenInput?.value
         : (field === 'sold' ? newSoldInput?.value : newCloseInput?.value);
       const reason = String(reasonInput?.value || '').trim();
-      const pin = String(managerPin?.value || '').trim();
 
       const res = applyManualReportCorrection(state, {
         shift: shiftSelect?.value || '',
@@ -23488,8 +23521,14 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         packNumber: sel.packNumber,
         field,
         value: val,
-        reason,
-        managerPin: pin
+        newOpen: newOpenInput?.value,
+        newClose: newCloseInput?.value,
+        newSold: newSoldInput?.value,
+        newPackNumber: packNumberInput?.value,
+        newGameNumber: gameNumberInput?.value,
+        newGameName: gameNameInput?.value,
+        newPrice: priceInput?.value,
+        reason
       }, getActiveLoginSession());
 
       if (!res.success) {
@@ -23504,7 +23543,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (typeof renderShiftClosedReportPreview === 'function') renderShiftClosedReportPreview();
       if (typeof renderHeaderAndMetrics === 'function') renderHeaderAndMetrics();
       const c = res.correction;
-      showToast(`✓ Correction saved: Box ${c.boxNumber} #${c.packNumber} (${c.oldFieldVal} → ${c.newFieldVal})${c.carriesForward ? ' · carries forward to next opening' : ''}.`, 'success');
+      showToast(`✓ Correction saved: Box ${c.boxNumber} #${c.packNumber} (${c.gameName} · $${c.newAmount?.toFixed(2) ?? '0.00'})${c.carriesForward ? ' · carries forward to next opening' : ''}.`, 'success');
     });
 
     // Email Day Report Modal Logic

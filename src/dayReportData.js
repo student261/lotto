@@ -563,8 +563,11 @@ function matchReportLineForCorrection(boxes = [], corr = {}) {
   const boxNum = Number(corr.boxNumber ?? corr.box ?? 0);
   const matches = (boxes || []).filter(b => b && !b.isEmpty && Number(b.boxNumber ?? b.box) === boxNum);
   if (matches.length === 0) return null;
-  if (corr.packNumber) {
-    const pkHit = matches.find(b => isPackNumberMatch(b.packNumber ?? b.pack, corr.packNumber));
+  const candPacks = [corr.origPackNumber, corr.original?.packNumber, corr.packNumber, corr.newPackNumber]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
+  for (const cp of candPacks) {
+    const pkHit = matches.find(b => isPackNumberMatch(b.packNumber ?? b.pack, cp));
     if (pkHit) return pkHit;
   }
   return matches.find(b => !b.isSoldOut && !b.isReturned) || matches[0];
@@ -600,13 +603,14 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
   const field = ['open', 'close', 'sold'].includes(String(input.field || '').toLowerCase())
     ? String(input.field).toLowerCase()
     : 'close';
-  const rawVal = Number(input.value !== undefined && input.value !== null ? input.value : input.newClose);
-  if (!Number.isFinite(rawVal) || rawVal < 0) {
+  const hasMultiTickets = input.newOpen !== undefined || input.newClose !== undefined || input.newSold !== undefined;
+  const rawVal = input.value !== undefined && input.value !== null ? Number(input.value) : Number(input.newClose);
+  if (!hasMultiTickets && (!Number.isFinite(rawVal) || rawVal < 0)) {
     return { success: false, code: 'INVALID_VALUE', message: 'Enter a valid non-negative ticket number or count.' };
   }
 
   const packSize = Number(targetLine.packSize || 100);
-  const price = Number(targetLine.price || 1);
+  const curPrice = Number(targetLine.price || 1);
   const corrEng = resolveStateEngineCtx(state);
   const corrCtx = {
     jurisdiction: corrEng?.jurisdiction || state?.lotteryJurisdiction,
@@ -618,20 +622,53 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
   const curOpen = parseInt(targetLine.open, 10) || 0;
   const curClose = parseInt(targetLine.close, 10) || 0;
   const curSold = Number(targetLine.sold || 0);
-  const curAmt = Number(targetLine.total || (curSold * price));
+  const curAmt = Number(targetLine.total || (curSold * curPrice));
+  const curPack = String(targetLine.packNumber ?? targetLine.pack ?? '');
+  const curGameNumber = String(targetLine.gameNumber || '');
+  const curGameName = String(targetLine.gameName ?? targetLine.game ?? '');
 
   let newOpen = curOpen;
   let newClose = curClose;
   let newSold = curSold;
 
-  if (field === 'open') {
+  if (hasMultiTickets && (input.newOpen !== undefined || input.newClose !== undefined)) {
+    const parsedOpen = input.newOpen !== undefined && input.newOpen !== null && input.newOpen !== '' ? Number(input.newOpen) : curOpen;
+    const parsedClose = input.newClose !== undefined && input.newClose !== null && input.newClose !== '' ? Number(input.newClose) : curClose;
+    if (!Number.isFinite(parsedOpen) || parsedOpen < 0 || parsedOpen > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Opening position must be between 0 and ${packSize}.` };
+    }
+    if (!Number.isFinite(parsedClose) || parsedClose < 0 || parsedClose > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Closing position must be between 0 and ${packSize}.` };
+    }
+    newOpen = Math.round(parsedOpen);
+    if (field === 'sold' && input.newSold !== undefined && input.newSold !== null && input.newSold !== '') {
+      const parsedSold = Number(input.newSold);
+      if (!Number.isFinite(parsedSold) || parsedSold < 0 || parsedSold > packSize) {
+        return { success: false, code: 'INVALID_VALUE', message: `Tickets sold must be between 0 and ${packSize}.` };
+      }
+      newSold = Math.round(parsedSold);
+      newClose = isCd ? Math.max(0, newOpen - newSold) : Math.min(packSize, newOpen + newSold);
+    } else {
+      newClose = Math.round(parsedClose);
+      newSold = calculateSlotSoldTickets({
+        packSize,
+        price: curPrice,
+        startTicket: newOpen,
+        currentTicket: newClose,
+        isCountdown: isCd,
+        status: targetLine.isSoldOut ? 'SOLD_OUT' : 'ACTIVE',
+        isSoldOut: Boolean(targetLine.isSoldOut),
+        isReturned: Boolean(targetLine.isReturned)
+      }, null, null, corrCtx);
+    }
+  } else if (field === 'open') {
     if (rawVal > packSize) {
       return { success: false, code: 'INVALID_VALUE', message: `Opening position cannot exceed pack size (${packSize}).` };
     }
     newOpen = Math.round(rawVal);
     newSold = calculateSlotSoldTickets({
       packSize,
-      price,
+      price: curPrice,
       startTicket: newOpen,
       currentTicket: curClose,
       isCountdown: isCd,
@@ -652,7 +689,7 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
     newClose = Math.round(rawVal);
     newSold = calculateSlotSoldTickets({
       packSize,
-      price,
+      price: curPrice,
       startTicket: curOpen,
       currentTicket: newClose,
       isCountdown: isCd,
@@ -661,32 +698,63 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
       isReturned: Boolean(targetLine.isReturned)
     }, null, null, corrCtx);
   }
+
+  const rawPriceInput = input.newPrice !== undefined ? input.newPrice : input.price;
+  const parsedPrice = (rawPriceInput !== undefined && rawPriceInput !== null && String(rawPriceInput).trim() !== '')
+    ? Number(rawPriceInput)
+    : curPrice;
+  if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+    return { success: false, code: 'INVALID_VALUE', message: 'Ticket price must be 0 or higher.' };
+  }
+  const price = Number(parsedPrice);
+  const rawNewPack = input.newPackNumber ?? input.newPack;
+  const newPackNumber = (rawNewPack !== undefined && rawNewPack !== null && String(rawNewPack).trim())
+    ? String(rawNewPack).trim()
+    : curPack;
+  const rawNewGameNum = input.newGameNumber ?? input.gameNumber;
+  const newGameNumber = (rawNewGameNum !== undefined && rawNewGameNum !== null)
+    ? String(rawNewGameNum).trim()
+    : curGameNumber;
+  const rawNewGameName = input.newGameName ?? input.gameName ?? input.game;
+  const newGameName = (rawNewGameName !== undefined && rawNewGameName !== null && String(rawNewGameName).trim())
+    ? String(rawNewGameName).trim()
+    : curGameName;
+
   const newAmount = Number((newSold * price).toFixed(2));
 
   if (!Array.isArray(state.dayReportCorrections)) state.dayReportCorrections = [];
   const reportDateStr = baseReport?.date || new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
   const boxNum = Number(targetLine.boxNumber ?? targetLine.box);
-  const packNum = String(targetLine.packNumber ?? targetLine.pack ?? '');
+  const packNum = curPack;
   const existingIdx = state.dayReportCorrections.findIndex(c =>
     c &&
     Number(c.boxNumber ?? c.box) === boxNum &&
-    String(c.packNumber || '') === packNum &&
+    (
+      String(c.origPackNumber || c.packNumber || '') === packNum ||
+      isPackNumberMatch(packNum, c.origPackNumber || c.packNumber) ||
+      isPackNumberMatch(packNum, c.newPackNumber || c.packNumber)
+    ) &&
     (!c.date || isSameBusinessDay(c.date, reportDateStr))
   );
   const prevCorr = existingIdx >= 0 ? state.dayReportCorrections[existingIdx] : null;
+  const origPackNumber = String(prevCorr?.origPackNumber || prevCorr?.original?.packNumber || curPack);
   const originalSnapshot = prevCorr?.original || {
+    packNumber: origPackNumber,
+    gameNumber: curGameNumber,
+    gameName: curGameName,
+    price: curPrice,
     open: String(curOpen).padStart(3, '0'),
     close: String(curClose).padStart(3, '0'),
     sold: curSold,
     amount: curAmt
   };
 
-  // Explicit closing correction on the active live box pack carries forward to next day's opening; opening/sold corrections never alter inventory or next-day opening.
+  // Explicit closing correction on the active live box pack carries forward to next day's opening; metadata/opening/sold corrections never alter inventory.
   let carriesForward = false;
-  if (field === 'close' && !targetLine.isSoldOut && !targetLine.isReturned && Array.isArray(state.slots)) {
+  if (field === 'close' && newClose !== curClose && !targetLine.isSoldOut && !targetLine.isReturned && Array.isArray(state.slots)) {
     const liveSlot = state.slots.find(s =>
       s && Number(s.boxNumber) === boxNum &&
-      (!packNum || !s.packNumber || isPackNumberMatch(s.packNumber, packNum))
+      (!origPackNumber || !s.packNumber || isPackNumberMatch(s.packNumber, origPackNumber))
     );
     if (liveSlot && !liveSlot.isSoldOut) {
       liveSlot.currentTicket = newClose;
@@ -715,14 +783,19 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
     shift: String(input.shift || ''),
     box: boxNum,
     boxNumber: boxNum,
-    packNumber: packNum,
-    gameNumber: String(targetLine.gameNumber || ''),
-    gameName: String(targetLine.gameName ?? targetLine.game ?? ''),
+    origPackNumber,
+    packNumber: newPackNumber,
+    newPackNumber,
+    gameNumber: newGameNumber,
+    newGameNumber,
+    gameName: newGameName,
+    newGameName,
     price,
+    newPrice: price,
     field,
     original: originalSnapshot,
-    oldValue: { open: pad3(curOpen), close: pad3(curClose), sold: curSold, amount: curAmt },
-    newValue: { open: pad3(newOpen), close: pad3(newClose), sold: newSold, amount: newAmount },
+    oldValue: { packNumber: curPack, gameNumber: curGameNumber, gameName: curGameName, price: curPrice, open: pad3(curOpen), close: pad3(curClose), sold: curSold, amount: curAmt },
+    newValue: { packNumber: newPackNumber, gameNumber: newGameNumber, gameName: newGameName, price, open: pad3(newOpen), close: pad3(newClose), sold: newSold, amount: newAmount },
     oldFieldVal,
     newFieldVal,
     oldClose: curClose,
@@ -773,12 +846,25 @@ export function applyCorrectionsToShiftRows(rows = [], state = null, targetDate 
   return rows.map(row => {
     const corr = corrs.find(c =>
       Number(c.boxNumber ?? c.box) === Number(row.boxNumber ?? row.box) &&
-      (!c.packNumber || !row.packNumber || isPackNumberMatch(row.packNumber, c.packNumber))
+      (
+        (!c.origPackNumber && !c.packNumber) ||
+        !row.packNumber ||
+        isPackNumberMatch(row.packNumber, c.origPackNumber || c.packNumber) ||
+        isPackNumberMatch(row.packNumber, c.newPackNumber || c.packNumber)
+      )
     );
     if (!corr) return row;
     const origSnap = corr.original || { open: row.startTicket, close: row.closeTicket, sold: row.sold, amount: row.amount };
+    const nextPack = corr.newPackNumber ?? corr.packNumber ?? row.packNumber;
+    const nextGameNum = corr.newGameNumber !== undefined ? corr.newGameNumber : (corr.gameNumber ?? row.gameNumber);
+    const nextGameName = corr.newGameName || corr.gameName || row.gameName;
+    const nextPrice = corr.newPrice !== undefined ? Number(corr.newPrice) : (corr.price !== undefined ? Number(corr.price) : row.price);
     return {
       ...row,
+      packNumber: nextPack,
+      gameNumber: nextGameNum,
+      gameName: nextGameName,
+      price: nextPrice,
       startTicket: corr.newOpen,
       openingPosition: corr.newOpen,
       closeTicket: corr.newClose,
@@ -1089,9 +1175,24 @@ export function getScreenDayReportData(state, options = {}) {
       const newOpenStr = String(corr.newOpen ?? corr.newValue?.open ?? targetRow.open).padStart(3, '0');
       const newCloseStr = String(corr.newClose ?? corr.newValue?.close ?? targetRow.close).padStart(3, '0');
       const newSold = Number(corr.newSold ?? corr.newValue?.sold ?? preSold);
-      const newAmt = Number(corr.newAmount ?? corr.newValue?.amount ?? (newSold * (Number(targetRow.price) || 1)));
+      const nextPrice = corr.newPrice !== undefined ? Number(corr.newPrice) : (corr.price !== undefined ? Number(corr.price) : (Number(targetRow.price) || 1));
+      const newAmt = Number(corr.newAmount ?? corr.newValue?.amount ?? (newSold * nextPrice));
+      const nextPack = String(corr.newPackNumber || corr.packNumber || targetRow.packNumber || targetRow.pack || '').trim();
+      const nextGameNum = corr.newGameNumber !== undefined ? String(corr.newGameNumber) : (corr.gameNumber !== undefined ? String(corr.gameNumber) : targetRow.gameNumber);
+      const nextGameName = String(corr.newGameName || corr.gameName || targetRow.gameName || targetRow.game || '').trim();
 
       targetRow.original = origSnap;
+      if (nextPack) {
+        targetRow.pack = nextPack;
+        targetRow.packNumber = nextPack;
+      }
+      targetRow.gameNumber = nextGameNum;
+      if (nextGameName) {
+        targetRow.game = nextGameName;
+        targetRow.name = nextGameName;
+        targetRow.gameName = nextGameName;
+      }
+      targetRow.price = nextPrice;
       targetRow.open = newOpenStr;
       targetRow.openingPosition = newOpenStr;
       targetRow.close = newCloseStr;

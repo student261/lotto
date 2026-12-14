@@ -955,9 +955,6 @@ async function runBrowserAndServerSuite() {
       const pk2Opt = Array.from(sel.options).find(o => o.value.includes('0002002'));
       if (pk2Opt) sel.value = pk2Opt.value;
       sel.dispatchEvent(new Event('change', { bubbles: true }));
-      const fSel = document.getElementById('crFieldSelect');
-      fSel.value = 'open';
-      fSel.dispatchEvent(new Event('change', { bubbles: true }));
       const openInp = document.getElementById('crOpeningPosInput');
       openInp.value = '5';
       openInp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1196,8 +1193,6 @@ async function runBrowserAndServerSuite() {
       const boxSel = document.getElementById('crBoxSelect');
       const opt = Array.from(boxSel?.options || []).find(o => o.value.includes('0002002'));
       if (opt) { boxSel.value = opt.value; boxSel.dispatchEvent(new Event('change')); }
-      const fieldSel = document.getElementById('crFieldSelect');
-      fieldSel.value = 'close'; fieldSel.dispatchEvent(new Event('change'));
       const closeInp = document.getElementById('crClosingPosInput');
       closeInp.value = '27'; closeInp.dispatchEvent(new Event('input', { bubbles: true }));
       document.getElementById('crReasonInput').value = 'E2E closing carry-forward check';
@@ -1205,7 +1200,6 @@ async function runBrowserAndServerSuite() {
       const afterCorr = window.state.slots.find(s => Number(s.boxNumber) === 10)?.currentTicket;
       // Now apply an opening edit and confirm it does NOT touch closing ticket 27 or inventory
       document.getElementById('drBtnCorrectReport')?.click();
-      fieldSel.value = 'open'; fieldSel.dispatchEvent(new Event('change'));
       const openInp = document.getElementById('crOpeningPosInput');
       openInp.value = '2'; openInp.dispatchEvent(new Event('input', { bubbles: true }));
       document.getElementById('crReasonInput').value = 'E2E opening edit no carry-forward';
@@ -2260,11 +2254,13 @@ async function runBrowserAndServerSuite() {
     assert.equal(s14Reports.editBtnVisible, true, 'Edit Report button visible directly on Shift Report toolbar for STORE_USER owner');
     assert.equal(s14Reports.repTotalTextBefore, 'Total $160.00');
 
-    // Manual edit right from Shift Report toolbar (#btnShiftRepCorrect)
+    // Manual edit right from Shift Report toolbar (#btnShiftRepCorrect) — all fields editable & no PIN input
     const s14ManualEdit = await evalJs(`(() => {
       document.getElementById('btnShiftRepCorrect')?.click();
       const modal = document.getElementById('correctReportModal');
       const modalOpen = Boolean(modal?.open);
+      const pinMissing = !document.getElementById('crPinInput');
+      const noModalClipX = modal ? modal.scrollWidth <= modal.clientWidth + 2 : false;
       const boxSelect = document.getElementById('crBoxSelect');
       if (boxSelect) {
         const matchOpt = Array.from(boxSelect.options).find(o => o.value.startsWith('4::'));
@@ -2273,21 +2269,41 @@ async function runBrowserAndServerSuite() {
           boxSelect.dispatchEvent(new Event('change', { bubbles: true }));
         }
       }
-      const fieldSelect = document.getElementById('crFieldSelect');
-      if (fieldSelect) fieldSelect.value = 'sold';
+      const gameNameInp = document.getElementById('crGameNameInput');
+      const gameNumInp = document.getElementById('crGameNumberInput');
+      const packNumInp = document.getElementById('crPackNumberInput');
+      const priceInp = document.getElementById('crPriceInput');
+      if (gameNameInp) {
+        gameNameInp.value = 'Custom Super Lucky';
+        gameNameInp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (gameNumInp) {
+        gameNumInp.value = '1999';
+        gameNumInp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (packNumInp) {
+        packNumInp.value = '889900';
+        packNumInp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (priceInp) {
+        priceInp.value = '25';
+        priceInp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       const soldInp = document.getElementById('crSoldTicketsInput');
       if (soldInp) {
         soldInp.value = '5';
         soldInp.dispatchEvent(new Event('input', { bubbles: true }));
       }
       const reasonInp = document.getElementById('crReasonInput');
-      if (reasonInp) reasonInp.value = 'Owner Shift Report correction check';
+      if (reasonInp) reasonInp.value = 'Owner edited game name, game#, pack#, price, and sold count';
       document.getElementById('btnCrSave')?.click();
 
       const sr = window.buildShiftReportData(window.state.slots, window.state.soldOutThisShift);
       const dr = window.getScreenDayReportData(window.state, { showEmptyBoxes: false });
       return {
         modalOpen,
+        pinMissing,
+        noModalClipX,
         modalClosedAfterSave: !modal?.open,
         repTotalTextAfter: document.getElementById('repDocTotalAmount')?.textContent?.trim(),
         repBodyHtml: document.getElementById('repDocTableBody1')?.innerHTML || '',
@@ -2298,16 +2314,25 @@ async function runBrowserAndServerSuite() {
       };
     })()`);
     assert.equal(s14ManualEdit.modalOpen, true, 'Edit Report button opened #correctReportModal from Shift Report');
+    assert.equal(s14ManualEdit.pinMissing, true, 'Owner / Manager PIN field removed from #correctReportModal');
+    assert.equal(s14ManualEdit.noModalClipX, true, '#correctReportModal fits horizontally with zero clipping');
     assert.equal(s14ManualEdit.modalClosedAfterSave, true);
-    assert.equal(s14ManualEdit.repTotalTextAfter, 'Total $100.00', 'Shift Report header total updated immediately after correction');
-    assert.ok(s14ManualEdit.repBodyHtml.includes('(Corrected)') && s14ManualEdit.repBodyHtml.includes('100.00'), 'Shift Report table shows corrected amount and (Corrected) badge');
+    assert.equal(s14ManualEdit.repTotalTextAfter, 'Total $125.00', 'Shift Report header total updated immediately (5 * $25 = $125.00)');
+    assert.ok(
+      s14ManualEdit.repBodyHtml.includes('(Corrected)') &&
+      s14ManualEdit.repBodyHtml.includes('125.00') &&
+      s14ManualEdit.repBodyHtml.includes('#1999') &&
+      s14ManualEdit.repBodyHtml.includes('Custom Super Lucky') &&
+      s14ManualEdit.repBodyHtml.includes('889900'),
+      'Shift Report table reflects edited game#, game name, pack#, price, amount, and (Corrected) badge'
+    );
     assert.equal(s14ManualEdit.srTickets, 5);
-    assert.equal(s14ManualEdit.srAmt, 100);
+    assert.equal(s14ManualEdit.srAmt, 125);
     assert.equal(s14ManualEdit.drTickets, 62, 'Day Report synced after Shift Report correction (57 + 5)');
-    assert.equal(s14ManualEdit.drAmt, 750, 'Day Report synced after Shift Report correction ($650 + $100)');
+    assert.equal(s14ManualEdit.drAmt, 775, 'Day Report synced after Shift Report correction ($650 + $125)');
     assert.equal(s14ManualEdit.corrCount, 1);
     assert.equal(s14ManualEdit.auditHasCorr, true);
-    console.log('✓ Scenario 14 pre-End-Shift Sold Out (empty slot + Undo) & STORE_USER Shift Report Edit Report E2E passed');
+    console.log('✓ Scenario 14 pre-End-Shift Sold Out (empty slot + Undo) & full editable Shift Report (no PIN) E2E passed');
 
     console.log('✓ All Part B real-login Chrome E2E checks passed');
   } finally {
