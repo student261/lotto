@@ -10,12 +10,30 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import * as inventoryService from './inventoryService.js';
 import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction } from './src/scel.js';
-import { computeReportBoxSoldCount, calculateSoldOutRecordSalesAmount, resolveHistoricalShiftTotals, isStrictPackCollision, calculateExpectedDrawerCash, calculateSlotRemainingTickets } from './src/data.js';
+import { computeReportBoxSoldCount, calculateSoldOutRecordSalesAmount, resolveHistoricalShiftTotals, isStrictPackCollision, calculateExpectedDrawerCash, calculateSlotRemainingTickets, isCountUpOnly } from './src/data.js';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const REAL_SERVER_DATA_DIR = path.resolve(path.join(__dirname, 'server_data'));
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : REAL_SERVER_DATA_DIR;
+const IS_TEST_PROCESS =
+  process.env.NODE_ENV === 'test' ||
+  process.env.IS_TEST_BACKEND === 'true' ||
+  process.env.NO_SERVER_LISTEN === 'true' ||
+  String(process.env.npm_lifecycle_event || '').includes('test') ||
+  /[/\\]tests[/\\]|(?:^|[/\\])reproduce-[^/\\]*\.mjs$|\.test\.m?js$/i.test(process.argv[1] || '');
+const pointsToRealServerData = process.platform === 'win32'
+  ? DATA_DIR.toLowerCase() === REAL_SERVER_DATA_DIR.toLowerCase()
+  : DATA_DIR === REAL_SERVER_DATA_DIR;
+if (IS_TEST_PROCESS && pointsToRealServerData) {
+  throw new Error(
+    `Refusing to run test with DATA_DIR pointing at real server_data (${REAL_SERVER_DATA_DIR}). ` +
+    `Set process.env.DATA_DIR to a temporary directory before importing or spawning server.js.`
+  );
+}
 
 const app = express();
 const PORT = process.env.PORT || process.env.SERVER_PORT || 3001;
@@ -302,9 +320,18 @@ async function syncAdminStateFromDatabase(db) {
 
     // Sync stores (including separated compliance, subscription, suspension & tokenVersion columns)
     try {
+      // SENIOR DEVELOPER APPROVAL REQUIRED BEFORE DEPLOY:
+      // Reads first_ticket_number, numbering_direction, and tickets_per_pack from lottery_states.
       const [stateRows] = await db.query('SELECT * FROM lottery_states').catch(() => [[]]);
       stateRows.forEach(row => upsertLotteryStateInMemory(st, {
-        code: row.code, name: row.name, bookDigits: Number(row.book_digits), barcodeRule: row.barcode_rule, isActive: Boolean(row.is_active)
+        code: row.code,
+        name: row.name,
+        bookDigits: Number(row.book_digits),
+        barcodeRule: row.barcode_rule,
+        isActive: Boolean(row.is_active),
+        ...(row.first_ticket_number !== undefined && row.first_ticket_number !== null && Number.isFinite(Number(row.first_ticket_number)) ? { firstTicketNumber: Number(row.first_ticket_number) } : {}),
+        ...(typeof row.numbering_direction === 'string' && /^(ASC|DESC)$/i.test(row.numbering_direction.trim()) ? { numberingDirection: row.numbering_direction.trim().toUpperCase() } : {}),
+        ...(Number(row.tickets_per_pack) > 0 ? { ticketsPerPack: Number(row.tickets_per_pack) } : {})
       }));
 
       const [storeRows] = await db.query('SELECT * FROM stores');
@@ -483,6 +510,20 @@ async function syncAdminStateFromDatabase(db) {
             for (const listKey of ['ticketRequests', 'approvedTickets', 'allocations', 'feedback']) {
               if (Array.isArray(parsed[listKey]) && (!Array.isArray(st[listKey]) || st[listKey].length === 0)) {
                 st[listKey] = parsed[listKey];
+              }
+            }
+            if (Array.isArray(parsed.lotteryStates)) {
+              for (const snapState of parsed.lotteryStates) {
+                if (!snapState || !snapState.code) continue;
+                const codeKey = String(snapState.code).trim().toUpperCase();
+                const existingState = getLotteryStates(st).find(s => s.code === codeKey);
+                upsertLotteryStateInMemory(st, {
+                  ...(existingState || snapState),
+                  code: codeKey,
+                  ...(existingState?.firstTicketNumber === undefined && snapState.firstTicketNumber !== undefined && snapState.firstTicketNumber !== null && Number.isFinite(Number(snapState.firstTicketNumber)) ? { firstTicketNumber: Number(snapState.firstTicketNumber) } : {}),
+                  ...(!existingState?.numberingDirection && typeof snapState.numberingDirection === 'string' && /^(ASC|DESC)$/i.test(snapState.numberingDirection.trim()) ? { numberingDirection: snapState.numberingDirection.trim().toUpperCase() } : {}),
+                  ...(!(Number(existingState?.ticketsPerPack) > 0) && Number(snapState.ticketsPerPack) > 0 ? { ticketsPerPack: Number(snapState.ticketsPerPack) } : {})
+                });
               }
             }
           } else if (kv.state_key === 'registered_users' && Array.isArray(parsed) && !fs.existsSync(USERS_FILE)) {
@@ -703,6 +744,16 @@ async function migrateCleanData(db) {
       is_active TINYINT(1) NOT NULL DEFAULT 1,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     )`);
+    // SENIOR DEVELOPER APPROVAL REQUIRED BEFORE DEPLOY:
+    // Persist custom state numbering rules in MySQL lottery_states table. Do not run on production without senior approval.
+    const lotteryStateMigrations = [
+      ['first_ticket_number', 'INT NULL'],
+      ['numbering_direction', 'VARCHAR(8) NULL'],
+      ['tickets_per_pack', 'INT NULL']
+    ];
+    for (const [col, def] of lotteryStateMigrations) {
+      await ensureColumn(db, 'lottery_states', col, def);
+    }
 
     const appMigrations = [
       ['app_id', 'VARCHAR(80) NULL'],
@@ -836,7 +887,7 @@ async function migrateCleanData(db) {
           // SKIP EMPTY OR PENDING BOXES
           if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || s.status === 'PENDING_ACTIVATION' || s.isEmpty || !s.gameName || s.gameName === 'Empty Slot') continue;
 
-          const sold = computeReportBoxSoldCount(s);
+          const sold = computeReportBoxSoldCount(s, { jurisdiction: sr.lottery_jurisdiction || s.jurisdiction });
           const amt = sold * parseNum(s.price, 0);
           await db.query(
             `INSERT INTO shift_box_sales (
@@ -849,7 +900,7 @@ async function migrateCleanData(db) {
               String(s.barcodePrefix || s.gameNumber || ''),
               s.packNumber, parseNum(s.price, 0), s.startTicket || 0,
               s.currentTicket ?? 0, sold, amt,
-              s.isCountdown ? 1 : 0, s.status === 'SOLD_OUT' || s.isSoldOut ? 1 : 0, s.isReturned ? 1 : 0
+              isCountUpOnly(s, { jurisdiction: sr.lottery_jurisdiction || s.jurisdiction }) ? 0 : (s.isCountdown ? 1 : 0), s.status === 'SOLD_OUT' || s.isSoldOut ? 1 : 0, s.isReturned ? 1 : 0
             ]
           );
         }
@@ -1094,6 +1145,12 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
     const dayJur = parseStrictJurisdictionCode(d.lotteryJurisdiction || dayStoreRecord?.lotteryJurisdiction) || null;
     const clientReportId = String(d.clientReportId || d.id || '').trim().slice(0, 120) || null;
 
+    const existingPos = await loadExistingPosState(targetStoreId, getPosStateFilePath(targetStoreId));
+    const corrCheck = validateIncomingReportCorrections(req, existingPos, d);
+    if (!corrCheck.ok) {
+      return res.status(corrCheck.status).json({ success: false, code: corrCheck.code, message: corrCheck.message });
+    }
+
     conn = await pool.getConnection();
     await conn.beginTransaction();
 
@@ -1287,6 +1344,12 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       soldOutRows
     } = payload;
     const shiftCustomGames = Array.isArray(h.customGames) ? h.customGames : [];
+    const existingPos = await loadExistingPosState(targetStoreId, getPosStateFilePath(targetStoreId));
+    const corrCheck = validateIncomingReportCorrections(req, existingPos, h);
+    if (!corrCheck.ok) {
+      return res.status(corrCheck.status).json({ success: false, code: corrCheck.code, message: corrCheck.message });
+    }
+
     rawClientId = String(h.clientReportId || h.id || (shiftNumber && endedAt ? `shift_${targetStoreId}_${shiftNumber}_${endedAt}` : '')).trim().slice(0, 120) || null;
 
     conn = await pool.getConnection();
@@ -1341,7 +1404,8 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
     // Insert Itemized Shift Box Sales (NO EMPTY BOXES, includes sold-out/replaced rolls & countdown sales)
     for (const so of soldOutRows) {
       if (!so || !so.packNumber || so.packNumber === '---' || !so.gameName) continue;
-      const sold = computeReportBoxSoldCount(so);
+      const soCtx = { jurisdiction: so.jurisdiction || effectiveJur };
+      const sold = computeReportBoxSoldCount(so, soCtx);
       const amt = calculateSoldOutRecordSalesAmount(so);
       await conn.query(
         `INSERT INTO shift_box_sales (
@@ -1354,7 +1418,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
           so.gameName, String(so.barcodePrefix || so.gameNumber || ''),
           so.packNumber, parseNum(so.price, 0),
           so.startTicket || 0, so.closeTicket ?? so.currentTicket ?? 0, sold, amt,
-          so.isCountdown ? 1 : 0, so.isReturned ? 0 : 1, so.isReturned ? 1 : 0
+          isCountUpOnly(so, soCtx) ? 0 : (so.isCountdown ? 1 : 0), so.isReturned ? 0 : 1, so.isReturned ? 1 : 0
         ]
       );
     }
@@ -1369,7 +1433,8 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
         );
         if (dupSoldOut) continue;
 
-        const sold = computeReportBoxSoldCount(s);
+        const slotCtx = { jurisdiction: s.jurisdiction || effectiveJur };
+        const sold = computeReportBoxSoldCount(s, slotCtx);
         const amt = sold * parseNum(s.price, 0);
         await conn.query(
           `INSERT INTO shift_box_sales (
@@ -1382,7 +1447,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
             s.gameName, String(s.barcodePrefix || s.gameNumber || ''),
             s.packNumber, parseNum(s.price, 0),
             s.startTicket || 0, s.currentTicket ?? 0, sold, amt,
-            s.isCountdown ? 1 : 0, (s.status === 'SOLD_OUT' || s.isSoldOut) ? 1 : 0, 0
+            isCountUpOnly(s, slotCtx) ? 0 : (s.isCountdown ? 1 : 0), (s.status === 'SOLD_OUT' || s.isSoldOut) ? 1 : 0, 0
           ]
         );
       }
@@ -1456,7 +1521,7 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
     const st = getAdminState();
     const storeRec = (st.stores || []).find(s => s.storeId === storeId);
     const storeName = storeRec?.storeName || req.body?.storeName || storeId;
-    const recipient = (targetEmail || (storeId === 'store_amigo' ? 'amigofoodmart2300@gmail.com' : '')).trim();
+    const recipient = String(targetEmail || storeRec?.reportEmail || '').trim();
     if (!recipient) {
       return res.status(400).json({ success: false, message: 'Recipient email address is required for this store.' });
     }
@@ -1494,7 +1559,6 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
 });
 
 // Persistent storage paths for multi-client state & users synchronization
-const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'server_data');
 const LICENSES_DIR = path.join(DATA_DIR, 'licenses');
 if (!fs.existsSync(DATA_DIR)) {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) { }
@@ -1765,8 +1829,122 @@ function posStateHasCommittedData(obj) {
     (obj.auditTrail || []).length > 0 ||
     (obj.customGames || []).length > 0 ||
     (obj.scPackCorrections && Object.keys(obj.scPackCorrections).length > 0) ||
-    Boolean(obj.dayReportCorrection)
+    Boolean(obj.dayReportCorrection) ||
+    (Array.isArray(obj.dayReportCorrections) && obj.dayReportCorrections.length > 0) ||
+    (Array.isArray(obj.correctionsApplied) && obj.correctionsApplied.length > 0)
   );
+}
+
+const SERVER_OWNER_MANAGER_ROLES = new Set([
+  'STORE_OWNER', 'OWNER', 'MANAGER', 'STORE_MANAGER', 'OWNER / ADMIN', 'SUPER_ADMIN', 'ADMIN'
+]);
+
+function isServerSessionAuthorizedForReportCorrection(req) {
+  if (req?.adminSession) return true;
+  const sess = req?.storeSession;
+  if (!sess) return false;
+  const role = String(sess.role || '').trim().toUpperCase();
+  if (SERVER_OWNER_MANAGER_ROLES.has(role)) return true;
+  if (role === 'STORE_USER') {
+    const ownerUser = String(req?.storeRecord?.ownerUsername || '').trim().toLowerCase();
+    const sessUser = String(sess.username || '').trim().toLowerCase();
+    return Boolean(sess.isStoreOwner || (ownerUser && sessUser && ownerUser === sessUser));
+  }
+  return false;
+}
+
+function collectCorrectionRecords(obj) {
+  if (!obj || typeof obj !== 'object') return [];
+  const list = [];
+  const pushItem = (c) => {
+    if (!c || typeof c !== 'object') return;
+    list.push(c);
+  };
+  if (Array.isArray(obj.dayReportCorrections)) obj.dayReportCorrections.forEach(pushItem);
+  if (Array.isArray(obj.correctionsApplied)) obj.correctionsApplied.forEach(pushItem);
+  if (obj.dayReportCorrection && typeof obj.dayReportCorrection === 'object') {
+    const leg = obj.dayReportCorrection;
+    if (!list.some(c => c && ((c.id && leg.id && c.id === leg.id) || (
+      Number(c.boxNumber ?? c.box ?? 0) === Number(leg.boxNumber ?? leg.box ?? 0) &&
+      String(c.packNumber ?? c.pack ?? '') === String(leg.packNumber ?? leg.pack ?? '') &&
+      String(c.correctedAt || '') === String(leg.correctedAt || '')
+    )))) {
+      list.push(leg);
+    }
+  }
+  return list;
+}
+
+function correctionMatchesExisting(inc, ex) {
+  if (!inc || !ex) return false;
+  return Number(inc.boxNumber ?? inc.box ?? 0) === Number(ex.boxNumber ?? ex.box ?? 0) &&
+    String(inc.packNumber ?? inc.pack ?? '') === String(ex.packNumber ?? ex.pack ?? '') &&
+    String(inc.date || '') === String(ex.date || '') &&
+    String(inc.field || 'close').toLowerCase() === String(ex.field || 'close').toLowerCase() &&
+    Number(inc.newOpen ?? 0) === Number(ex.newOpen ?? 0) &&
+    Number(inc.newClose ?? 0) === Number(ex.newClose ?? 0) &&
+    Number(inc.newSold ?? 0) === Number(ex.newSold ?? 0) &&
+    String(inc.reason || '').trim() === String(ex.reason || '').trim() &&
+    String(inc.correctedAt || '') === String(ex.correctedAt || '');
+}
+
+function validateIncomingReportCorrections(req, existingObj, incomingObj) {
+  const incomingCorrs = collectCorrectionRecords(incomingObj);
+  const existingCorrs = collectCorrectionRecords(existingObj);
+  const existingById = new Map();
+  for (const ex of existingCorrs) {
+    if (ex?.id) existingById.set(String(ex.id), ex);
+  }
+  const existingAuditKeys = new Set(
+    (Array.isArray(existingObj?.auditTrail) ? existingObj.auditTrail : [])
+      .filter(a => a && a.action === 'REPORT_LINE_CORRECTION')
+      .map(a => a.id || `${a.timestamp || ''}|${a.box || ''}|${a.packNumber || ''}|${a.reason || ''}`)
+  );
+
+  for (const inc of incomingCorrs) {
+    const exMatch = (inc.id && existingById.get(String(inc.id))) || existingCorrs.find(ex => correctionMatchesExisting(inc, ex));
+    if (exMatch && correctionMatchesExisting(inc, exMatch)) {
+      if (exMatch.original) inc.original = exMatch.original;
+      continue;
+    }
+    if (!isServerSessionAuthorizedForReportCorrection(req)) {
+      return { ok: false, status: 403, code: 'UNAUTHORIZED_ROLE', message: 'Access denied: only a Store Owner or Manager can save report corrections.' };
+    }
+    const reason = String(inc.reason || '').trim();
+    if (!reason) {
+      return { ok: false, status: 400, code: 'REASON_REQUIRED', message: 'A reason is required for every report correction.' };
+    }
+    const boxNum = Number(inc.boxNumber ?? inc.box);
+    if (!Number.isFinite(boxNum) || boxNum < 1) {
+      return { ok: false, status: 400, code: 'INVALID_CORRECTION', message: 'Report correction must identify a valid box number.' };
+    }
+    for (const numField of ['newOpen', 'newClose', 'newSold']) {
+      if (inc[numField] !== undefined && inc[numField] !== null) {
+        const val = Number(inc[numField]);
+        if (!Number.isFinite(val) || val < 0) {
+          return { ok: false, status: 400, code: 'INVALID_CORRECTION', message: `Report correction ${numField} must be a non-negative number.` };
+        }
+      }
+    }
+    if (exMatch?.original) {
+      inc.original = exMatch.original;
+    }
+  }
+
+  const incomingAuditCorrs = (Array.isArray(incomingObj?.auditTrail) ? incomingObj.auditTrail : [])
+    .filter(a => a && a.action === 'REPORT_LINE_CORRECTION');
+  for (const aud of incomingAuditCorrs) {
+    const key = aud.id || `${aud.timestamp || ''}|${aud.box || ''}|${aud.packNumber || ''}|${aud.reason || ''}`;
+    if (existingAuditKeys.has(key)) continue;
+    if (!isServerSessionAuthorizedForReportCorrection(req)) {
+      return { ok: false, status: 403, code: 'UNAUTHORIZED_ROLE', message: 'Access denied: only a Store Owner or Manager can record report correction audit entries.' };
+    }
+    if (!String(aud.reason || '').trim()) {
+      return { ok: false, status: 400, code: 'REASON_REQUIRED', message: 'A reason is required for every report correction audit entry.' };
+    }
+  }
+
+  return { ok: true };
 }
 
 async function archivePosStateBackup(storeId, stateObj, reason = 'backup', createdBy = 'system') {
@@ -1863,6 +2041,30 @@ function mergePreservedPosState(existingObj, incomingObj) {
   if (existingObj.dayReportCorrection && !incomingObj.dayReportCorrection) {
     incomingObj.dayReportCorrection = existingObj.dayReportCorrection;
   }
+  if (Array.isArray(existingObj.dayReportCorrections) && existingObj.dayReportCorrections.length > 0) {
+    const corrMap = new Map();
+    for (const c of existingObj.dayReportCorrections) {
+      if (c && c.id) corrMap.set(c.id, c);
+    }
+    for (const c of (Array.isArray(incomingObj.dayReportCorrections) ? incomingObj.dayReportCorrections : [])) {
+      if (c && c.id) corrMap.set(c.id, c);
+    }
+    incomingObj.dayReportCorrections = Array.from(corrMap.values());
+    if (!incomingObj.dayReportCorrection && incomingObj.dayReportCorrections.length > 0) {
+      incomingObj.dayReportCorrection = incomingObj.dayReportCorrections[incomingObj.dayReportCorrections.length - 1];
+    }
+  }
+  if (Array.isArray(existingObj.auditTrail) && existingObj.auditTrail.length > 0) {
+    const audMap = new Map();
+    const aKey = (a) => a?.id || `${a?.timestamp || a?.at || ''}|${a?.action || ''}|${a?.packNumber || ''}`;
+    for (const a of existingObj.auditTrail) {
+      if (a) audMap.set(aKey(a), a);
+    }
+    for (const a of (Array.isArray(incomingObj.auditTrail) ? incomingObj.auditTrail : [])) {
+      if (a) audMap.set(aKey(a), a);
+    }
+    incomingObj.auditTrail = Array.from(audMap.values()).slice(0, 500);
+  }
   return incomingObj;
 }
 
@@ -1894,13 +2096,25 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
       }
     }
     stateObj.storeId = storeId;
+    if (stateObj.__explicitWipe) {
+      return res.status(403).json({
+        success: false,
+        code: 'CLEAR_DATA_DISABLED',
+        message: 'Clear Data has been disabled to protect store records.'
+      });
+    }
+    const adminSt = getAdminState();
     const syncJurRes = resolveStrictStoreJurisdiction({
       storeId,
-      explicitJurisdiction: req.storeRecord?.lotteryJurisdiction || getAdminState()?.stores?.find(s => s.storeId === storeId)?.lotteryJurisdiction,
-      storesList: getAdminState()?.stores || []
+      explicitJurisdiction: req.storeRecord?.lotteryJurisdiction || adminSt?.stores?.find(s => s.storeId === storeId)?.lotteryJurisdiction,
+      lotteryState: req.storeRecord?.lotteryState || adminSt?.stores?.find(s => s.storeId === storeId)?.lotteryState,
+      storesList: adminSt?.stores || [],
+      lotteryStates: getLotteryStates(adminSt)
     });
     if (syncJurRes.ok) {
       stateObj.lotteryJurisdiction = syncJurRes.jurisdiction;
+      if (syncJurRes.stateCode) stateObj.lotteryState = syncJurRes.stateCode;
+      if (syncJurRes.stateConfig) stateObj.stateConfig = syncJurRes.stateConfig;
     } else if (!parseStrictJurisdictionCode(stateObj.lotteryJurisdiction)) {
       stateObj.lotteryJurisdiction = null;
     }
@@ -1917,25 +2131,64 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
     // Safety guard against uninitialized/stale clients wiping active or historical store data,
     // while ALWAYS preserving legitimate SHIFT_ENDED closes and explicit wipes.
     const existingObj = await loadExistingPosState(storeId, targetFile);
+    const corrValidation = validateIncomingReportCorrections(req, existingObj, stateObj);
+    if (!corrValidation.ok) {
+      return res.status(corrValidation.status).json({
+        success: false,
+        code: corrValidation.code,
+        message: corrValidation.message
+      });
+    }
     if (existingObj) {
       const incomingActive = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
       const incomingHasCommittedState = posStateHasCommittedData(stateObj);
       const existingHasCommittedState = posStateHasCommittedData(existingObj);
+      const existingWasCleared = Boolean(existingObj.dataCleared);
+      const incomingHasRealData =
+        incomingActive > 0 ||
+        (stateObj.slots || []).some(s => s && s.status === 'SOLD_OUT' && s.packNumber) ||
+        (stateObj.soldOutThisShift || []).length > 0 ||
+        (stateObj.shiftHistory || []).length > 0 ||
+        (stateObj.inStockInventory || []).length > 0 ||
+        (stateObj.inventory || []).length > 0 ||
+        (stateObj.partialTakeOuts || []).length > 0 ||
+        (stateObj.auditTrail || []).length > 0 ||
+        (stateObj.customGames || []).length > 0 ||
+        Boolean(stateObj.scPackCorrections && Object.keys(stateObj.scPackCorrections).length > 0) ||
+        Boolean(stateObj.dayReportCorrection) ||
+        (Array.isArray(stateObj.dayReportCorrections) && stateObj.dayReportCorrections.length > 0) ||
+        stateObj.shiftStatus === 'IN_PROGRESS' ||
+        stateObj.shiftStatus === 'SCANNING_END_SHIFT' ||
+        Number(stateObj.onlineSales || 0) > 0 ||
+        Number(stateObj.cashes || 0) > 0 ||
+        Number(stateObj.onlineCashes || 0) > 0;
+      if (stateObj.dataCleared && !incomingHasRealData) {
+        return res.status(403).json({
+          success: false,
+          code: 'CLEAR_DATA_DISABLED',
+          message: 'Clear Data has been disabled to protect store records.'
+        });
+      }
       if (incomingActive === 0 && !incomingHasCommittedState && existingHasCommittedState && !stateObj.__explicitWipe && !stateObj.dataCleared) {
         return res.json({ success: true, persistedToDb: Boolean(isDbConnected && pool), storeId, serverRevision: Number(existingObj.serverRevision) || 1, message: 'Existing store POS state preserved (client uninitialized).' });
       }
-      // Reject a copy older than what another device (or a wipe tombstone) already saved
+      // Reject a copy older than what another device already saved
       const existingRevision = Number(existingObj.serverRevision) || 1;
-      const sameDevice = baseRevision > 0 && raw.deviceId && raw.deviceId === existingObj.lastWriterDeviceId && !existingObj.dataCleared;
-      if (baseRevision < existingRevision && !sameDevice && !stateObj.__explicitWipe && !stateObj.dataCleared) {
+      const sameDevice = baseRevision > 0 && raw.deviceId && raw.deviceId === existingObj.lastWriterDeviceId && !existingWasCleared;
+      if (baseRevision < existingRevision && !sameDevice) {
         return res.status(409).json({ success: false, code: 'STALE_STATE', storeId, serverRevision: existingRevision, message: 'Newer data was saved from another device. Reload to continue.' });
       }
-      if (stateObj.__explicitWipe || stateObj.dataCleared) {
-        await archivePosStateBackup(storeId, existingObj, 'sync_wipe', req.storeSession?.username || req.adminSession?.username || 'system');
-      } else {
-        mergePreservedPosState(existingObj, stateObj);
-      }
+      // Clear any stale legacy dataCleared flag from a previously cleared store on a normal save
+      stateObj.dataCleared = false;
+      delete stateObj.__explicitWipe;
+      mergePreservedPosState(existingObj, stateObj);
       nextRevision = Math.max(existingRevision, baseRevision) + 1;
+    } else if (stateObj.dataCleared) {
+      return res.status(403).json({
+        success: false,
+        code: 'CLEAR_DATA_DISABLED',
+        message: 'Clear Data has been disabled to protect store records.'
+      });
     }
     const existingRevision = existingObj ? (Number(existingObj.serverRevision) || 1) : baseRevision;
     stateObj.serverRevision = nextRevision;
@@ -1996,7 +2249,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
       await archivePosStateBackup(storeId, stateObj, 'shift_close', req.storeSession?.username || req.adminSession?.username || stateObj.cashierName || 'system');
     }
 
-    res.json({ success: true, persistedToDb: dbWriteOk, storeId, serverRevision: nextRevision, message: `Active dispensers and state synchronized for store ${storeId}!` });
+    res.json({ success: true, persistedToDb: dbWriteOk, storeId, serverRevision: nextRevision, dataCleared: Boolean(stateObj.dataCleared), message: `Active dispensers and state synchronized for store ${storeId}!` });
   } catch (err) {
     console.error('Error synchronizing POS state:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -2018,12 +2271,18 @@ app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
         obj.cashierName = 'Platform Administrator';
       }
       if (obj) {
+        const adminStLoad = getAdminState();
+        const storeEntry = (adminStLoad?.stores || []).find(s => s.storeId === storeId);
         const loadJurRes = resolveStrictStoreJurisdiction({
           storeId,
-          explicitJurisdiction: req.storeRecord?.lotteryJurisdiction || getAdminState()?.stores?.find(s => s.storeId === storeId)?.lotteryJurisdiction,
-          storesList: getAdminState()?.stores || []
+          explicitJurisdiction: req.storeRecord?.lotteryJurisdiction || storeEntry?.lotteryJurisdiction,
+          lotteryState: req.storeRecord?.lotteryState || storeEntry?.lotteryState,
+          storesList: adminStLoad?.stores || [],
+          lotteryStates: getLotteryStates(adminStLoad)
         });
         obj.lotteryJurisdiction = loadJurRes.ok ? loadJurRes.jurisdiction : (parseStrictJurisdictionCode(obj.lotteryJurisdiction) || null);
+        if (loadJurRes.ok && loadJurRes.stateCode) obj.lotteryState = loadJurRes.stateCode;
+        if (loadJurRes.ok && loadJurRes.stateConfig) obj.stateConfig = loadJurRes.stateConfig;
         obj.serverRevision = Number(obj.serverRevision) || 1;
       }
       return obj;
@@ -2063,87 +2322,13 @@ app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
   }
 });
 
-// 9a. Clear POS State across server & database (Isolated per storeId; soft-archives snapshot first)
+// 9a. Clear POS State blocked permanently (returns 403 so no screen, cached PWA or direct request can wipe store data)
 app.post('/api/clear-pos-state', requireStoreActive, async (req, res) => {
-  try {
-    const requestedStoreId = req.query.storeId || req.body?.storeId || 'store_amigo';
-    const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
-    const actor = req.adminSession?.username || req.storeSession?.username || 'system';
-    const targetFile = getPosStateFilePath(storeId);
-    const existingObj = await loadExistingPosState(storeId, targetFile);
-    const backupMeta = (existingObj && !existingObj.dataCleared)
-      ? await archivePosStateBackup(storeId, existingObj, 'clear_pos_state', actor)
-      : null;
-    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
-      return res.status(503).json({
-        success: false,
-        persistedToDb: false,
-        code: 'DB_OFFLINE',
-        message: 'Cannot clear remote POS state while database is offline.'
-      });
-    }
-    const nextRevision = (Number(existingObj?.serverRevision) || 1) + 1;
-    const clearedTombstone = {
-      storeId,
-      dataCleared: true,
-      clearedAt: new Date().toISOString(),
-      clearedBy: actor,
-      lastBackupId: backupMeta?.backupId || null,
-      serverRevision: nextRevision,
-      lastWriterDeviceId: null,
-      shiftStatus: 'SHIFT_ENDED',
-      shiftNumber: 1,
-      slots: [],
-      shiftHistory: [],
-      inStockInventory: [],
-      inventory: [],
-      inventoryBarcodes: {},
-      soldOutThisShift: [],
-      partialTakeOuts: [],
-      soldBarcodes: [],
-      auditTrail: []
-    };
-    const clearedJson = JSON.stringify(clearedTombstone);
-    writeJsonFileAtomic(targetFile, clearedJson);
-    let dbCleared = false;
-    if (isDbConnected && pool) {
-      try {
-        await pool.query(
-          `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
-           ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
-          [storeId, clearedJson]
-        );
-        if (storeId === 'store_amigo') {
-          if (fs.existsSync(POS_STATE_FILE)) {
-            try { fs.unlinkSync(POS_STATE_FILE); } catch (_) { }
-          }
-          await pool.query('DELETE FROM pos_state WHERE id = 1');
-          await pool.query('DELETE FROM active_dispensers');
-        }
-        dbCleared = true;
-      } catch (dbErr) {
-        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
-        console.warn('MySQL clear warning:', dbErr.message);
-      }
-    }
-    if (isDbPersistenceRequired() && !dbCleared) {
-      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Failed to clear POS state in MySQL.' });
-    }
-    try {
-      recordAuditEvent(getAdminState(), {
-        adminUsername: actor,
-        actorRole: req.adminSession ? 'ADMIN' : 'STORE',
-        actionType: 'CLEAR_POS_STATE_ARCHIVED',
-        targetEntity: 'store_pos_state',
-        targetId: storeId,
-        storeId,
-        details: { backupId: backupMeta?.backupId || null, previousRevision: Number(existingObj?.serverRevision) || 1, newRevision: nextRevision }
-      });
-    } catch (_) { }
-    res.json({ success: true, persistedToDb: dbCleared, storeId, serverRevision: nextRevision, backupId: backupMeta?.backupId || null, message: `Server POS state archived and cleared for store ${storeId}!` });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
+  return res.status(403).json({
+    success: false,
+    code: 'CLEAR_DATA_DISABLED',
+    message: 'Clear Data has been removed and permanently disabled to protect store records.'
+  });
 });
 
 // 9a-2. List Available POS Backup Snapshots (MySQL + Disk, isolated per storeId)
@@ -3338,6 +3523,7 @@ function getActiveStoreSession(token) {
         username: jwtPayload.username,
         email: jwtPayload.email,
         role: jwtPayload.role || 'STORE_USER',
+        isStoreOwner: Boolean(jwtPayload.isStoreOwner),
         tokenVersion: Number(jwtPayload.tokenVersion) || 1,
         createdAt: new Date((jwtPayload.iat || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
         expiresAt: new Date((jwtPayload.exp || Math.floor(Date.now() / 1000) + 86400) * 1000).toISOString()
@@ -3406,7 +3592,7 @@ function getAdminState() {
 
   const defHashes = getDefaultSeedHashes();
   const defaultStores = [
-    { storeId: 'store_amigo', storeName: 'AMIGO FOOD MART', ownerUsername: 'amigo', retailerNumber: 'GA-89412', address: '2300 MOODY RD WARNER ROBINS, GA, 31088', phone: '(478) 923-4567', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', lotteryJurisdiction: 'GA', lotteryState: 'GA' },
+    { storeId: 'store_amigo', storeName: 'AMIGO FOOD MART', ownerUsername: 'amigo', retailerNumber: 'GA-89412', address: '2300 MOODY RD WARNER ROBINS, GA, 31088', phone: '(478) 923-4567', reportEmail: 'amigofoodmart2300@gmail.com', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', lotteryJurisdiction: 'GA', lotteryState: 'GA' },
     { storeId: 'store_downtown', storeName: 'DOWNTOWN QUICK MART', ownerUsername: 'downtown_owner', retailerNumber: 'GA-94103', address: '104 N COMMERCIAL BLVD, WARNER ROBINS, GA, 31088', phone: '(478) 953-8821', totalBoxes: 60, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', lotteryJurisdiction: 'GA', lotteryState: 'GA' },
     { storeId: 'store_anish', storeName: 'ANISH STORE', ownerUsername: 'anish', retailerNumber: 'SC-88510', address: 'South Carolina, USA', phone: '(478) 555-0188', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', lotteryJurisdiction: 'SC', lotteryState: 'SC' }
   ];
@@ -4043,6 +4229,10 @@ app.post('/api/auth/login', async (req, res) => {
         }
       }
 
+      const isStoreOwner = Boolean(
+        storeRec && storeRec.ownerUsername && matchedStoreUser.username &&
+        String(storeRec.ownerUsername).trim().toLowerCase() === String(matchedStoreUser.username).trim().toLowerCase()
+      );
       const tokenVersion = Number(storeRec?.tokenVersion) || 1;
       const token = generateJWT({
         sub: matchedStoreUser.id || matchedStoreUser.username,
@@ -4051,6 +4241,7 @@ app.post('/api/auth/login', async (req, res) => {
         username: matchedStoreUser.username,
         email: matchedStoreUser.email,
         role: matchedStoreUser.role || 'STORE_USER',
+        isStoreOwner,
         isAdmin: false,
         mode: 'STORE',
         tokenVersion
@@ -4063,6 +4254,7 @@ app.post('/api/auth/login', async (req, res) => {
         username: matchedStoreUser.username,
         email: matchedStoreUser.email,
         role: matchedStoreUser.role || 'STORE_USER',
+        isStoreOwner,
         tokenVersion,
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
@@ -4091,12 +4283,15 @@ app.post('/api/auth/login', async (req, res) => {
       const loginJurRes = resolveStrictStoreJurisdiction({
         storeId: targetStoreId,
         explicitJurisdiction: storeRec?.lotteryJurisdiction,
-        storesList: st.stores
+        lotteryState: storeRec?.lotteryState,
+        storesList: st.stores,
+        lotteryStates: getLotteryStates(st)
       });
       const jurisdiction = loginJurRes.ok ? loginJurRes.jurisdiction : null;
       const lotteryFormat = loginJurRes.ok
         ? getStoreLotteryFormat(st, { ...(storeRec || {}), storeId: targetStoreId, lotteryJurisdiction: jurisdiction, lotteryState: storeRec?.lotteryState || loginJurRes.stateCode })
         : null;
+      const availableStates = getLotteryStates(st).filter(s => s.isActive !== false);
 
       return res.json({
         success: true,
@@ -4113,7 +4308,9 @@ app.post('/api/auth/login', async (req, res) => {
         storeAddress: storeRec?.address || '',
         retailerNumber: storeRec?.retailerNumber || '',
         lotteryJurisdiction: jurisdiction,
+        lotteryState: loginJurRes.ok ? loginJurRes.stateCode : (storeRec?.lotteryState || null),
         lotteryFormat,
+        lotteryStates: availableStates,
         jurisdictionConfigured: loginJurRes.ok,
         jurisdictionError: loginJurRes.ok ? null : loginJurRes.error,
         statuses,
@@ -4125,6 +4322,7 @@ app.post('/api/auth/login', async (req, res) => {
           name: matchedStoreUser.full_name || matchedStoreUser.fullName || matchedStoreUser.username,
           email: matchedStoreUser.email,
           role: matchedStoreUser.role || 'STORE_USER',
+          isStoreOwner,
           storeId: targetStoreId,
           storeName: storeRec ? storeRec.storeName : (targetStoreId === 'store_amigo' ? 'Amigo Food Mart' : `${matchedStoreUser.full_name || matchedStoreUser.username || 'Store'} Mart`),
           storeAddress: storeRec?.address || '',
@@ -5635,6 +5833,7 @@ app.get('/api/store/account-status', requireStoreActive, (req, res) => {
     storeId: store.storeId,
     storeName: store.storeName,
     retailerNumber: store.retailerNumber,
+    isStoreOwner: isServerSessionAuthorizedForReportCorrection({ storeSession: req.storeSession, storeRecord: store }),
     lotteryJurisdiction: statusJur,
     lotteryFormat: statusJurRes.ok ? getStoreLotteryFormat(st, { ...store, lotteryJurisdiction: statusJur, lotteryState: store.lotteryState || statusJurRes.stateCode }) : null,
     jurisdictionConfigured: statusJurRes.ok,
@@ -5979,14 +6178,25 @@ function getStoreLotteryFormat(st, store) {
   const jurRes = resolveStrictStoreJurisdiction({
     storeId: store?.storeId || store?.id || null,
     explicitJurisdiction: store?.lotteryJurisdiction,
-    storesList: st?.stores || []
+    lotteryState: store?.lotteryState,
+    storesList: st?.stores || [],
+    lotteryStates: list
   });
   if (!jurRes.ok) return null;
   const rule = jurRes.jurisdiction;
   const entry = (store?.lotteryState && list.find(s => s.code === store.lotteryState))
+    || list.find(s => s.code === jurRes.stateCode)
     || list.find(s => s.code === rule);
   if (!entry) return null;
-  return { code: entry.code, name: entry.name, bookDigits: entry.bookDigits, barcodeRule: entry.barcodeRule };
+  return {
+    code: entry.code,
+    name: entry.name,
+    bookDigits: entry.bookDigits,
+    barcodeRule: entry.barcodeRule,
+    ...(entry.firstTicketNumber !== undefined && entry.firstTicketNumber !== null ? { firstTicketNumber: Number(entry.firstTicketNumber) } : {}),
+    ...(entry.numberingDirection ? { numberingDirection: entry.numberingDirection } : {}),
+    ...(Number(entry.ticketsPerPack) > 0 ? { ticketsPerPack: Number(entry.ticketsPerPack) } : {})
+  };
 }
 
 // Returns { entry } or { error } for a state code coming from a request
@@ -5998,12 +6208,73 @@ function resolveLotteryStateInput(st, raw) {
 
 app.get('/api/lottery-states', (req, res) => {
   const list = getLotteryStates(getAdminState()).filter(s => s.isActive !== false);
-  res.json({ success: true, states: list.map(({ code, name, bookDigits }) => ({ code, name, bookDigits })) });
+  res.json({
+    success: true,
+    states: list.map(({ code, name, bookDigits, barcodeRule, firstTicketNumber, numberingDirection, ticketsPerPack }) => ({
+      code,
+      name,
+      bookDigits,
+      barcodeRule,
+      ...(firstTicketNumber !== undefined && firstTicketNumber !== null ? { firstTicketNumber: Number(firstTicketNumber) } : {}),
+      ...(numberingDirection ? { numberingDirection } : {}),
+      ...(Number(ticketsPerPack) > 0 ? { ticketsPerPack: Number(ticketsPerPack) } : {})
+    }))
+  });
 });
 
 app.get('/api/admin/lottery-states', requireAdminRole, (req, res) => {
   res.json({ success: true, states: getLotteryStates(getAdminState()) });
 });
+
+// SENIOR DEVELOPER APPROVAL REQUIRED BEFORE DEPLOY:
+// Writes first_ticket_number, numbering_direction, and tickets_per_pack into MySQL lottery_states
+// when those columns exist; falls back to legacy 5 columns while admin_state_snapshot keeps all fields.
+async function saveLotteryStateToDatabase(db, entry) {
+  if (!db || !entry || !entry.code) return { persisted: false, fallbackLegacyColumns: false };
+  const baseParams = [entry.code, entry.name, entry.bookDigits, entry.barcodeRule, entry.isActive ? 1 : 0];
+  try {
+    await db.query(
+      `INSERT INTO lottery_states (code, name, book_digits, barcode_rule, is_active, first_ticket_number, numbering_direction, tickets_per_pack)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         name = VALUES(name),
+         book_digits = VALUES(book_digits),
+         barcode_rule = VALUES(barcode_rule),
+         is_active = VALUES(is_active),
+         first_ticket_number = VALUES(first_ticket_number),
+         numbering_direction = VALUES(numbering_direction),
+         tickets_per_pack = VALUES(tickets_per_pack)`,
+      [
+        ...baseParams,
+        entry.firstTicketNumber !== undefined ? Number(entry.firstTicketNumber) : null,
+        entry.numberingDirection || null,
+        Number(entry.ticketsPerPack) > 0 ? Number(entry.ticketsPerPack) : null
+      ]
+    );
+    return { persisted: true, fallbackLegacyColumns: false };
+  } catch (dbErr) {
+    if (dbErr?.code === 'ER_BAD_FIELD_ERROR' || /Unknown column/i.test(dbErr?.message || '')) {
+      try {
+        await db.query(
+          `INSERT INTO lottery_states (code, name, book_digits, barcode_rule, is_active)
+           VALUES (?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             name = VALUES(name),
+             book_digits = VALUES(book_digits),
+             barcode_rule = VALUES(barcode_rule),
+             is_active = VALUES(is_active)`,
+          baseParams
+        );
+        return { persisted: true, fallbackLegacyColumns: true };
+      } catch (legacyErr) {
+        console.warn('MySQL lottery_states legacy fallback save warning:', legacyErr.message);
+        return { persisted: false, fallbackLegacyColumns: true, error: legacyErr.message };
+      }
+    }
+    console.warn('MySQL lottery_states save warning:', dbErr.message);
+    return { persisted: false, fallbackLegacyColumns: false, error: dbErr.message };
+  }
+}
 
 app.post('/api/admin/lottery-states', requireAdminRole, async (req, res) => {
   const b = req.body || {};
@@ -6021,7 +6292,16 @@ app.post('/api/admin/lottery-states', requireAdminRole, async (req, res) => {
   if (!isActive && (st.stores || []).some(s => (s.lotteryState || normalizeLotteryJurisdiction(s.lotteryJurisdiction)) === code)) {
     return res.status(400).json({ success: false, message: `Stores still use ${code}. Move them to another state first.` });
   }
-  const entry = { code, name, bookDigits, barcodeRule, isActive };
+  const entry = {
+    code,
+    name,
+    bookDigits,
+    barcodeRule,
+    isActive,
+    ...(b.firstTicketNumber !== undefined && b.firstTicketNumber !== null && b.firstTicketNumber !== '' && Number.isFinite(Number(b.firstTicketNumber)) ? { firstTicketNumber: Number(b.firstTicketNumber) } : {}),
+    ...(typeof b.numberingDirection === 'string' && /^(ASC|DESC)$/i.test(b.numberingDirection.trim()) ? { numberingDirection: b.numberingDirection.trim().toUpperCase() } : {}),
+    ...(Number(b.ticketsPerPack) > 0 ? { ticketsPerPack: Number(b.ticketsPerPack) } : {})
+  };
   upsertLotteryStateInMemory(st, entry);
   recordAuditEvent(st, {
     adminUsername: req.adminSession?.username || 'admin', actorRole: 'ADMIN', actionType: 'LOTTERY_STATE_SAVED',
@@ -6029,15 +6309,7 @@ app.post('/api/admin/lottery-states', requireAdminRole, async (req, res) => {
   });
   saveAdminState(st);
   if (isDbConnected && pool) {
-    try {
-      await pool.query(
-        `INSERT INTO lottery_states (code, name, book_digits, barcode_rule, is_active) VALUES (?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE name = VALUES(name), book_digits = VALUES(book_digits), barcode_rule = VALUES(barcode_rule), is_active = VALUES(is_active)`,
-        [code, name, bookDigits, barcodeRule, isActive ? 1 : 0]
-      );
-    } catch (dbErr) {
-      console.warn('MySQL lottery_states save warning:', dbErr.message);
-    }
+    await saveLotteryStateToDatabase(pool, entry);
   }
   res.json({ success: true, state: entry, states: getLotteryStates(st) });
 });
@@ -8165,6 +8437,8 @@ export {
   revokeAdminTokenAsync,
   cleanExpiredRevokedTokensAsync,
   migrateCleanData,
+  syncAdminStateFromDatabase,
+  getAdminState,
   generateJWT,
   verifyJWT,
   revokedAdminTokens,
@@ -8172,5 +8446,6 @@ export {
   requireAdminRole,
   computeReportBoxSoldCount,
   buildShiftReportPersistencePayload,
-  formatLocalBusinessDate
+  formatLocalBusinessDate,
+  saveLotteryStateToDatabase
 };

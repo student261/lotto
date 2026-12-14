@@ -16,9 +16,21 @@ import {
   getConfiguredTotalBoxes,
   isPackNumberMatch,
   isStrictPackCollision,
-  getStandardPackDetails
+  getStandardPackDetails,
+  computeBoxSubtotals,
+  getStoresList,
+  isCountUpOnly,
+  isSlotCountdownDisplay
 } from './data.js';
-import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
+import {
+  resolveStoreLotteryEngine,
+  matchStoreLotteryPack,
+  deduplicateSoldOutRecords,
+  isTrueSoldOutRecord,
+  isSameSoldOutPackForBoxReport,
+  resolveInventoryRecordGameNumber,
+  resolveStrictStoreJurisdiction
+} from './lotteryEngine.js';
 
 export const AMIGO_DAY_REPORT_REFERENCE = {
   isLive: false,
@@ -430,8 +442,356 @@ function resolveStateEngineCtx(state) {
   return resolveStoreLotteryEngine({
     storeId: state?.storeId,
     explicitJurisdiction: state?.lotteryJurisdiction,
-    jurisdiction: state?.lotteryJurisdiction,
-    storesList: state?.storesList || []
+    lotteryState: state?.lotteryState,
+    storesList: state?.storesList || [],
+    lotteryStates: state?.lotteryStates || null
+  });
+}
+
+function getActiveSessionUser(explicitUser = null) {
+  if (explicitUser && typeof explicitUser === 'object') return explicitUser;
+  try {
+    const raw = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('lotto_session_user'))
+      || (typeof localStorage !== 'undefined' && localStorage.getItem('lotto_session_user'));
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+const AUTHORIZED_CORRECTION_ROLES = new Set([
+  'STORE_OWNER', 'OWNER', 'MANAGER', 'STORE_MANAGER', 'OWNER / ADMIN', 'SUPER_ADMIN', 'ADMIN'
+]);
+const CASHIER_CORRECTION_ROLES = new Set([
+  'CASHIER', 'CLERK', 'SALESPERSON', 'EMPLOYEE'
+]);
+
+/** Verify whether the current user is an Owner or Manager (Cashiers are always refused). */
+export function canUserCorrectReports(state = null, sessionUser = null, pinEntered = '') {
+  const user = getActiveSessionUser(sessionUser);
+  const rawRole = String(
+    user?.role ||
+    state?.activeOperatorRole ||
+    state?.currentUserRole ||
+    ''
+  ).trim().toUpperCase();
+  const isAdmFlag = Boolean(user?.isAdmin);
+  const stores = (Array.isArray(state?.storesList) && state.storesList.length > 0)
+    ? state.storesList
+    : getStoresList();
+  const storeRec = stores.find(s => s && (s.storeId === state?.storeId || s.id === state?.storeId)) || null;
+  const userIds = [user?.username, user?.signInName, user?.email]
+    .map(v => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  const storeOwner = String(storeRec?.ownerUsername || '').trim().toLowerCase();
+  const storeEmail = String(storeRec?.reportEmail || storeRec?.email || '').trim().toLowerCase();
+  const isLegacyOwnerMatch = Boolean(
+    user?.isStoreOwner ||
+    (rawRole === 'STORE_USER' && userIds.some(id => (storeOwner && id === storeOwner) || (storeEmail && id === storeEmail)))
+  );
+
+  if ((CASHIER_CORRECTION_ROLES.has(rawRole) || (rawRole === 'STORE_USER' && !isLegacyOwnerMatch)) && !isAdmFlag) {
+    return {
+      allowed: false,
+      code: 'UNAUTHORIZED_ROLE',
+      message: 'Access denied: only a Store Owner or Manager can correct report lines.'
+    };
+  }
+
+  const clerks = Array.isArray(state?.clerks) ? state.clerks : [];
+  const pin = String(pinEntered || '').trim();
+  if (pin) {
+    const matchingClerk = clerks.find(c => c && String(c.pin || '').trim() === pin);
+    if (matchingClerk) {
+      const cRole = String(matchingClerk.role || '').trim().toUpperCase();
+      if (CASHIER_CORRECTION_ROLES.has(cRole)) {
+        return {
+          allowed: false,
+          code: 'UNAUTHORIZED_ROLE',
+          message: 'Access denied: Cashier PIN cannot authorize report corrections.'
+        };
+      }
+    } else if (clerks.some(c => c && AUTHORIZED_CORRECTION_ROLES.has(String(c.role || '').trim().toUpperCase()) && String(c.pin || '').trim())) {
+      const hasAnyOwnerOrManagerMatch = clerks.some(c =>
+        c &&
+        AUTHORIZED_CORRECTION_ROLES.has(String(c.role || '').trim().toUpperCase()) &&
+        String(c.pin || '').trim() === pin
+      );
+      if (!hasAnyOwnerOrManagerMatch && !AUTHORIZED_CORRECTION_ROLES.has(rawRole) && !isAdmFlag) {
+        return {
+          allowed: false,
+          code: 'INVALID_MANAGER_PIN',
+          message: 'Invalid Owner or Manager PIN.'
+        };
+      }
+    }
+  }
+
+  if (isAdmFlag || isLegacyOwnerMatch || AUTHORIZED_CORRECTION_ROLES.has(rawRole)) {
+    return { allowed: true, role: isLegacyOwnerMatch ? 'OWNER' : (rawRole || 'STORE_OWNER'), user };
+  }
+
+  return {
+    allowed: false,
+    code: 'UNAUTHORIZED_ROLE',
+    message: 'Access denied: only a Store Owner or Manager can correct report lines.'
+  };
+}
+
+/** Collect all corrections applicable to a specific business date (or today if unspecified). */
+export function getCorrectionsForDate(state = null, targetDate = null) {
+  const list = [];
+  if (Array.isArray(state?.dayReportCorrections)) {
+    for (const c of state.dayReportCorrections) {
+      if (c && typeof c === 'object') list.push(c);
+    }
+  }
+  if (state?.dayReportCorrection && typeof state.dayReportCorrection === 'object') {
+    const legacy = state.dayReportCorrection;
+    const dup = list.some(c =>
+      Number(c.boxNumber ?? c.box) === Number(legacy.boxNumber ?? legacy.box) &&
+      String(c.packNumber || '') === String(legacy.packNumber || '') &&
+      String(c.correctedAt || '') === String(legacy.correctedAt || '')
+    );
+    if (!dup) list.push(legacy);
+  }
+  if (!targetDate) return list;
+  return list.filter(c => !c.date || isSameBusinessDay(c.date, targetDate));
+}
+
+function matchReportLineForCorrection(boxes = [], corr = {}) {
+  const boxNum = Number(corr.boxNumber ?? corr.box ?? 0);
+  const matches = (boxes || []).filter(b => b && !b.isEmpty && Number(b.boxNumber ?? b.box) === boxNum);
+  if (matches.length === 0) return null;
+  if (corr.packNumber) {
+    const pkHit = matches.find(b => isPackNumberMatch(b.packNumber ?? b.pack, corr.packNumber));
+    if (pkHit) return pkHit;
+  }
+  return matches.find(b => !b.isSoldOut && !b.isReturned) || matches[0];
+}
+
+/**
+ * Authorize, validate, and apply a manual report line correction (opening, closing, or sold tickets),
+ * keeping the original calculated baseline, updating totals, and appending to state.auditTrail.
+ */
+export function applyManualReportCorrection(state, input = {}, sessionUser = null) {
+  if (!state || typeof state !== 'object') {
+    return { success: false, code: 'INVALID_STATE', message: 'Missing POS store state.' };
+  }
+  const auth = canUserCorrectReports(state, sessionUser, input.managerPin ?? input.pin ?? '');
+  if (!auth.allowed) {
+    return { success: false, code: auth.code, message: auth.message };
+  }
+  const reason = String(input.reason || '').trim();
+  if (!reason) {
+    return { success: false, code: 'REASON_REQUIRED', message: 'A reason is required for every report correction.' };
+  }
+
+  const targetDate = input.date || input.targetDate || null;
+  const baseReport = getScreenDayReportData(state, { showEmptyBoxes: false, targetDate });
+  const targetLine = matchReportLineForCorrection(baseReport?.boxes || [], {
+    boxNumber: input.boxNumber ?? input.box,
+    packNumber: input.packNumber ?? input.pack ?? ''
+  });
+  if (!targetLine) {
+    return { success: false, code: 'LINE_NOT_FOUND', message: 'Selected pack line was not found in this report.' };
+  }
+
+  const field = ['open', 'close', 'sold'].includes(String(input.field || '').toLowerCase())
+    ? String(input.field).toLowerCase()
+    : 'close';
+  const rawVal = Number(input.value !== undefined && input.value !== null ? input.value : input.newClose);
+  if (!Number.isFinite(rawVal) || rawVal < 0) {
+    return { success: false, code: 'INVALID_VALUE', message: 'Enter a valid non-negative ticket number or count.' };
+  }
+
+  const packSize = Number(targetLine.packSize || 100);
+  const price = Number(targetLine.price || 1);
+  const corrEng = resolveStateEngineCtx(state);
+  const corrCtx = {
+    jurisdiction: corrEng?.jurisdiction || state?.lotteryJurisdiction,
+    ...(corrEng?.stateCode ? { stateCode: corrEng.stateCode } : {}),
+    ...(corrEng?.numberingDirection ? { numberingDirection: corrEng.numberingDirection } : {}),
+    ...(corrEng?.stateConfig ? { stateConfig: corrEng.stateConfig } : {})
+  };
+  const isCd = isSlotCountdownDisplay(targetLine, corrCtx);
+  const curOpen = parseInt(targetLine.open, 10) || 0;
+  const curClose = parseInt(targetLine.close, 10) || 0;
+  const curSold = Number(targetLine.sold || 0);
+  const curAmt = Number(targetLine.total || (curSold * price));
+
+  let newOpen = curOpen;
+  let newClose = curClose;
+  let newSold = curSold;
+
+  if (field === 'open') {
+    if (rawVal > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Opening position cannot exceed pack size (${packSize}).` };
+    }
+    newOpen = Math.round(rawVal);
+    newSold = calculateSlotSoldTickets({
+      packSize,
+      price,
+      startTicket: newOpen,
+      currentTicket: curClose,
+      isCountdown: isCd,
+      status: targetLine.isSoldOut ? 'SOLD_OUT' : 'ACTIVE',
+      isSoldOut: Boolean(targetLine.isSoldOut),
+      isReturned: Boolean(targetLine.isReturned)
+    }, null, null, corrCtx);
+  } else if (field === 'sold') {
+    if (rawVal > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Tickets sold cannot exceed pack size (${packSize}).` };
+    }
+    newSold = Math.round(rawVal);
+    newClose = isCd ? Math.max(0, curOpen - newSold) : Math.min(packSize, curOpen + newSold);
+  } else {
+    if (rawVal > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Closing position cannot exceed pack size (${packSize}).` };
+    }
+    newClose = Math.round(rawVal);
+    newSold = calculateSlotSoldTickets({
+      packSize,
+      price,
+      startTicket: curOpen,
+      currentTicket: newClose,
+      isCountdown: isCd,
+      status: targetLine.isSoldOut ? 'SOLD_OUT' : 'ACTIVE',
+      isSoldOut: Boolean(targetLine.isSoldOut),
+      isReturned: Boolean(targetLine.isReturned)
+    }, null, null, corrCtx);
+  }
+  const newAmount = Number((newSold * price).toFixed(2));
+
+  if (!Array.isArray(state.dayReportCorrections)) state.dayReportCorrections = [];
+  const reportDateStr = baseReport?.date || new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+  const boxNum = Number(targetLine.boxNumber ?? targetLine.box);
+  const packNum = String(targetLine.packNumber ?? targetLine.pack ?? '');
+  const existingIdx = state.dayReportCorrections.findIndex(c =>
+    c &&
+    Number(c.boxNumber ?? c.box) === boxNum &&
+    String(c.packNumber || '') === packNum &&
+    (!c.date || isSameBusinessDay(c.date, reportDateStr))
+  );
+  const prevCorr = existingIdx >= 0 ? state.dayReportCorrections[existingIdx] : null;
+  const originalSnapshot = prevCorr?.original || {
+    open: String(curOpen).padStart(3, '0'),
+    close: String(curClose).padStart(3, '0'),
+    sold: curSold,
+    amount: curAmt
+  };
+
+  // Explicit closing correction on the active live box pack carries forward to next day's opening; opening/sold corrections never alter inventory or next-day opening.
+  let carriesForward = false;
+  if (field === 'close' && !targetLine.isSoldOut && !targetLine.isReturned && Array.isArray(state.slots)) {
+    const liveSlot = state.slots.find(s =>
+      s && Number(s.boxNumber) === boxNum &&
+      (!packNum || !s.packNumber || isPackNumberMatch(s.packNumber, packNum))
+    );
+    if (liveSlot && !liveSlot.isSoldOut) {
+      liveSlot.currentTicket = newClose;
+      const recomputedSlotSold = calculateSlotSoldTickets(liveSlot);
+      if (liveSlot.packCumulativeSold !== undefined && liveSlot.packCumulativeSold !== null) {
+        liveSlot.packCumulativeSold = (Number(liveSlot.packCumulativeSoldBase) || 0) + recomputedSlotSold;
+      }
+      if (state.shiftStatus === 'SHIFT_ENDED' || liveSlot.ticketsSold > 0) {
+        liveSlot.ticketsSold = recomputedSlotSold;
+      }
+      carriesForward = true;
+    }
+  }
+
+  const actorUser = auth.user;
+  const correctedBy = String(actorUser?.name || actorUser?.fullName || actorUser?.username || state.cashierName || 'Owner');
+  const correctedByRole = String(actorUser?.role || auth.role || 'STORE_OWNER');
+  const nowIso = new Date().toISOString();
+  const pad3 = (n) => String(n).padStart(3, '0');
+  const oldFieldVal = field === 'open' ? curOpen : (field === 'sold' ? curSold : curClose);
+  const newFieldVal = field === 'open' ? newOpen : (field === 'sold' ? newSold : newClose);
+
+  const entry = {
+    id: prevCorr?.id || `corr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    date: reportDateStr,
+    shift: String(input.shift || ''),
+    box: boxNum,
+    boxNumber: boxNum,
+    packNumber: packNum,
+    gameNumber: String(targetLine.gameNumber || ''),
+    gameName: String(targetLine.gameName ?? targetLine.game ?? ''),
+    price,
+    field,
+    original: originalSnapshot,
+    oldValue: { open: pad3(curOpen), close: pad3(curClose), sold: curSold, amount: curAmt },
+    newValue: { open: pad3(newOpen), close: pad3(newClose), sold: newSold, amount: newAmount },
+    oldFieldVal,
+    newFieldVal,
+    oldClose: curClose,
+    newOpen,
+    newClose,
+    newSold,
+    newAmount,
+    carriesForward,
+    reason,
+    correctedBy,
+    correctedByRole,
+    correctedAt: nowIso
+  };
+
+  if (existingIdx >= 0) {
+    state.dayReportCorrections[existingIdx] = entry;
+  } else {
+    state.dayReportCorrections.push(entry);
+  }
+  state.dayReportCorrection = entry;
+
+  if (!Array.isArray(state.auditTrail)) state.auditTrail = [];
+  state.auditTrail.unshift({
+    id: `aud_corr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: 'REPORT_LINE_CORRECTION',
+    timestamp: nowIso,
+    user: correctedBy,
+    role: correctedByRole,
+    date: reportDateStr,
+    box: boxNum,
+    packNumber: packNum,
+    gameNumber: entry.gameNumber,
+    field,
+    oldValue: oldFieldVal,
+    newValue: newFieldVal,
+    original: originalSnapshot,
+    reason,
+    carriesForward
+  });
+
+  return { success: true, correction: entry };
+}
+
+/** Apply matching dayReportCorrections to shift report rows identically to day reports. */
+export function applyCorrectionsToShiftRows(rows = [], state = null, targetDate = null) {
+  const corrs = getCorrectionsForDate(state, targetDate);
+  if (!Array.isArray(rows) || corrs.length === 0) return rows;
+  return rows.map(row => {
+    const corr = corrs.find(c =>
+      Number(c.boxNumber ?? c.box) === Number(row.boxNumber ?? row.box) &&
+      (!c.packNumber || !row.packNumber || isPackNumberMatch(row.packNumber, c.packNumber))
+    );
+    if (!corr) return row;
+    const origSnap = corr.original || { open: row.startTicket, close: row.closeTicket, sold: row.sold, amount: row.amount };
+    return {
+      ...row,
+      startTicket: corr.newOpen,
+      openingPosition: corr.newOpen,
+      closeTicket: corr.newClose,
+      closingPosition: corr.newClose,
+      sold: corr.newSold,
+      ticketsSold: corr.newSold,
+      amount: corr.newAmount,
+      isCorrected: true,
+      correctedLabel: 'Corrected',
+      original: origSnap,
+      correction: corr,
+      carriesForward: Boolean(corr.carriesForward)
+    };
   });
 }
 
@@ -603,27 +963,33 @@ function computeSameDaySoldOutLifecycle(record, shiftsList, boxNum, state, engin
   );
   const firstShiftWithPack = (shiftsList || []).find(h => (h.slotsSnapshot || []).some(samePackPred));
   const firstSlot = firstShiftWithPack ? (firstShiftWithPack.slotsSnapshot || []).find(samePackPred) : null;
-  const resolvedCountdown = typeof record.isCountdown === 'boolean'
-    ? record.isCountdown
-    : (firstSlot && typeof firstSlot.isCountdown === 'boolean'
-      ? firstSlot.isCountdown
-      : (firstSlot && typeof firstSlot.startTicket === 'number' && typeof record.startTicket === 'number' && firstSlot.startTicket !== record.startTicket
-        ? firstSlot.startTicket > record.startTicket
-        : false));
+  const lifeCtx = {
+    jurisdiction: jur || engine?.jurisdiction || state?.lotteryJurisdiction,
+    ...(engine?.stateCode ? { stateCode: engine.stateCode } : {}),
+    ...(engine?.numberingDirection ? { numberingDirection: engine.numberingDirection } : {}),
+    ...(engine?.stateConfig || state?.stateConfig ? { stateConfig: engine?.stateConfig || state?.stateConfig } : {})
+  };
+  const resolvedCountdown = isCountUpOnly(record, lifeCtx)
+    ? false
+    : (typeof record.isCountdown === 'boolean'
+      ? record.isCountdown
+      : (firstSlot && typeof firstSlot.isCountdown === 'boolean'
+        ? firstSlot.isCountdown
+        : (firstSlot && typeof firstSlot.startTicket === 'number' && typeof record.startTicket === 'number' && firstSlot.startTicket !== record.startTicket
+          ? firstSlot.startTicket > record.startTicket
+          : false)));
   const packSize = Number(resolvePackSizeForRecord(record, state?.customGames, jur) || 100);
   let priorSoldSamePack = 0;
-  if (!record.isReturned) {
-    for (const h of (shiftsList || [])) {
-      if ((h.soldOutSnapshot || []).some(samePackPred)) break;
-      const prevActive = (h.slotsSnapshot || []).find(s => samePackPred(s) && isBoxActive(s));
-      if (!prevActive) continue;
-      const prevStart = Number(prevActive.startTicket ?? 0);
-      const spStart = Number(record.startTicket ?? 0);
-      const progressed = resolvedCountdown ? (prevStart > spStart) : (prevStart < spStart);
-      if (progressed) {
-        const pSold = calculateReportSlotSoldTickets(prevActive);
-        if (pSold > 0) priorSoldSamePack += pSold;
-      }
+  for (const h of (shiftsList || [])) {
+    if ((h.soldOutSnapshot || []).some(samePackPred)) break;
+    const prevActive = (h.slotsSnapshot || []).find(s => samePackPred(s) && isBoxActive(s));
+    if (!prevActive) continue;
+    const prevStart = Number(prevActive.startTicket ?? 0);
+    const spStart = Number(record.startTicket ?? 0);
+    const progressed = resolvedCountdown ? (prevStart > spStart) : (prevStart < spStart);
+    if (progressed) {
+      const pSold = calculateReportSlotSoldTickets(prevActive);
+      if (pSold > 0) priorSoldSamePack += pSold;
     }
   }
   const baseSoldRaw = (record.ticketsSold !== undefined && record.ticketsSold !== null && !isStaleCountdownTerminalSoldOutRecord(record))
@@ -646,6 +1012,170 @@ function computeSameDaySoldOutLifecycle(record, shiftsList, boxNum, state, engin
 }
 
 export function getScreenDayReportData(state, options = {}) {
+  const report = computeScreenDayReportData(state, options);
+  if (!report || !Array.isArray(report.boxes)) return report;
+  const engCtx = resolveStateEngineCtx(state);
+  const jur = report.lotteryJurisdiction || (engCtx.ok ? engCtx.jurisdiction : state?.lotteryJurisdiction) || null;
+  const customGames = Array.isArray(state?.customGames) ? state.customGames : [];
+  const allSources = [
+    ...(Array.isArray(state?.slots) ? state.slots : []),
+    ...(Array.isArray(state?.soldOutThisShift) ? state.soldOutThisShift : []),
+    ...(Array.isArray(state?.inventory) ? state.inventory : []),
+    ...(Array.isArray(state?.inStockInventory) ? state.inStockInventory : []),
+    ...(Array.isArray(state?.shiftHistory) ? state.shiftHistory.flatMap(h => [...(h?.slotsSnapshot || []), ...(h?.soldOutSnapshot || [])]) : [])
+  ];
+  const enrichedBoxes = report.boxes.map(row => {
+    if (!row || row.isEmptySlot || row.isEmpty || String(row.game || row.gameName || '').toUpperCase() === 'EMPTY') {
+      return row ? {
+        ...row,
+        boxNumber: row.boxNumber ?? row.box,
+        packNumber: row.packNumber ?? row.pack ?? '',
+        gameNumber: row.gameNumber ?? '',
+        gameName: row.gameName ?? row.game ?? 'EMPTY',
+        openingPosition: row.openingPosition ?? row.open ?? '',
+        closingPosition: row.closingPosition ?? row.close ?? '',
+        ticketsSold: row.ticketsSold ?? row.sold ?? 0,
+        amount: row.amount ?? row.total ?? 0,
+        isCorrected: Boolean(row.isCorrected),
+        correctedLabel: row.isCorrected ? (row.correctedLabel || 'Corrected') : null
+      } : row;
+    }
+    let gameNum = String(row.gameNumber || '').trim();
+    if (!gameNum && jur) {
+      gameNum = resolveInventoryRecordGameNumber(
+        { ...row, gameName: row.gameName || row.game || row.name },
+        customGames,
+        jur
+      );
+    }
+    if (!gameNum && jur) {
+      const pkClean = String(row.pack || row.packNumber || '').replace(/\D/g, '');
+      const src = allSources.find(s =>
+        s && ((pkClean && String(s.basePackNumber || s.packNumber || '').replace(/\D/g, '') === pkClean) ||
+              (row.game && s.gameName && String(s.gameName).trim() === String(row.game).trim()))
+      );
+      if (src) gameNum = resolveInventoryRecordGameNumber(src, customGames, jur);
+    }
+    return {
+      ...row,
+      boxNumber: row.boxNumber ?? row.box,
+      packNumber: row.packNumber ?? row.pack ?? '',
+      gameNumber: gameNum,
+      gameName: row.gameName ?? row.game ?? row.name ?? '',
+      openingPosition: row.openingPosition ?? row.open ?? '',
+      closingPosition: row.closingPosition ?? row.close ?? '',
+      ticketsSold: Number(row.ticketsSold ?? row.sold ?? 0),
+      amount: Number(row.amount ?? row.total ?? 0),
+      isCorrected: Boolean(row.isCorrected),
+      correctedLabel: row.isCorrected ? (row.correctedLabel || 'Corrected') : null
+    };
+  });
+
+  // Apply authorized manual line corrections consistently while preserving original calculated baseline
+  const corrs = getCorrectionsForDate(state, options.targetDate || options.date || report.date);
+  const appliedCorrections = [];
+  if (corrs.length > 0 && !options.forceSample) {
+    for (const corr of corrs) {
+      const targetRow = matchReportLineForCorrection(enrichedBoxes, corr);
+      if (!targetRow) continue;
+      const origSnap = corr.original || {
+        open: targetRow.open,
+        close: targetRow.close,
+        sold: Number(targetRow.ticketsSold ?? targetRow.sold ?? 0),
+        amount: Number(targetRow.amount ?? targetRow.total ?? 0)
+      };
+      const preSold = Number(targetRow.ticketsSold ?? targetRow.sold ?? 0);
+      const preAmt = Number(targetRow.amount ?? targetRow.total ?? 0);
+      const newOpenStr = String(corr.newOpen ?? corr.newValue?.open ?? targetRow.open).padStart(3, '0');
+      const newCloseStr = String(corr.newClose ?? corr.newValue?.close ?? targetRow.close).padStart(3, '0');
+      const newSold = Number(corr.newSold ?? corr.newValue?.sold ?? preSold);
+      const newAmt = Number(corr.newAmount ?? corr.newValue?.amount ?? (newSold * (Number(targetRow.price) || 1)));
+
+      targetRow.original = origSnap;
+      targetRow.open = newOpenStr;
+      targetRow.openingPosition = newOpenStr;
+      targetRow.close = newCloseStr;
+      targetRow.closingPosition = newCloseStr;
+      targetRow.sold = newSold;
+      targetRow.ticketsSold = newSold;
+      targetRow.total = newAmt;
+      targetRow.amount = newAmt;
+      targetRow.isCorrected = true;
+      targetRow.correctedLabel = 'Corrected';
+      targetRow.carriesForward = Boolean(corr.carriesForward);
+      targetRow.correction = corr;
+      appliedCorrections.push(corr);
+
+      const shiftIdx = (Number(corr.shift) || 0) - 1;
+      if (Array.isArray(report.shifts) && report.shifts.length > 0) {
+        const sTarget = (shiftIdx >= 0 && report.shifts[shiftIdx]) ? report.shifts[shiftIdx] : report.shifts[report.shifts.length - 1];
+        if (sTarget) {
+          sTarget.total = Math.max(0, Number(sTarget.total || 0) + (newAmt - preAmt));
+          sTarget.tickets = Math.max(0, Number(sTarget.tickets || 0) + (newSold - preSold));
+        }
+      }
+    }
+  }
+
+  const sub = computeBoxSubtotals(enrichedBoxes);
+  const priceMap = new Map();
+  for (const r of enrichedBoxes) {
+    if (!r || r.isEmpty || r.isEmptySlot || String(r.game || r.gameName || '').toUpperCase() === 'EMPTY') continue;
+    const pr = Number(r.price || 0);
+    if (!pr) continue;
+    const pEnt = priceMap.get(pr) || { count: 0, total: 0 };
+    pEnt.count += Number(r.ticketsSold || 0);
+    pEnt.total = Number((pEnt.total + Number(r.amount || 0)).toFixed(2));
+    priceMap.set(pr, pEnt);
+  }
+  const recalculatedBreakdown = Array.from(priceMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([price, info]) => ({ price, count: info.count, total: info.total }));
+  const finalInstantSales = appliedCorrections.length > 0 ? sub.totalAmount : Number(report.totalInstantSales ?? report.totalScratcherSales ?? sub.totalAmount);
+  const finalTotalTickets = appliedCorrections.length > 0 ? sub.totalTickets : Number(report.totalTickets ?? sub.totalTickets);
+  const cashes = Number(report.cashes || 0);
+  const onlineSales = Number(report.onlineSales || 0);
+  const onlineCashes = Number(report.onlineCashes || 0);
+  const drawerFloat = Number(report.drawerFloat || 0);
+  const finalTotalSales = finalInstantSales + onlineSales;
+  const finalTotalDrop = finalTotalSales - (cashes + onlineCashes);
+  const finalExpectedCash = calculateExpectedDrawerCash({
+    drawerFloat,
+    scratchSales: finalInstantSales,
+    onlineSales,
+    scratchCashes: cashes,
+    onlineCashes
+  });
+  const finalScratchProfit = calculateScratchProfit(finalInstantSales, jur);
+
+  return {
+    ...report,
+    ...(appliedCorrections.length > 0 ? {
+      version: 'v2',
+      versionLabel: ' · Corrected v2',
+      isCorrected: true,
+      hasCarryForwardCorrection: appliedCorrections.some(c => Boolean(c.carriesForward)),
+      correctionsApplied: appliedCorrections,
+      totalTickets: finalTotalTickets,
+      totalInstantSales: finalInstantSales,
+      totalScratcherSales: finalInstantSales,
+      totalSales: finalTotalSales,
+      totalDrop: finalTotalDrop,
+      expectedCash: finalExpectedCash,
+      scratchProfit: finalScratchProfit,
+      priceBreakdown: recalculatedBreakdown
+    } : {
+      isCorrected: false,
+      hasCarryForwardCorrection: false,
+      correctionsApplied: []
+    }),
+    boxes: enrichedBoxes,
+    boxSubtotals: sub.boxSubtotals,
+    dayTotal: sub.dayTotal
+  };
+}
+
+function computeScreenDayReportData(state, options = {}) {
   const { showEmptyBoxes = true, forceSample = false } = options;
   const targetDate = options.date || options.targetDate || null;
 
@@ -843,7 +1373,9 @@ export function getScreenDayReportData(state, options = {}) {
             price: life.price,
             total: life.total,
             packSize: life.packSize,
-            ...(typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown }),
+            ...(isCountUpOnly(sp, { jurisdiction: histJur, ...(histEng?.stateCode ? { stateCode: histEng.stateCode } : {}) })
+              ? { isCountdown: false }
+              : (typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown })),
             isSoldOut: !sp.isReturned,
             isReturned: Boolean(sp.isReturned)
           });
@@ -958,7 +1490,9 @@ export function getScreenDayReportData(state, options = {}) {
             price,
             total: rowTotal,
             packSize: resolvePackSizeForRecord(lastSlot, state?.customGames, histJur),
-            ...(typeof lastSlot.isCountdown === 'boolean' ? { isCountdown: lastSlot.isCountdown } : {}),
+            ...(isCountUpOnly(lastSlot, { jurisdiction: histJur, ...(histEng?.stateCode ? { stateCode: histEng.stateCode } : {}) })
+              ? { isCountdown: false }
+              : (typeof lastSlot.isCountdown === 'boolean' ? { isCountdown: lastSlot.isCountdown } : {})),
             isSoldOut: false
           });
           boxHasRows = true;
@@ -1238,7 +1772,9 @@ export function getScreenDayReportData(state, options = {}) {
           price: life.price,
           total: life.total,
           packSize: life.packSize,
-          ...(typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown }),
+          ...(isCountUpOnly(sp, { jurisdiction: reportJur, ...(reportEng?.stateCode ? { stateCode: reportEng.stateCode } : {}) })
+            ? { isCountdown: false }
+            : (typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown })),
           isSoldOut: !sp.isReturned,
           isReturned: Boolean(sp.isReturned)
         });
@@ -1285,7 +1821,10 @@ export function getScreenDayReportData(state, options = {}) {
 
     // 3. Include the currently active pack in this box (if any)
     if (isBoxActive(slot)) {
-      const openTix = aggregateDay ? getDayOpenTicket(slot) : (typeof slot.startTicket === 'number' ? slot.startTicket : 0);
+      const stateFirstTicket = reportEng?.firstTicketNumber ?? state?.stateConfig?.firstTicketNumber ?? 0;
+      const openTix = aggregateDay
+        ? getDayOpenTicket(slot)
+        : (typeof slot.startTicket === 'number' ? slot.startTicket : stateFirstTicket);
       let closeTix = typeof slot.currentTicket === 'number' ? slot.currentTicket : openTix;
       const isClosedUnverified = Boolean(
         (state?.shiftStatus === 'SHIFT_ENDED' || state?.shiftStatus === 'SCANNING_END_SHIFT') &&
@@ -1303,12 +1842,14 @@ export function getScreenDayReportData(state, options = {}) {
           forceZero = true;
         }
       }
+      const effDir = slot.numberingDirection || reportEng?.numberingDirection || state?.stateConfig?.numberingDirection;
       const sold = forceZero ? 0 : calculateSlotSoldTickets({
         ...slot,
+        ...(effDir ? { numberingDirection: effDir } : {}),
         startTicket: openTix,
         currentTicket: closeTix,
         ...(aggregateDay && openTix !== slot.startTicket ? { packCumulativeSoldBase: 0 } : {}),
-        packSize: resolvePackSizeForRecord(slot, state?.customGames, reportJur)
+        packSize: resolvePackSizeForRecord({ ...slot, stateConfig: slot.stateConfig || reportEng?.stateConfig || state?.stateConfig }, state?.customGames, reportJur)
       });
       const price = Number(slot.price) || 1;
       const rowTotal = sold * price;
@@ -1346,7 +1887,9 @@ export function getScreenDayReportData(state, options = {}) {
         price,
         total: rowTotal,
         packSize: resolvePackSizeForRecord(slot, state?.customGames, reportJur),
-        ...(typeof slot.isCountdown === 'boolean' ? { isCountdown: slot.isCountdown } : {}),
+        ...(isCountUpOnly(slot, { jurisdiction: reportJur, ...(reportEng?.stateCode ? { stateCode: reportEng.stateCode } : {}) })
+          ? { isCountdown: false }
+          : (typeof slot.isCountdown === 'boolean' ? { isCountdown: slot.isCountdown } : {})),
         isSoldOut: false
       });
       boxHasRows = true;

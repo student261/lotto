@@ -368,7 +368,7 @@ function buildCurrentClosedShiftRecord(state) {
   slots.forEach(s => {
     if (isBoxActive(s)) {
       const isCountable = Boolean(s.scannedInEndShift) || (s.ticketsSold !== undefined && s.ticketsSold > 0);
-      const sold = isCountable ? calculateSlotSoldTickets(s) : 0;
+      const sold = isCountable ? calculateSlotSoldTickets(s, null, null, { ...eng, jurisdiction: jur, storeId: state.storeId }) : 0;
       totalSold += sold;
       totalRevenue += sold * (Number(s.price) || 0);
     }
@@ -584,6 +584,10 @@ export function getHistoryScreenData(state) {
   const chartDays = [...days].reverse();
   const maxSales = Math.max(1, ...chartDays.map(d => d.sales || 0));
 
+  const corrCount = Array.isArray(state?.dayReportCorrections) && state.dayReportCorrections.length > 0
+    ? state.dayReportCorrections.length
+    : (state?.dayReportCorrection ? 1 : 0);
+
   return {
     kpis: {
       totalSales,
@@ -594,8 +598,8 @@ export function getHistoryScreenData(state) {
       bestDayDate,
       closedShiftsCount,
       closedShiftsDays: `${daysCount} day${daysCount === 1 ? '' : 's'}`,
-      correctedReportsCount: 0,
-      correctedReportsSub: 'none'
+      correctedReportsCount: corrCount,
+      correctedReportsSub: corrCount > 0 ? 'original kept' : 'none'
     },
     chart: {
       days: chartDays,

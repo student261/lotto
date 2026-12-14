@@ -67,14 +67,18 @@ export function resolveStoreLotteryEngine({
   storeId = null,
   jurisdiction = null,
   explicitJurisdiction = null,
-  storesList = []
+  lotteryState = null,
+  storesList = [],
+  lotteryStates = null
 } = {}) {
   const direct = parseStrictJurisdictionCode(jurisdiction ?? explicitJurisdiction);
   if (storeId) {
     const res = resolveStrictStoreJurisdiction({
       storeId,
       explicitJurisdiction: direct,
-      storesList
+      lotteryState,
+      storesList,
+      lotteryStates
     });
     if (!res.ok) {
       return { ok: false, engine: null, ...res };
@@ -83,6 +87,16 @@ export function resolveStoreLotteryEngine({
       ok: true,
       engine: LOTTERY_ENGINES[res.jurisdiction],
       ...res
+    };
+  }
+  const exRes = (explicitJurisdiction || lotteryState)
+    ? resolveStrictStoreJurisdiction({ storeId: null, explicitJurisdiction, lotteryState, lotteryStates })
+    : null;
+  if (exRes && exRes.ok) {
+    return {
+      ok: true,
+      engine: LOTTERY_ENGINES[exRes.jurisdiction],
+      ...exRes
     };
   }
   if (!direct) {

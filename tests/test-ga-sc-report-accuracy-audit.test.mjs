@@ -68,29 +68,34 @@ console.log('=== GA & SC REPORT ACCURACY AUDIT TEST SUITE ===');
 
 console.log('\n[Phase 1] Unit Math, Jurisdiction Separation & Server Persistence Payloads');
 
-test('1.1 Owner Decision #4: Countdown rules across active, sold-out, replacement & backend', () => {
-  // New 30-ticket countdown pack, first closing scan #024 -> 5 sold, 25 remaining
-  const new30At24 = { packSize: 30, price: 10, startTicket: 0, currentTicket: 24, isCountdown: true, status: 'ACTIVE' };
-  assert.strictEqual(calculateSlotSoldTickets(new30At24), 5);
-  assert.strictEqual(calculateSlotRemainingTickets(new30At24), 25);
-  assert.strictEqual(computeReportBoxSoldCount(new30At24), 5);
-  assert.strictEqual(serverComputeSold(new30At24), 5);
+test('1.1 Fictional DESC State (ZZ) Countdown rules across active, sold-out, replacement & backend + GA/SC always count up', () => {
+  const zzCfg = { stateCode: 'ZZ', numberingDirection: 'DESC', jurisdiction: 'ZZ' };
+  // New 30-ticket countdown pack in fictional DESC state ZZ, first closing scan #024 -> 5 sold, 25 remaining
+  const new30At24 = { packSize: 30, price: 10, startTicket: 0, currentTicket: 24, isCountdown: true, numberingDirection: 'DESC', stateCode: 'ZZ', status: 'ACTIVE' };
+  assert.strictEqual(calculateSlotSoldTickets(new30At24, null, null, zzCfg), 5);
+  assert.strictEqual(calculateSlotRemainingTickets(new30At24, null, zzCfg), 25);
+  assert.strictEqual(computeReportBoxSoldCount(new30At24, zzCfg), 5);
+  assert.strictEqual(serverComputeSold(new30At24, zzCfg), 5);
 
   // Opening at #022 and marking sold out: close=030 terminal marker -> 30-22+1=9; close=000 physical bottom scan -> 23 sold
-  const part30SoldOut = { packSize: 30, price: 10, startTicket: 22, currentTicket: 30, isCountdown: true, status: 'SOLD_OUT', isSoldOut: true };
-  assert.strictEqual(calculateSlotSoldTickets(part30SoldOut), 9);
-  assert.strictEqual(calculateSlotRemainingTickets(part30SoldOut), 0);
-  assert.strictEqual(calculateSoldOutRecordTickets({ ...part30SoldOut, closeTicket: 0 }), 23);
-  assert.strictEqual(serverComputeSold({ ...part30SoldOut, closeTicket: 0 }), 23);
+  const part30SoldOut = { packSize: 30, price: 10, startTicket: 22, currentTicket: 30, isCountdown: true, numberingDirection: 'DESC', stateCode: 'ZZ', status: 'SOLD_OUT', isSoldOut: true };
+  assert.strictEqual(calculateSlotSoldTickets(part30SoldOut, null, null, zzCfg), 9);
+  assert.strictEqual(calculateSlotRemainingTickets(part30SoldOut, null, zzCfg), 0);
+  assert.strictEqual(calculateSoldOutRecordTickets({ ...part30SoldOut, closeTicket: 0 }, zzCfg), 23);
+  assert.strictEqual(serverComputeSold({ ...part30SoldOut, closeTicket: 0 }, zzCfg), 23);
 
   // Opening at #000 and marking sold out: close=030 terminal marker -> 30 sold; close=000 physical bottom -> 1 sold
-  const last1SoldOut = { packSize: 30, price: 10, startTicket: 0, currentTicket: 30, isCountdown: true, status: 'SOLD_OUT', isSoldOut: true };
-  assert.strictEqual(calculateSlotSoldTickets(last1SoldOut), 30);
-  assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 0, packSize: 30, isCountdown: true, isSoldOut: true }), 1);
-  assert.strictEqual(serverComputeSold({ startTicket: 0, closeTicket: 0, packSize: 30, isCountdown: true, isSoldOut: true }), 1);
+  const last1SoldOut = { packSize: 30, price: 10, startTicket: 0, currentTicket: 30, isCountdown: true, numberingDirection: 'DESC', stateCode: 'ZZ', status: 'SOLD_OUT', isSoldOut: true };
+  assert.strictEqual(calculateSlotSoldTickets(last1SoldOut, null, null, zzCfg), 30);
+  assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 0, packSize: 30, isCountdown: true, numberingDirection: 'DESC', stateCode: 'ZZ', isSoldOut: true }, zzCfg), 1);
+  assert.strictEqual(serverComputeSold({ startTicket: 0, closeTicket: 0, packSize: 30, isCountdown: true, numberingDirection: 'DESC', stateCode: 'ZZ', isSoldOut: true }, zzCfg), 1);
 
   // Explicit zero-sales SOLD_OUT stays 0
-  assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 0, packSize: 30, ticketsSold: 0, isCountdown: true, isSoldOut: true }), 0);
+  assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 0, packSize: 30, ticketsSold: 0, isCountdown: true, numberingDirection: 'DESC', stateCode: 'ZZ', isSoldOut: true }, zzCfg), 0);
+
+  // GA & SC saved records with stale isCountdown:true ALWAYS count up
+  assert.strictEqual(calculateSlotSoldTickets({ packSize: 30, price: 10, startTicket: 1, currentTicket: 21, isCountdown: true, jurisdiction: 'SC', status: 'ACTIVE' }), 20);
+  assert.strictEqual(calculateSlotSoldTickets({ packSize: 30, price: 10, startTicket: 0, currentTicket: 24, isCountdown: true, jurisdiction: 'GA', status: 'ACTIVE' }), 24);
 
   // Count-up rules remain unchanged ($2 150-pack: 0->24=24 sold, 126 remaining)
   const ascPack = { packSize: 150, price: 2, startTicket: 0, currentTicket: 24, isCountdown: false, status: 'ACTIVE' };
@@ -127,9 +132,9 @@ test('1.2 Owner Decision #1 & #2: GA vs SC vs Unknown profit & informational SC 
         price: 20,
         packSize: 30,
         packCost: 300,
-        isCountdown: true,
-        startTicket: 0,
-        currentTicket: 24
+        isCountdown: false,
+        startTicket: 1,
+        currentTicket: 6
       }
     ],
     soldOutThisShift: [],
@@ -138,7 +143,7 @@ test('1.2 Owner Decision #1 & #2: GA vs SC vs Unknown profit & informational SC 
   };
   const scLive = getDayReportData(scState);
   const scScreen = getScreenDayReportData(scState);
-  assert.strictEqual(scLive.totalInstantSales, 100, 'SC sales = 5 * $20 = $100 (ignores packCost=300)');
+  assert.strictEqual(scLive.totalInstantSales, 100, 'SC sales = 5 * $20 = $100 (count-up 1->6, ignores packCost=300)');
   assert.strictEqual(scScreen.totalInstantSales, 100);
   assert.strictEqual(scLive.scratchProfit, null, 'SC scratchProfit must be null (N/A)');
   assert.strictEqual(scScreen.scratchProfit, null);
@@ -319,11 +324,11 @@ async function runBrowserAudit() {
     await evalJs(`localStorage.setItem('lotto_audit_mode', '1')`);
 
     // -------------------------------------------------------------
-    // GA STORE TEST FLOW (AMIGO FOOD MART, DAILY mode, 2 shifts)
+    // GA STORE TEST FLOW (AMIGO FOOD MART, DAILY mode, 2 shifts, count-up only)
     // Shift 1: Box 1 GA #1411 sold out (10->150 = 140*$2 = $280) + replacement (0->5 = 5*$2 = $10);
-    //          Box 2 GA #1422 countdown 30-pack (0->24 = 5*$10 = $50).
+    //          Box 2 GA #1422 30-pack count-up (0->5 = 5*$10 = $50).
     //          Shift 1 Scratch = $340.00 (150 tix), GA Profit = $19.10, Online=$100, Cashes=$40, OnlineCashes=$15, Float=$100
-    // Shift 2: Box 2 continues 24->22 (2*$10 = $20), Box 3 GA #1410 (0->6 = 6*$5 = $30).
+    // Shift 2: Box 2 continues 5->7 (2*$10 = $20), Box 3 GA #1410 (0->6 = 6*$5 = $30).
     //          Shift 2 Scratch = $50.00 (8 tix), GA Profit = $1.70, Online=$50, Cashes=$20, OnlineCashes=$5, Float=$100
     // Day Cumulative: Scratch=$390.00 (158 tix), Profit=$22.10, Online=$150, Cashes=$60, OnlineCashes=$20, Float=$100
     //                 Expected Cash = 100 + 390 + 150 - 60 - 20 = $560.00
@@ -358,8 +363,8 @@ async function runBrowserAudit() {
         ticketsSold: 5, scannedInEndShift: true, activatedThisShift: true, activatedAt: '09:15 AM'
       };
       const s1Slot2 = {
-        boxNumber: 2, status: 'ACTIVE', gameName: 'GA $10 Countdown', gameId: '1422', barcodePrefix: '1422', jurisdiction: 'GA',
-        price: 10, packSize: 30, isCountdown: true, packNumber: '2222223', startTicket: 0, currentTicket: 24,
+        boxNumber: 2, status: 'ACTIVE', gameName: 'GA $10 CountUp', gameId: '1422', barcodePrefix: '1422', jurisdiction: 'GA',
+        price: 10, packSize: 30, isCountdown: false, packNumber: '2222223', startTicket: 0, currentTicket: 5,
         ticketsSold: 5, scannedInEndShift: true, activatedThisShift: false
       };
       const shift1Record = {
@@ -405,7 +410,7 @@ async function runBrowserAudit() {
       s.soldOutThisShift = [];
       s.shiftOpeningActiveCount = 2;
       s.slots[0] = { ...s1Slot1, startTicket: 5, currentTicket: 5, ticketsSold: 0, scannedInEndShift: true, activatedThisShift: false };
-      s.slots[1] = { ...s1Slot2, startTicket: 24, currentTicket: 22, ticketsSold: 2, scannedInEndShift: true, activatedThisShift: false };
+      s.slots[1] = { ...s1Slot2, startTicket: 5, currentTicket: 7, ticketsSold: 2, scannedInEndShift: true, activatedThisShift: false };
       s.slots[2] = {
         boxNumber: 3, status: 'ACTIVE', gameName: 'GA $5 Quick', gameId: '1410', barcodePrefix: '1410', jurisdiction: 'GA',
         price: 5, packSize: 60, isCountdown: false, packNumber: '3333335', startTicket: 0, currentTicket: 6,
@@ -487,11 +492,11 @@ async function runBrowserAudit() {
     console.log('  PASS: GA Browser E2E (Get Report Shift-Only in DAILY Mode, Historical Shift #1, Day Report Cumulative, Cash Recon, Receipt)');
 
     // -------------------------------------------------------------
-    // SC STORE TEST FLOW (ANISH STORE, SC, SHIFTS mode, countdown + N/A profit + packCost ignored)
-    // Shift 1 (closed): Box 1 SC #1714 ($20 / 30 countdown, packCost=300, 0->24 = 5 sold = $100),
-    //                   Box 2 SC #1684 ($10 / 30 countdown, 29->22 = 7 sold = $70).
+    // SC STORE TEST FLOW (ANISH STORE, SC, SHIFTS mode, count-up + N/A profit + packCost ignored)
+    // Shift 1 (closed): Box 1 SC #1714 ($20 / 30 count-up, packCost=300, 1->6 = 5 sold = $100),
+    //                   Box 2 SC #1684 ($10 / 30 count-up, 1->8 = 7 sold = $70).
     //                   Shift 1 Scratch = $170.00 (12 tix), Online=$50, Cashes=$30, OnlineCashes=$10, Float=$200
-    // Shift 2 (current): Box 2 SC #1684 marked SOLD OUT from 22 -> 000 = 23 sold = $230.00!
+    // Shift 2 (current): Box 2 SC #1684 marked SOLD OUT from 8 -> 030 = 23 sold = $230.00!
     //                   Shift 2 Scratch = $230.00 (23 tix), Online=$25, Cashes=$20, OnlineCashes=$15, Float=$200
     // Day Total: 35 tickets, Scratch=$400.00, Scratch Profit=N/A, Expected Cash = 200 + 400 + 75 - 50 - 25 = $600.00
     // -------------------------------------------------------------
@@ -516,15 +521,15 @@ async function runBrowserAudit() {
 
       const sc1 = {
         boxNumber: 1, status: 'ACTIVE', gameName: '$1,000,000 Extravaganza', gameId: 'scel_1714', barcodePrefix: '1714',
-        jurisdiction: 'SC', price: 20, packSize: 30, packCost: 300, isCountdown: true,
+        jurisdiction: 'SC', price: 20, packSize: 30, packCost: 300, isCountdown: false,
         packNumber: '0543217', basePackNumber: '054321', checkDigit: '7',
-        startTicket: 0, currentTicket: 24, ticketsSold: 5, scannedInEndShift: true, activatedThisShift: false
+        startTicket: 1, currentTicket: 6, ticketsSold: 5, scannedInEndShift: true, activatedThisShift: false
       };
       const sc2 = {
         boxNumber: 2, status: 'ACTIVE', gameName: 'Palmetto Riches', gameId: 'scel_1684', barcodePrefix: '1684',
-        jurisdiction: 'SC', price: 10, packSize: 30, packCost: 150, isCountdown: true,
+        jurisdiction: 'SC', price: 10, packSize: 30, packCost: 150, isCountdown: false,
         packNumber: '0987654', basePackNumber: '098765', checkDigit: '4',
-        startTicket: 29, currentTicket: 22, ticketsSold: 7, scannedInEndShift: true, activatedThisShift: false
+        startTicket: 1, currentTicket: 8, ticketsSold: 7, scannedInEndShift: true, activatedThisShift: false
       };
       s.shiftHistory = [{
         id: 'shift_sc_1',
@@ -551,7 +556,7 @@ async function runBrowserAudit() {
         soldOutSnapshot: []
       }];
 
-      // Shift 2: Box 2 marked SOLD_OUT from opening #022 through #000 -> 23 sold ($230)
+      // Shift 2: Box 2 marked SOLD_OUT from opening #008 through #030 -> 23 sold ($230)
       s.shiftNumber = 2;
       s.cashierName = 'Anish';
       s.shiftStartedAt = s2Start;
@@ -563,15 +568,15 @@ async function runBrowserAudit() {
       s.manualScratchOffSales = null;
       s.manualOnlineSales = null;
       s.dayReportAdjustments = null;
-      s.slots[0] = { ...sc1, startTicket: 24, currentTicket: 24, ticketsSold: 0, scannedInEndShift: true };
+      s.slots[0] = { ...sc1, startTicket: 6, currentTicket: 6, ticketsSold: 0, scannedInEndShift: true };
       s.slots[1] = {
-        ...sc2, status: 'SOLD_OUT', isSoldOut: true, startTicket: 22, currentTicket: 30, ticketsSold: 23, scannedInEndShift: false
+        ...sc2, status: 'SOLD_OUT', isSoldOut: true, startTicket: 8, currentTicket: 30, ticketsSold: 23, scannedInEndShift: false
       };
       s.soldOutThisShift = [{
         boxNumber: 2, gameName: 'Palmetto Riches', gameId: 'scel_1684', barcodePrefix: '1684',
-        jurisdiction: 'SC', price: 10, packSize: 30, packCost: 150, isCountdown: true,
+        jurisdiction: 'SC', price: 10, packSize: 30, packCost: 150, isCountdown: false,
         packNumber: '0987654', basePackNumber: '098765', checkDigit: '4',
-        startTicket: 22, closeTicket: 0, ticketsSold: 23, salesAmount: 230, isSoldOut: true
+        startTicket: 8, closeTicket: 30, ticketsSold: 23, salesAmount: 230, isSoldOut: true
       }];
       window.saveState(s);
 
@@ -605,7 +610,7 @@ async function runBrowserAudit() {
       };
     })()`);
 
-    assert.equal(scResults.getRepHeaderTotal, 'Total $230.00', 'SC Get Report Shift 2 (#022->SOLD_OUT = 23 * $10)');
+    assert.equal(scResults.getRepHeaderTotal, 'Total $230.00', 'SC Get Report Shift 2 (#008->SOLD_OUT = 23 * $10)');
     assert.equal(scResults.getRepProfit, 'N/A', 'SC Get Report Scratch Profit must be N/A');
     assert.equal(scResults.getRepBox1PackCell, '054321', `Expected zero-preserved 6-digit SC pack format 054321, got ${scResults.getRepBox1PackCell}`);
     assert.equal(scResults.histModalStore, 'ANISH STORE');
@@ -617,7 +622,37 @@ async function runBrowserAudit() {
     assert.equal(scResults.settleBrand, 'ANISH STORE', 'Thermal receipt header must dynamically display ANISH STORE');
     assert.equal(scResults.settleTotalRev, '$230.00', 'SC Settlement SHIFTS mode revenue = $230.00');
     assert.equal(scResults.settleExpected, '$420.00', 'SC Shift 2 Settlement Expected Cash = 200 + 230 + 25 - 20 - 15 = $420.00');
-    console.log('  PASS: SC Browser E2E (Countdown 0->24=5 & 22->SOLD_OUT=23, SC Pack Format, N/A Profit, Ignored packCost, $600 Expected Cash, Receipt)');
+    console.log('  PASS: SC Browser E2E (Count-Up 1->6=5 & 8->SOLD_OUT=23, SC Pack Format, N/A Profit, Ignored packCost, $600 Expected Cash, Receipt)');
+
+    // Fictional DESC State (ZZ) Browser E2E: countdown math stays covered for future DESC states
+    const zzResults = await evalJs(`(() => {
+      const s = window.state;
+      s.storeId = 'store_zz_desc';
+      s.storeName = 'ZZ DESC TEST';
+      s.lotteryJurisdiction = 'ZZ';
+      s.lotteryState = 'ZZ';
+      s.stateConfig = { stateCode: 'ZZ', numberingDirection: 'DESC', jurisdiction: 'ZZ' };
+      s.shiftStatus = 'SCANNING_END_SHIFT';
+      s.shiftHistory = [];
+      s.slots = Array.from({ length: 65 }, (_, i) => ({
+        boxNumber: i + 1, status: 'EMPTY', packNumber: null, gameName: 'Empty Slot', startTicket: 0, currentTicket: 0, ticketsSold: 0
+      }));
+      s.slots[0] = {
+        boxNumber: 1, status: 'ACTIVE', gameName: 'ZZ Countdown', barcodePrefix: '9911',
+        jurisdiction: 'ZZ', stateCode: 'ZZ', numberingDirection: 'DESC', price: 10, packSize: 30, isCountdown: true,
+        packNumber: '0123456', startTicket: 0, currentTicket: 24, ticketsSold: 5, scannedInEndShift: true
+      };
+      s.soldOutThisShift = [{
+        boxNumber: 2, gameName: 'ZZ Sold Out', barcodePrefix: '9912',
+        jurisdiction: 'ZZ', stateCode: 'ZZ', numberingDirection: 'DESC', price: 10, packSize: 30, isCountdown: true,
+        packNumber: '0654321', startTicket: 22, closeTicket: 0, ticketsSold: 23, salesAmount: 230, isSoldOut: true
+      }];
+      window.saveState(s);
+      window.renderShiftClosedReportPreview();
+      return { repTotal: document.getElementById('repDocTotalAmount')?.textContent?.trim() };
+    })()`);
+    assert.equal(zzResults.repTotal, 'Total $280.00', 'Fictional DESC State (ZZ) 0->24=5 ($50) + 22->000 SOLD_OUT=23 ($230) = $280');
+    console.log('  PASS: Fictional DESC State (ZZ) Browser E2E (Countdown 0->24=5 & 22->000 SOLD_OUT=23)');
   } finally {
     try { ws?.close(); } catch {}
     chrome?.kill('SIGKILL');

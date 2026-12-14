@@ -58,12 +58,15 @@ export const DEFAULT_STORES = [
   {
     id: 'store_amigo',
     name: 'AMIGO FOOD MART',
+    ownerUsername: 'amigo',
     address: '2300 MOODY RD WARNER ROBINS, GA, 31088',
     retailerNumber: 'GA-89412',
     phone: '(478) 923-4567',
+    reportEmail: 'amigofoodmart2300@gmail.com',
     totalBoxes: 65,
     status: 'ACTIVE',
-    lotteryJurisdiction: 'GA'
+    lotteryJurisdiction: 'GA',
+    lotteryState: 'GA'
   },
   {
     id: 'store_downtown',
@@ -78,6 +81,7 @@ export const DEFAULT_STORES = [
   {
     id: 'store_anish',
     name: 'ANISH STORE',
+    ownerUsername: 'anish',
     address: 'South Carolina, USA',
     retailerNumber: 'SC-ANISH01',
     phone: '(478) 555-0199',
@@ -105,11 +109,17 @@ export function getStoresList() {
           if (!existing) {
             parsed.push(ds);
             changed = true;
-          } else if ((ds.id === 'store_anish' || ds.id === 'store_amigo') && existing.lotteryJurisdiction !== ds.lotteryJurisdiction) {
-            existing.lotteryJurisdiction = ds.lotteryJurisdiction;
-            if (ds.id === 'store_anish' && existing.address === 'Georgia, USA') existing.address = ds.address;
-            if (ds.id === 'store_anish' && existing.retailerNumber === 'GA-ANISH01') existing.retailerNumber = ds.retailerNumber;
-            changed = true;
+          } else {
+            if (ds.ownerUsername && !existing.ownerUsername) {
+              existing.ownerUsername = ds.ownerUsername;
+              changed = true;
+            }
+            if ((ds.id === 'store_anish' || ds.id === 'store_amigo') && existing.lotteryJurisdiction !== ds.lotteryJurisdiction) {
+              existing.lotteryJurisdiction = ds.lotteryJurisdiction;
+              if (ds.id === 'store_anish' && existing.address === 'Georgia, USA') existing.address = ds.address;
+              if (ds.id === 'store_anish' && existing.retailerNumber === 'GA-ANISH01') existing.retailerNumber = ds.retailerNumber;
+              changed = true;
+            }
           }
         });
         if (changed) {
@@ -594,7 +604,51 @@ export function getDispenserBoxCounts(state = null, explicitStoreId = null, expl
   };
 }
 
-export function determinePackDirection(packSize, startTicket, parsed = null, explicitIsCountdown = null) {
+/** Georgia and South Carolina ALWAYS count up (001->packSize). Only explicit DESC state configs allow countdown. */
+export function isCountUpOnly(recordOrContext = null, stateOrCtx = null) {
+  const dirs = [
+    recordOrContext?.stateConfig?.numberingDirection,
+    recordOrContext?.numberingDirection,
+    stateOrCtx?.stateConfig?.numberingDirection,
+    stateOrCtx?.numberingDirection
+  ];
+  for (const d of dirs) {
+    const up = String(d || '').trim().toUpperCase();
+    if (up === 'DESC') return false;
+    if (up === 'ASC') return true;
+  }
+  const codes = [
+    recordOrContext?.stateCode,
+    recordOrContext?.lotteryState,
+    recordOrContext?.jurisdiction,
+    recordOrContext?.lotteryJurisdiction,
+    stateOrCtx?.stateCode,
+    stateOrCtx?.lotteryState,
+    stateOrCtx?.jurisdiction,
+    stateOrCtx?.lotteryJurisdiction,
+    typeof recordOrContext === 'string' ? recordOrContext : null,
+    typeof stateOrCtx === 'string' ? stateOrCtx : null
+  ];
+  for (const c of codes) {
+    const up = String(c || '').trim().toUpperCase();
+    if (!up) continue;
+    if (up === 'GA' || up === 'GEORGIA' || up === 'SC' || up === 'SOUTH CAROLINA') return true;
+    if (up !== 'UNKNOWN') return false;
+  }
+  return false;
+}
+
+export function isSlotCountdownDisplay(slot = null, stateOrCtx = null) {
+  if (!slot || isCountUpOnly(slot, stateOrCtx)) return false;
+  if (typeof slot.isCountdown === 'boolean') return slot.isCountdown;
+  const packSize = Number(slot.packSize || 0);
+  const start = Number(slot.startTicket ?? slot.openTicket ?? slot.open ?? 0);
+  const curr = Number(slot.currentTicket ?? slot.closeTicket ?? slot.close ?? start);
+  return isCountdownPack(slot, start, curr, packSize, stateOrCtx);
+}
+
+export function determinePackDirection(packSize, startTicket, parsed = null, explicitIsCountdown = null, stateOrCtx = null) {
+  if (isCountUpOnly(parsed, stateOrCtx)) return false;
   if (typeof explicitIsCountdown === 'boolean') return explicitIsCountdown;
   if (parsed?.inferredDetails && typeof parsed.inferredDetails.isCountdown === 'boolean') {
     return parsed.inferredDetails.isCountdown;
@@ -605,8 +659,8 @@ export function determinePackDirection(packSize, startTicket, parsed = null, exp
   return false;
 }
 
-export function isCountdownPack(slot, start, current, packSize) {
-  if (!slot) return false;
+export function isCountdownPack(slot, start, current, packSize, stateOrCtx = null) {
+  if (!slot || isCountUpOnly(slot, stateOrCtx)) return false;
   if (slot.isCountdown === true) return true;
   if (slot.isCountdown === false) return false;
   if (start === 0 && current > (packSize / 2)) return true;
@@ -633,10 +687,11 @@ export function hasActiveSlotSalesProgress(s) {
  * Only heals legacy uninitialized startTicket (null/undefined, or an untyped Shift-1 full countdown
  * roll left at startTicket=0 while currentTicket equals packSize-1). Never overwrites valid 0->N sales.
  */
-export function shouldBackfillSlotStartTicket(s, shiftStatus = 'IN_PROGRESS') {
+export function shouldBackfillSlotStartTicket(s, shiftStatus = 'IN_PROGRESS', stateOrCtx = null) {
   if (!s || s.status !== 'ACTIVE' || !s.packNumber) return false;
   if (s.startTicket === undefined || s.startTicket === null) return true;
   if (shiftStatus !== 'IN_PROGRESS') return false;
+  if (isCountUpOnly(s, stateOrCtx)) return false;
   if (s.startTicket === 0 && !hasActiveSlotSalesProgress(s) && typeof s.currentTicket === 'number' && s.currentTicket > 0) {
     const std = getStandardPackDetails(s.price || 1);
     const packSize = Number(s.packSize || std.packSize || 100);
@@ -653,6 +708,11 @@ export function resolvePackSizeForRecord(record = null, customGames = [], jurisd
     const gNum = String(record.barcodePrefix || record.gameCode || record.gameNumber || '').replace(/[^0-9]/g, '');
     const gid = record.gameId ? String(record.gameId).trim() : '';
     const effJur = parseStrictJurisdictionCode(jurisdiction || record.jurisdiction);
+    const dirRaw = typeof record.numberingDirection === 'string' ? record.numberingDirection.trim().toUpperCase() : '';
+    const stCfg = record.stateConfig || null;
+    const dirCfg = stCfg && typeof stCfg.numberingDirection === 'string' ? stCfg.numberingDirection.trim().toUpperCase() : '';
+    const effDir = dirRaw || dirCfg;
+    if (stCfg && Number(stCfg.ticketsPerPack) > 0 && !direct) return Number(stCfg.ticketsPerPack);
     if (effJur === 'SC') {
       const scMatch = (gNum && findScCatalogGame(gNum, customGames))
         || (gid && findScCatalogGame(gid, customGames));
@@ -696,7 +756,7 @@ export function calculateExpectedDrawerCash({
   ).toFixed(2));
 }
 
-export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecurityCode = null) {
+export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecurityCode = null, stateOrCtx = null) {
   if (!slot || slot.carriedOverSoldOut) return 0;
   const start = (slot.startTicket !== undefined && slot.startTicket !== null)
     ? Number(slot.startTicket)
@@ -708,9 +768,13 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
 
   const packSize = Number(resolvePackSizeForRecord(slot) || 100);
   const isSoldOutFlag = Boolean(slot.status === 'SOLD_OUT' || slot.isSoldOut);
-  const priorSoldBase = (slot.packCumulativeSoldBase !== undefined && slot.packCumulativeSoldBase !== null && Number(slot.packCumulativeSoldBase) > 0)
-    ? Number(slot.packCumulativeSoldBase)
+  const forceCountUp = isCountUpOnly(slot, stateOrCtx);
+  const hasExplicitPriorBase = slot.packCumulativeSoldBase !== undefined && slot.packCumulativeSoldBase !== null && Number(slot.packCumulativeSoldBase) > 0;
+  // Recover prior-shift carryover when packCumulativeSoldBase is omitted (e.g. persisted rows with packStartTicket).
+  const inferredPriorBase = (!hasExplicitPriorBase && slot.packStartTicket !== undefined && slot.packStartTicket !== null && Number.isFinite(Number(slot.packStartTicket)) && Number(slot.packStartTicket) < start && !isCountdownPack(slot, null, null, null, stateOrCtx))
+    ? Math.max(0, start - Number(slot.packStartTicket))
     : 0;
+  const priorSoldBase = hasExplicitPriorBase ? Number(slot.packCumulativeSoldBase) : inferredPriorBase;
 
   const capSoldOutToRemainingPack = (soldVal) => {
     if (!isSoldOutFlag || priorSoldBase <= 0) return soldVal;
@@ -725,8 +789,13 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
   }
 
   // Infer pack direction cleanly for untyped multi-shift slots using saved packStartTicket / priorSoldBase
-  let resolvedCountdown = typeof slot.isCountdown === 'boolean' ? slot.isCountdown : null;
-  if (resolvedCountdown === null && isSoldOutFlag) {
+  const dirStr = typeof slot.numberingDirection === 'string' ? slot.numberingDirection.trim().toUpperCase() : '';
+  let resolvedCountdown = forceCountUp
+    ? false
+    : (typeof slot.isCountdown === 'boolean'
+      ? slot.isCountdown
+      : (dirStr === 'DESC' ? true : (dirStr === 'ASC' ? false : null)));
+  if (resolvedCountdown === null && isSoldOutFlag && !forceCountUp) {
     if (priorSoldBase > 0 && start > 0) {
       const remPhysical = Math.max(0, packSize - priorSoldBase);
       const countUpRem = Math.max(0, packSize - start);
@@ -836,7 +905,7 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
   return 0;
 }
 
-export function calculateSlotRemainingTickets(slot, soldOverride = null) {
+export function calculateSlotRemainingTickets(slot, soldOverride = null, stateOrCtx = null) {
   if (!slot) return 0;
   if (slot.status === 'SOLD_OUT' || slot.isSoldOut) return 0;
   const packSize = Number(resolvePackSizeForRecord(slot) || 100);
@@ -850,7 +919,7 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null) {
   if (soldOverride !== null && soldOverride !== undefined) {
     return Math.max(0, packSize - Number(soldOverride));
   }
-  if (isCountdownPack(slot, start, current, packSize)) {
+  if (isCountdownPack(slot, start, current, packSize, stateOrCtx)) {
     if (start === 0 && current === packSize - 1) {
       return packSize;
     }
@@ -859,8 +928,8 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null) {
   return Math.max(0, packSize - current);
 }
 
-export function isStaleCountdownTerminalSoldOutRecord(rec) {
-  if (!rec || rec.carriedOverSoldOut) return false;
+export function isStaleCountdownTerminalSoldOutRecord(rec, stateOrCtx = null) {
+  if (!rec || rec.carriedOverSoldOut || isCountUpOnly(rec, stateOrCtx)) return false;
   const isPartial = Boolean(rec.isReturned || rec.isPartialTakeOut || rec.isDiscontinued || rec.isDamaged);
   if (isPartial || !(rec.status === 'SOLD_OUT' || rec.isSoldOut) || rec.isCountdown !== true) return false;
   if (Number(rec.packCumulativeSoldBase) > 0) return false;
@@ -879,14 +948,15 @@ export function isStaleCountdownTerminalSoldOutRecord(rec) {
   return storedSold === oldBuggy && storedSold !== corrected;
 }
 
-export function calculateSoldOutRecordTickets(so) {
+export function calculateSoldOutRecordTickets(so, stateOrCtx = null) {
   if (!so) return 0;
-  if (so.ticketsSold !== undefined && so.ticketsSold !== null && !isStaleCountdownTerminalSoldOutRecord(so)) return Math.max(0, Number(so.ticketsSold) || 0);
   const start = so.startTicket ?? so.openTicket ?? so.open ?? 0;
   const close = so.closeTicket ?? so.currentTicket ?? so.close ?? 0;
+  const staleZeroCountUp = Boolean(isCountUpOnly(so, stateOrCtx) && so.isCountdown === true && Number(so.ticketsSold) === 0 && Number(close) > Number(start));
+  if (so.ticketsSold !== undefined && so.ticketsSold !== null && !staleZeroCountUp && !isStaleCountdownTerminalSoldOutRecord(so, stateOrCtx)) return Math.max(0, Number(so.ticketsSold) || 0);
   const isPartial = Boolean(so.isReturned || so.isPartialTakeOut || so.isDiscontinued || so.isDamaged);
   if (Number(start) === Number(close)) {
-    if (!(so.isCountdown === true && !isPartial && Number(start) === 0)) {
+    if (!(isSlotCountdownDisplay(so, stateOrCtx) && !isPartial && Number(start) === 0)) {
       return 0;
     }
   }
@@ -896,14 +966,14 @@ export function calculateSoldOutRecordTickets(so) {
     currentTicket: close,
     status: isPartial ? 'RETURNED' : 'SOLD_OUT',
     isSoldOut: !isPartial
-  });
+  }, null, null, stateOrCtx);
 }
 
 /**
  * Authoritative direction-aware sold-ticket calculator for persisted daily/shift report rows.
  * Handles both explicit sold counts and ascending/countdown open->close intervals (never clamps close - open).
  */
-export function computeReportBoxSoldCount(boxOrSlot) {
+export function computeReportBoxSoldCount(boxOrSlot, stateOrCtx = null) {
   if (!boxOrSlot || boxOrSlot.isEmpty || boxOrSlot.status === 'EMPTY' || boxOrSlot.status === 'PENDING_ACTIVATION' || boxOrSlot.carriedOverSoldOut) return 0;
   const parseSafe = (v, def = 0) => {
     if (v === null || v === undefined || v === '' || v === '-') return def;
@@ -943,7 +1013,7 @@ export function computeReportBoxSoldCount(boxOrSlot) {
     currentTicket: current,
     price: parseMoney(boxOrSlot.price, 0),
     packSize: boxOrSlot.packSize ? parseSafe(boxOrSlot.packSize, 0) : undefined
-  });
+  }, null, null, stateOrCtx);
 }
 
 export function calculateSoldOutRecordSalesAmount(so) {
@@ -3100,6 +3170,61 @@ export function loadState(targetStoreId = null) {
  */
 // Decided by the server's save counter, not lastSavedAt: every local save (including ones during boot,
 // before the server copy arrives) re-stamps lastSavedAt, which let a stale PC overwrite the store's rack.
+/** Resolve canonical carryover metadata for a pack moving to soldOutThisShift. */
+export function getSlotCarryoverMeta(slot = {}, start = 0, sold = 0, stateOrCtx = null) {
+  const packStart = (slot?.packStartTicket !== undefined && slot?.packStartTicket !== null)
+    ? Number(slot.packStartTicket)
+    : Number(start || 0);
+  const countUpOnly = isCountUpOnly(slot, stateOrCtx);
+  const priorBase = (slot?.packCumulativeSoldBase !== undefined && slot?.packCumulativeSoldBase !== null)
+    ? Number(slot.packCumulativeSoldBase)
+    : (Number(start) > packStart && (countUpOnly || !isCountdownPack(slot, null, null, null, stateOrCtx)) ? Math.max(0, Number(start) - packStart) : 0);
+  return {
+    isCountdown: countUpOnly ? false : (typeof slot?.isCountdown === 'boolean' ? slot.isCountdown : isCountdownPack(slot, null, null, null, stateOrCtx)),
+    packStartTicket: packStart,
+    packCumulativeSoldBase: priorBase,
+    packCumulativeSold: priorBase + (Number(sold) || 0)
+  };
+}
+
+/** Compute per-box subtotals and overall totals from per-pack report lines. */
+export function computeBoxSubtotals(rows = []) {
+  const byBox = new Map();
+  let totalTickets = 0;
+  let totalAmount = 0;
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    if (!r || r.isEmptySlot || String(r.game || r.gameName || '').toUpperCase() === 'EMPTY') continue;
+    const boxNum = Number(r.box ?? r.boxNumber ?? 0);
+    if (!boxNum) continue;
+    const sold = Number(r.ticketsSold ?? r.sold ?? 0) || 0;
+    const amt = Number(r.amount ?? r.total ?? 0) || 0;
+    const cur = byBox.get(boxNum) || {
+      box: boxNum,
+      boxNumber: boxNum,
+      packCount: 0,
+      packs: [],
+      ticketsSold: 0,
+      totalSold: 0,
+      amount: 0,
+      totalAmount: 0,
+      total: 0
+    };
+    cur.packCount += 1;
+    cur.packs.push(String(r.packNumber ?? r.pack ?? ''));
+    cur.ticketsSold += sold;
+    cur.totalSold += sold;
+    cur.amount = Number((cur.amount + amt).toFixed(2));
+    cur.totalAmount = cur.amount;
+    cur.total = cur.amount;
+    byBox.set(boxNum, cur);
+    totalTickets += sold;
+    totalAmount = Number((totalAmount + amt).toFixed(2));
+  }
+  const boxSubtotals = Array.from(byBox.values()).sort((a, b) => a.boxNumber - b.boxNumber);
+  const dayTotal = { ticketsSold: totalTickets, totalSold: totalTickets, amount: totalAmount, totalAmount, total: totalAmount };
+  return { boxSubtotals, totalTickets, totalAmount, dayTotal };
+}
+
 export function mergePreservedClientFields(localState = {}, serverState = {}) {
   const merged = { ...serverState };
   // Union of shift history across local and server
@@ -3112,6 +3237,33 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
     if (sh) histMap.set(keyOf(sh), sh);
   }
   merged.shiftHistory = Array.from(histMap.values()).sort((a, b) => new Date(a?.endedAt || a?.startedAt || 0) - new Date(b?.endedAt || b?.startedAt || 0));
+
+  // Preserve same-shift soldOutThisShift entries across reloads so sold-out packs replaced before sync completes are not lost.
+  const localShiftNum = Number(localState?.shiftNumber ?? 0);
+  const serverShiftNum = Number(serverState?.shiftNumber ?? 0);
+  const sameShiftWindow = (localShiftNum === serverShiftNum) &&
+    (!localState?.shiftStartedAt || !serverState?.shiftStartedAt || localState.shiftStartedAt === serverState.shiftStartedAt);
+  if (sameShiftWindow && Array.isArray(localState?.soldOutThisShift) && localState.soldOutThisShift.length > 0) {
+    const soMap = new Map();
+    const soKey = (so) => {
+      if (!so || typeof so !== 'object') return '';
+      const pk = String(so.basePackNumber || so.packNumber || '').replace(/\D/g, '') || String(so.gameName || '');
+      return `${Number(so.boxNumber || 0)}|${pk}|${Boolean(so.isReturned)}|${Boolean(so.isPartialTakeOut)}|${Number(so.startTicket ?? 0)}|${Number(so.closeTicket ?? so.currentTicket ?? 0)}`;
+    };
+    for (const so of (Array.isArray(serverState?.soldOutThisShift) ? serverState.soldOutThisShift : [])) {
+      const k = soKey(so);
+      if (k) soMap.set(k, so);
+    }
+    for (const so of localState.soldOutThisShift) {
+      const k = soKey(so);
+      if (!k) continue;
+      const prev = soMap.get(k);
+      if (!prev || Number(so.ticketsSold ?? 0) > Number(prev.ticketsSold ?? 0) || (so.isSoldOut && !prev.isSoldOut)) {
+        soMap.set(k, prev ? { ...prev, ...so } : so);
+      }
+    }
+    merged.soldOutThisShift = Array.from(soMap.values());
+  }
 
   // Union of auditTrail records
   if (Array.isArray(localState?.auditTrail) && localState.auditTrail.length > 0) {
@@ -3146,12 +3298,30 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
     Array.isArray(localState?.settingsReportEmails) && localState.settingsReportEmails.length > 0) {
     merged.settingsReportEmails = [...localState.settingsReportEmails];
   }
+  if (Array.isArray(localState?.dayReportCorrections) && localState.dayReportCorrections.length > 0) {
+    const cMap = new Map();
+    for (const c of (Array.isArray(serverState?.dayReportCorrections) ? serverState.dayReportCorrections : [])) {
+      if (c && c.id) cMap.set(c.id, c);
+    }
+    for (const c of localState.dayReportCorrections) {
+      if (c && c.id) {
+        const prev = cMap.get(c.id);
+        const locMs = new Date(c.correctedAt || 0).getTime() || 0;
+        const srvMs = new Date(prev?.correctedAt || 0).getTime() || 0;
+        if (!prev || locMs >= srvMs) cMap.set(c.id, prev?.original ? { ...c, original: prev.original } : c);
+      }
+    }
+    merged.dayReportCorrections = Array.from(cMap.values());
+  }
   if (localState?.dayReportCorrection) {
     const locTime = new Date(localState.dayReportCorrection.correctedAt || 0).getTime() || 0;
     const srvTime = new Date(serverState?.dayReportCorrection?.correctedAt || 0).getTime() || 0;
     if (!serverState?.dayReportCorrection || locTime > srvTime) {
       merged.dayReportCorrection = localState.dayReportCorrection;
     }
+  }
+  if (Array.isArray(merged.dayReportCorrections) && merged.dayReportCorrections.length > 0 && !merged.dayReportCorrection) {
+    merged.dayReportCorrection = merged.dayReportCorrections[merged.dayReportCorrections.length - 1];
   }
   return merged;
 }
@@ -3359,17 +3529,20 @@ export function getCleanEmptyState(existingState = null) {
     zeroIndexed: true
   };
 
+  const fallbackEmail = storeMeta?.reportEmail || (existingState && existingState.reportEmail) || '';
   return {
     storeId,
     storeName,
     storeAddress,
     retailerNumber,
     lotteryJurisdiction: strictCleanJur.ok ? strictCleanJur.jurisdiction : null,
+    lotteryState: strictCleanJur.ok ? (strictCleanJur.stateCode || strictCleanJur.jurisdiction) : null,
+    stateConfig: strictCleanJur.ok ? (strictCleanJur.stateConfig || null) : null,
     registerName,
     shiftNumber: 1,
     cashierName,
-    reportEmail: (storeId === 'store_amigo') ? 'amigofoodmart2300@gmail.com' : '',
-    settingsReportEmails: (storeId === 'store_amigo') ? ['amigofoodmart2300@gmail.com'] : [],
+    reportEmail: fallbackEmail,
+    settingsReportEmails: fallbackEmail ? [fallbackEmail] : [],
     shiftStatus: 'SHIFT_ENDED',
     shiftStartedAt: null,
     totalSlots: TOTAL_SLOTS,
@@ -3444,11 +3617,6 @@ export function resetToCleanState(existingState = null, options = { syncToServer
     localStorage.setItem(storeKey, JSON.stringify(empty));
   } catch (e) {
     console.error('Failed to clear storage:', e);
-  }
-  if (options?.syncToServer !== false) {
-    try {
-      clearPOSStateOnDB(storeId);
-    } catch (_) { }
   }
   return empty;
 }

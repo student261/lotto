@@ -744,45 +744,132 @@ export function parseStrictJurisdictionCode(val) {
  * Unknown or unmapped stores return { ok: false, code: 'STORE_JURISDICTION_UNCONFIGURED' }
  * rather than guessing from retailer numbers, addresses, GPS, or defaulting to GA.
  */
-export function resolveStrictStoreJurisdiction({ storeId = null, explicitJurisdiction = null, storesList = [] } = {}) {
+function readCachedLotteryStates() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('lotto_lottery_states');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    }
+  } catch (_) { }
+  return [];
+}
+
+export function resolveStrictStoreJurisdiction({
+  storeId = null,
+  explicitJurisdiction = null,
+  lotteryState = null,
+  storesList = [],
+  lotteryStates = null
+} = {}) {
   const cleanSid = typeof storeId === 'string' ? storeId.trim() : '';
+  const statesArr = Array.isArray(lotteryStates) && lotteryStates.length > 0
+    ? lotteryStates
+    : readCachedLotteryStates();
+  const findStateEntry = (codeRaw) => {
+    if (!codeRaw || typeof codeRaw !== 'string') return null;
+    const c = codeRaw.trim().toUpperCase();
+    return statesArr.find(s => s && String(s.code || '').trim().toUpperCase() === c) || null;
+  };
+  const buildStateMeta = (entry, fallbackJur, fallbackCode = null) => {
+    const firstTkt = (entry && entry.firstTicketNumber !== undefined && entry.firstTicketNumber !== null && Number.isFinite(Number(entry.firstTicketNumber)))
+      ? Number(entry.firstTicketNumber)
+      : null;
+    const tixPerPack = (entry && Number(entry.ticketsPerPack || entry.packSize) > 0)
+      ? Number(entry.ticketsPerPack || entry.packSize)
+      : null;
+    const dir = (entry && typeof entry.numberingDirection === 'string' && entry.numberingDirection.trim())
+      ? entry.numberingDirection.trim().toUpperCase()
+      : null;
+    return {
+      stateCode: entry?.code ? String(entry.code).trim().toUpperCase() : (fallbackCode || fallbackJur),
+      stateName: entry?.name || null,
+      bookDigits: Number(entry?.bookDigits) || (fallbackJur === 'SC' ? 6 : 7),
+      barcodeRule: parseStrictJurisdictionCode(entry?.barcodeRule) || fallbackJur,
+      firstTicketNumber: firstTkt,
+      numberingDirection: dir,
+      ticketsPerPack: tixPerPack,
+      stateConfig: entry || null
+    };
+  };
 
   if (cleanSid && Object.prototype.hasOwnProperty.call(AUTHORITATIVE_STORE_JURISDICTIONS, cleanSid)) {
     const jur = AUTHORITATIVE_STORE_JURISDICTIONS[cleanSid];
+    const foundKnown = Array.isArray(storesList) ? storesList.find(s => s && (s.storeId === cleanSid || s.id === cleanSid)) : null;
+    const stateEntry = findStateEntry(foundKnown?.lotteryState || jur);
+    const meta = buildStateMeta(stateEntry, jur, jur);
     return {
       ok: true,
       storeId: cleanSid,
       jurisdiction: jur,
-      stateCode: jur,
-      bookDigits: jur === 'SC' ? 6 : 7,
-      barcodeRule: jur,
+      ...meta,
       source: 'AUTHORITATIVE_STORE_ID'
     };
   }
 
   let resolvedJur = null;
   let stateCode = null;
-  if (cleanSid && Array.isArray(storesList)) {
-    const found = storesList.find(s => s && (s.storeId === cleanSid || s.id === cleanSid));
-    if (found) {
-      resolvedJur = parseStrictJurisdictionCode(found.lotteryJurisdiction);
-      if (typeof found.lotteryState === 'string' && found.lotteryState.trim()) {
-        stateCode = found.lotteryState.trim().toUpperCase();
+  let matchedStateEntry = null;
+  const found = (cleanSid && Array.isArray(storesList))
+    ? storesList.find(s => s && (s.storeId === cleanSid || s.id === cleanSid))
+    : null;
+  if (found) {
+    if (typeof found.lotteryState === 'string' && found.lotteryState.trim()) {
+      stateCode = found.lotteryState.trim().toUpperCase();
+    }
+    matchedStateEntry = findStateEntry(stateCode || found.lotteryJurisdiction);
+    if (stateCode && !matchedStateEntry && (statesArr.length > 0 || !parseStrictJurisdictionCode(stateCode))) {
+      return {
+        ok: false,
+        storeId: cleanSid || null,
+        jurisdiction: null,
+        stateCode: null,
+        bookDigits: null,
+        barcodeRule: null,
+        code: 'STORE_JURISDICTION_UNCONFIGURED',
+        error: `Store "${cleanSid || 'unknown'}" has unknown lottery state "${stateCode}".`
+      };
+    }
+    resolvedJur = parseStrictJurisdictionCode(found.barcodeRule)
+      || parseStrictJurisdictionCode(matchedStateEntry?.barcodeRule)
+      || parseStrictJurisdictionCode(found.lotteryJurisdiction);
+    if (!stateCode && typeof found.lotteryJurisdiction === 'string' && found.lotteryJurisdiction.trim()) {
+      const rawJ = found.lotteryJurisdiction.trim().toUpperCase();
+      if (findStateEntry(rawJ)) {
+        stateCode = rawJ;
+        matchedStateEntry = findStateEntry(rawJ);
+        if (!resolvedJur) resolvedJur = parseStrictJurisdictionCode(matchedStateEntry?.barcodeRule);
       }
     }
   }
-  if (!resolvedJur) {
-    resolvedJur = parseStrictJurisdictionCode(explicitJurisdiction);
+  if (!resolvedJur && explicitJurisdiction) {
+    const explicitEntry = findStateEntry(explicitJurisdiction);
+    if (explicitEntry) {
+      matchedStateEntry = matchedStateEntry || explicitEntry;
+      stateCode = stateCode || explicitEntry.code;
+      resolvedJur = parseStrictJurisdictionCode(explicitEntry.barcodeRule);
+    } else {
+      resolvedJur = parseStrictJurisdictionCode(explicitJurisdiction);
+    }
+  }
+  if (!resolvedJur && lotteryState) {
+    const lsEntry = findStateEntry(lotteryState);
+    if (lsEntry) {
+      matchedStateEntry = matchedStateEntry || lsEntry;
+      stateCode = stateCode || lsEntry.code;
+      resolvedJur = parseStrictJurisdictionCode(lsEntry.barcodeRule);
+    }
   }
 
   if (resolvedJur) {
+    const meta = buildStateMeta(matchedStateEntry || findStateEntry(stateCode || resolvedJur), resolvedJur, stateCode || resolvedJur);
     return {
       ok: true,
       storeId: cleanSid || null,
       jurisdiction: resolvedJur,
-      stateCode: stateCode || resolvedJur,
-      bookDigits: resolvedJur === 'SC' ? 6 : 7,
-      barcodeRule: resolvedJur,
+      ...meta,
       source: 'STORE_RECORD'
     };
   }
@@ -795,7 +882,7 @@ export function resolveStrictStoreJurisdiction({ storeId = null, explicitJurisdi
     bookDigits: null,
     barcodeRule: null,
     code: 'STORE_JURISDICTION_UNCONFIGURED',
-    error: `Store "${cleanSid || 'unknown'}" has no configured lottery jurisdiction (GA or SC). Contact an administrator before scanning or selling tickets.`
+    error: `Store "${cleanSid || 'unknown'}" has no configured lottery jurisdiction. Contact an administrator before scanning or selling tickets.`
   };
 }
 
@@ -1445,11 +1532,11 @@ export function applyScPackCorrectionToParsedBarcode(parsed, stateOrCorrections,
       ...(ref.packCost != null ? { packCost: ref.packCost } : {}),
       game: parsed.game
         ? {
-            ...parsed.game,
-            name: refName,
-            packSize: refPackSize,
-            ...(ref.packCost != null ? { packCost: ref.packCost } : {})
-          }
+          ...parsed.game,
+          name: refName,
+          packSize: refPackSize,
+          ...(ref.packCost != null ? { packCost: ref.packCost } : {})
+        }
         : parsed.game
     };
   }
