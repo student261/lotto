@@ -144,7 +144,9 @@ export function saveLocalAdminState(state) {
 export async function fetchStoreCatalog(storeId) {
   // Try server first
   try {
-    const res = await fetch(`/api/store/catalog?storeId=${encodeURIComponent(storeId)}`);
+    const res = await fetch(`/api/store/catalog?storeId=${encodeURIComponent(storeId)}`, {
+      headers: getStoreOrAdminHeaders(storeId)
+    });
     if (res.ok) {
       const data = await res.json();
       if (data.success && Array.isArray(data.catalog)) {
@@ -676,7 +678,7 @@ export async function submitStoreFeedback(data) {
   try {
     const res = await fetch('/api/feedback', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getStoreOrAdminHeaders(data?.storeId || null),
       body: JSON.stringify(data)
     });
     return await res.json();

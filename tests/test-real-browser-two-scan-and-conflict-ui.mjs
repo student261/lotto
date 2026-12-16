@@ -1,14 +1,51 @@
+import assert from 'node:assert/strict';
 import { spawn } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import crypto from 'crypto';
+import fs from 'fs';
+import net from 'net';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const REAL_SERVER_DATA = path.resolve(REPO_ROOT, 'server_data');
 const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
-const CDP_PORT = 9901;
 const ARTIFACT_DIR = "C:\\Users\\Admin\\.gemini\\antigravity\\brain\\e5d66af5-2b32-406b-b7b2-c5318eae9544";
 
 function delay(ms) {
   return new Promise(res => setTimeout(res, ms));
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForHttp(url, timeoutMs = 25000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url);
+      if (res.status < 500) return true;
+    } catch {}
+    await delay(250);
+  }
+  return false;
+}
+
+function makePbkdf2Hash(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.pbkdf2Sync(password, salt, 600000, 32, 'sha256').toString('hex');
+  return `pbkdf2$sha256$600000$${salt}$${hash}`;
 }
 
 class CDPClient {
@@ -59,7 +96,7 @@ class CDPClient {
   async captureScreenshot(filename) {
     const res = await this.send('Page.captureScreenshot', { format: 'png' });
     const buf = Buffer.from(res.data, 'base64');
-    writeFileSync(join(ARTIFACT_DIR, filename), buf);
+    fs.writeFileSync(path.join(ARTIFACT_DIR, filename), buf);
     console.log(`  📸 Screenshot saved: ${filename}`);
   }
 }
@@ -69,22 +106,159 @@ async function main() {
   console.log(' TWO-SCAN INVENTORY SETUP & CONFLICT MODAL UI REAL-BROWSER TEST ');
   console.log('================================================================\n');
 
-  const userDataDir = mkdtempSync(join(tmpdir(), 'chrome-test-twoscan-'));
-  const chromeProc = spawn(CHROME, [
-    `--remote-debugging-port=${CDP_PORT}`,
-    `--user-data-dir=${userDataDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--window-size=1280,900',
-    'http://localhost:5173/?bypass_login=1'
-  ]);
+  const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-twoscan-data-'));
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-test-twoscan-'));
+  if (path.resolve(tempDataDir).toLowerCase().startsWith(REAL_SERVER_DATA.toLowerCase())) {
+    throw new Error('SAFETY ABORT: tempDataDir points into real server_data!');
+  }
+
+  const apiPort = await getFreePort();
+  const vitePort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const API_URL = `http://127.0.0.1:${apiPort}`;
+  const BASE_URL = `http://127.0.0.1:${vitePort}`;
+  const testPass = `TwoScan_${crypto.randomBytes(4).toString('hex')}!`;
+
+  const adminState = {
+    admins: [{
+      id: 'adm_twoscan',
+      username: 'admin',
+      password_hash: makePbkdf2Hash(`Adm_${crypto.randomBytes(6).toString('hex')}!9`),
+      full_name: 'Platform Admin',
+      email: 'admin@iso.test',
+      role: 'SUPER_ADMIN',
+      is_active: 1
+    }],
+    adminSessions: [],
+    stores: [{
+      storeId: 'store_twoscan_test',
+      storeName: 'TWOSCAN TEST STORE',
+      ownerName: 'TwoScan Owner',
+      ownerUsername: 'twoscan_owner',
+      ownerEmail: 'twoscan@example.com',
+      retailerNumber: 'GA-770022',
+      address: '200 Test Way, Warner Robins, GA 31088',
+      phone: '(478) 555-0199',
+      totalBoxes: 65,
+      subscriptionStatus: 'ACTIVE',
+      documentStatus: 'APPROVED',
+      retailerAuthStatus: 'VALID',
+      softwareAccessStatus: 'ACTIVE',
+      authorizationStatus: 'APPROVED',
+      operationalStatus: 'ACTIVE',
+      lotteryJurisdiction: 'GA',
+      lotteryState: 'GA'
+    }],
+    storeUsers: [{
+      id: 'usr_twoscan_owner',
+      storeId: 'store_twoscan_test',
+      username: 'twoscan_owner',
+      email: 'twoscan@example.com',
+      normalizedEmail: 'twoscan@example.com',
+      fullName: 'TwoScan Owner',
+      role: 'Owner',
+      isStoreOwner: true,
+      accountStatus: 'APPROVED',
+      isActive: true,
+      passwordHash: makePbkdf2Hash(testPass)
+    }],
+    applications: [],
+    catalog: [],
+    approvedTickets: [],
+    ticketRequests: [],
+    allocations: [],
+    auditLogs: [],
+    feedback: [],
+    pendingSignups: [],
+    paymentTransactions: [],
+    lotteryStates: [
+      { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: 1, numberingDirection: 'ASC', isActive: true },
+      { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: 1, numberingDirection: 'ASC', isActive: true }
+    ]
+  };
+
+  const posState = {
+    storeId: 'store_twoscan_test',
+    storeName: 'TWOSCAN TEST STORE',
+    storeAddress: '200 Test Way, GA',
+    retailerNumber: 'GA-770022',
+    totalSlots: 65,
+    lotteryJurisdiction: 'GA',
+    lotteryState: 'GA',
+    shiftNumber: 1,
+    shiftStatus: 'IN_PROGRESS',
+    shiftStartedAt: new Date().toISOString(),
+    cashierName: 'TwoScan Owner',
+    drawerFloat: 100,
+    cashes: 0,
+    onlineSales: 0,
+    onlineCashes: 0,
+    settings: { storeName: 'TWOSCAN TEST STORE', cashierName: 'TwoScan Owner', reportEmail: 'twoscan@example.com', operationMode: 'SHIFTS' },
+    slots: Array.from({ length: 65 }, (_, i) => ({
+      boxNumber: i + 1, gameName: '', price: 1, packNumber: '', startTicket: 0, currentTicket: 0, ticketsSold: 0, status: 'EMPTY'
+    })),
+    inStockInventory: [],
+    inventory: [],
+    shiftHistory: [],
+    dayReports: [],
+    partialTakeOuts: [],
+    soldOutThisShift: [],
+    customGames: [],
+    serverRevision: 1
+  };
+
+  fs.writeFileSync(path.join(tempDataDir, 'admin_state.json'), JSON.stringify(adminState, null, 2));
+  fs.writeFileSync(path.join(tempDataDir, 'pos_state_store_twoscan_test.json'), JSON.stringify(posState, null, 2));
+
+  const backend = spawn(process.execPath, ['server.js'], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      NO_SERVER_LISTEN: 'false',
+      PORT: String(apiPort),
+      DATA_DIR: tempDataDir,
+      IS_TEST_BACKEND: 'true',
+      ALLOW_JSON_ONLY_STORAGE: 'true',
+      ALLOW_LOCAL_TEST_PAYMENT: 'true',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '59999',
+      MYSQL_URL: 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test',
+      DATABASE_URL: 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test',
+      DB_NAME: 'jackpotlo_test',
+      NODE_ENV: 'test'
+    },
+    stdio: 'ignore'
+  });
+
+  const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', String(vitePort), '--strictPort'], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, VITE_PORT: String(vitePort), VITE_API_TARGET: API_URL },
+    stdio: 'ignore'
+  });
+
+  let chromeProc = null;
+  let client = null;
 
   try {
+    assert.equal(await waitForHttp(`${API_URL}/api/health`), true, 'Isolated API ready');
+    assert.equal(await waitForHttp(`${BASE_URL}/signin`), true, 'Isolated Vite /signin ready');
+
+    chromeProc = spawn(CHROME, [
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${userDataDir}`,
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--window-size=1280,900',
+      `${BASE_URL}/signin`
+    ], { stdio: 'ignore' });
+
     let wsUrl = null;
-    for (let i = 0; i < 30; i++) {
-      await delay(500);
+    for (let i = 0; i < 40; i++) {
+      await delay(250);
       try {
-        const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json`);
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json`);
         const list = await res.json();
         const page = list.find(x => x.type === 'page');
         if (page && page.webSocketDebuggerUrl) {
@@ -96,38 +270,43 @@ async function main() {
 
     if (!wsUrl) throw new Error('Could not connect to Chrome CDP');
 
-    const client = new CDPClient(wsUrl);
+    client = new CDPClient(wsUrl);
     await client.connect();
     await client.send('Page.enable');
-    await delay(1500);
 
-    console.log('--- Step 1: Log into Store POS as "amigo" ---');
-    const pageStatus = await client.eval(`
-      ({ href: location.href, title: document.title, hasBarcodeInput: Boolean(document.getElementById('barcodeInput')), hasSignIn: Boolean(document.getElementById('viewSignIn')) })
-    `);
-    console.log('Page status before login:', pageStatus);
+    console.log('--- Step 1: Log into Isolated GA Store POS via real /signin ---');
+    for (let i = 0; i < 30; i++) {
+      const ready = await client.eval(`Boolean(document.querySelector('input[type="text"], input[name="username"], #signin-username'))`);
+      if (ready) break;
+      await delay(250);
+    }
 
-    await client.eval(`
-      (function() {
-        const userInput = document.getElementById('inputSignInUser');
-        const passInput = document.getElementById('inputSignInPass');
-        const form = document.getElementById('signInMainForm');
-        if (userInput && passInput && form) {
-          userInput.value = 'amigo';
-          passInput.value = '1234';
-          form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-        }
-      })()
-    `);
-    await delay(2000);
+    await client.eval(`(() => {
+      const inputs = Array.from(document.querySelectorAll('input'));
+      const u = inputs.find(i => i.type === 'text' || i.type === 'email');
+      const p = inputs.find(i => i.type === 'password');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(u, 'twoscan_owner');
+      u.dispatchEvent(new Event('input', { bubbles: true }));
+      setter.call(p, ${JSON.stringify(testPass)});
+      p.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('button[type="submit"]').click();
+    })()`);
+
+    for (let i = 0; i < 40; i++) {
+      const ready = await client.eval(`Boolean(document.getElementById('barcodeInput') && typeof window.processScannedBarcode === 'function')`);
+      if (ready) break;
+      await delay(250);
+    }
 
     const postLoginStatus = await client.eval(`
-      ({ href: location.href, title: document.title, hasBarcodeInput: Boolean(document.getElementById('barcodeInput')), signInDisplay: document.getElementById('viewSignIn')?.style.display })
+      ({ href: location.href, hasBarcodeInput: Boolean(document.getElementById('barcodeInput')), jur: window.state?.lotteryJurisdiction })
     `);
     console.log('Page status after login:', postLoginStatus);
+    assert.equal(postLoginStatus.jur, 'GA', 'Signed in to isolated GA store');
 
-    // Generate a fresh unique lottery barcode for testing
-    const uniqueBarcode = '9988' + Math.floor(100000 + Math.random() * 900000) + '0019';
+    const randPack = Math.floor(100000 + Math.random() * 900000);
+    const uniqueBarcode = `9988-${randPack}-0-019 (000)`;
     console.log(`Generated test barcode: ${uniqueBarcode}`);
 
     console.log('\n--- Step 2: First Scan (Must open Ticket Details modal to set name & price, single step, NOT box) ---');
@@ -154,7 +333,7 @@ async function main() {
     }
     console.log('  ✔ PASS: First scan opened single-step Ticket Details modal without asking for box.');
 
-    await delay(500);
+    await delay(300);
     await client.captureScreenshot('screenshot-scan1-opened-details-modal.png');
 
     console.log('\n--- Step 2b: Fill Name & Price, Click "Add to In-Stock" ---');
@@ -197,7 +376,7 @@ async function main() {
     }
     console.log('  ✔ PASS: Ticket successfully added to In-Stock inventory without asking for box.');
 
-    await delay(600);
+    await delay(400);
     await client.captureScreenshot('screenshot-ticket-saved-in-stock.png');
 
     console.log('\n--- Step 3: Second Scan (Must open Set in Box screen) ---');
@@ -225,16 +404,18 @@ async function main() {
     }
     console.log('  ✔ PASS: Second scan directly opened Set in Box screen for the in-stock ticket.');
 
-    await delay(600);
+    await delay(400);
     await client.captureScreenshot('screenshot-scan2-opened-setbox-modal.png');
 
-    console.log('\n--- Step 4: Pick Box #1 (Occupied) on Open Modal -> Trigger Conflict Dialog ---');
+    console.log('\n--- Step 4: Pick Box #1 (Occupied) on Open Modal -> Trigger Inline Conflict Card ---');
     await client.eval(`
       (function() {
         if (window.state && window.state.slots && window.state.slots[0]) {
           window.state.slots[0].status = 'ACTIVE';
           window.state.slots[0].gameName = '5X Money';
           window.state.slots[0].packNumber = '0670170';
+          window.state.slots[0].barcodePrefix = '1417';
+          window.state.slots[0].jurisdiction = 'GA';
           window.state.slots[0].currentTicket = 58;
           window.state.slots[0].price = 1;
         }
@@ -246,119 +427,148 @@ async function main() {
         document.getElementById('btnSetBoxConfirm')?.click();
       })()
     `);
-    await delay(800);
+    await delay(300);
 
-    const conflictOpened = await client.eval(`
-      Boolean(document.getElementById('boxOccupiedConflictModal')?.open)
-    `);
-    if (!conflictOpened) throw new Error('FAIL: Conflict modal did not open for occupied Box #1.');
-    console.log('  ✔ PASS: Box #1 conflict detected, conflict modal opened.');
+    const conflictCardState = await client.eval(`(() => {
+      const card = document.getElementById('setBoxConflictCard');
+      const legacyDlg = document.getElementById('boxOccupiedConflictModal');
+      return {
+        setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
+        inlineCardVisible: Boolean(card && getComputedStyle(card).display !== 'none'),
+        legacyModalClosed: !legacyDlg?.open
+      };
+    })()`);
+    if (!conflictCardState.setBoxOpen || !conflictCardState.inlineCardVisible || !conflictCardState.legacyModalClosed) {
+      throw new Error('FAIL: Inline conflict card did not open inside Set Box modal for occupied Box #1: ' + JSON.stringify(conflictCardState));
+    }
+    console.log('  ✔ PASS: Box #1 conflict detected, inline conflict card rendered inside #setBoxModal (legacy dialog stayed closed).');
 
-    // Check button styles and geometry
     const cardGeom = await client.eval(`
       (function() {
-        const btnEmpty = document.getElementById('btnConflictEmptyBox');
-        const btnReturn = document.getElementById('btnConflictReturnPack');
-        const emptyRect = btnEmpty.getBoundingClientRect();
+        const btnSold = document.getElementById('optConflictSoldOut');
+        const btnReturn = document.getElementById('optConflictReturned');
+        const btnChange = document.getElementById('optConflictChangeBox');
+        const soldRect = btnSold.getBoundingClientRect();
         const returnRect = btnReturn.getBoundingClientRect();
-        const emptyStyles = window.getComputedStyle(btnEmpty);
+        const changeRect = btnChange.getBoundingClientRect();
+        const soldStyles = window.getComputedStyle(btnSold);
         return {
-          emptyWidth: emptyRect.width,
-          emptyHeight: emptyRect.height,
-          emptyWhiteSpace: emptyStyles.whiteSpace,
-          emptyDisplay: emptyStyles.display,
+          soldWidth: soldRect.width,
+          soldHeight: soldRect.height,
+          soldWhiteSpace: soldStyles.whiteSpace,
           returnWidth: returnRect.width,
-          returnHeight: returnRect.height
+          returnHeight: returnRect.height,
+          changeWidth: changeRect.width,
+          changeHeight: changeRect.height
         };
       })()
     `);
 
-    console.log('Conflict button geometry & styles:', cardGeom);
-    if (cardGeom.emptyWhiteSpace === 'nowrap') {
-      throw new Error('FAIL: Button still has white-space: nowrap! Text will be truncated.');
+    console.log('Conflict option card geometry & styles:', cardGeom);
+    if (cardGeom.soldWhiteSpace === 'nowrap') {
+      throw new Error('FAIL: Option card still has white-space: nowrap! Text will be truncated.');
     }
-    console.log('  ✔ PASS: Choice cards have white-space: normal, full width, and proper card height.');
+    if (cardGeom.soldHeight <= 0 || cardGeom.returnHeight <= 0 || cardGeom.changeHeight <= 0) {
+      throw new Error('FAIL: One or more conflict option cards failed geometry check.');
+    }
+    console.log('  ✔ PASS: Choice cards have white-space: normal, full layout, and proper card height.');
 
     await client.captureScreenshot('screenshot-box-conflict-ui-fixed.png');
 
-    console.log('\n--- Step 5: Click "Move to Empty Box" & Verify Both Boxes Active ---');
+    console.log('\n--- Step 5: Pick Another Empty Box ("#optConflictChangeBox") & Verify Both Boxes Active ---');
     const moveResult = await client.eval(`
-      (function() {
-        const slot1Before = (window.state?.slots || []).find(s => Number(s.boxNumber) === 1);
-        const oldGame = slot1Before?.gameName;
-        const oldPack = slot1Before?.packNumber;
-
-        document.getElementById('btnConflictMoveEmptyBox')?.click();
+      (async function() {
+        document.getElementById('optConflictChangeBox')?.click();
+        await new Promise(r => setTimeout(r, 150));
+        const pill = document.querySelector('#setBoxEmptyBoxesPills .empty-box-pill');
+        const pickedBox = Number(pill?.dataset?.box || 2);
+        pill?.click();
+        await new Promise(r => setTimeout(r, 150));
+        document.getElementById('btnSetBoxConfirm')?.click();
+        await new Promise(r => setTimeout(r, 250));
+        document.getElementById('btnSetBoxSuccessDone')?.click();
+        await new Promise(r => setTimeout(r, 150));
 
         const slot1After = (window.state?.slots || []).find(s => Number(s.boxNumber) === 1);
-        const movedSlot = (window.state?.slots || []).find(s => Number(s.boxNumber) !== 1 && s.status === 'ACTIVE' && s.packNumber === oldPack);
+        const newSlot = (window.state?.slots || []).find(s => Number(s.boxNumber) === pickedBox);
         const inStockRemaining = (window.state?.inStockInventory || []).filter(p => p.gameName?.includes('Diamond Cash 500'));
 
         return {
-          oldGame,
-          oldPack,
+          pickedBox,
           box1Game: slot1After?.gameName,
+          box1Pack: slot1After?.packNumber,
           box1Status: slot1After?.status,
-          movedToBox: movedSlot?.boxNumber,
-          movedGame: movedSlot?.gameName,
-          movedStatus: movedSlot?.status,
+          newBoxGame: newSlot?.gameName,
+          newBoxStatus: newSlot?.status,
           inStockCount: inStockRemaining.length
         };
       })()
     `);
 
-    console.log('Post-move activation result:', moveResult);
-    if (!moveResult.box1Game?.includes('Diamond Cash 500')) {
-      throw new Error('FAIL: Box #1 was not activated with Diamond Cash 500! Found: ' + moveResult.box1Game);
+    console.log('Empty-box selection result:', moveResult);
+    if (!moveResult.newBoxGame?.includes('Diamond Cash 500') || moveResult.newBoxStatus !== 'ACTIVE') {
+      throw new Error('FAIL: Selected empty box was not activated with Diamond Cash 500! Found: ' + JSON.stringify(moveResult));
     }
-    if (!moveResult.movedToBox || !moveResult.movedGame?.includes('5X Money')) {
-      throw new Error('FAIL: Previous book 5X Money was not moved and activated in an empty box! Found: ' + JSON.stringify(moveResult));
+    if (moveResult.box1Status !== 'ACTIVE' || !moveResult.box1Game?.includes('5X Money')) {
+      throw new Error('FAIL: Original Box #1 book (5X Money) did not remain ACTIVE! Found: ' + JSON.stringify(moveResult));
     }
     if (moveResult.inStockCount !== 0) {
       throw new Error('FAIL: New ticket was not removed from inStockInventory after activation into box!');
     }
-    console.log(`  ✔ PASS: Old book (5X Money) successfully moved & activated into Box #${moveResult.movedToBox}! New ticket activated in Box #1!`);
+    console.log(`  ✔ PASS: Box #1 (5X Money) kept ACTIVE and Diamond Cash 500 activated in Box #${moveResult.pickedBox}!`);
 
-    await delay(600);
+    await delay(300);
     await client.captureScreenshot('screenshot-box-moved-and-activated.png');
 
-    console.log('\n--- Step 6: Test "Mark as Sold Out" Option on Conflicting Box ---');
-    // Scan a third ticket and assign to Box #1 again, this time choosing "Mark as Sold Out"
-    const thirdBarcode = '9977' + Math.floor(100000 + Math.random() * 900000) + '0019';
+    console.log('\n--- Step 6: Test "Mark as Sold Out" Option ("#optConflictSoldOut") on Conflicting Box #1 ---');
+    const randPack3 = Math.floor(100000 + Math.random() * 900000);
+    const thirdBarcode = `9977-${randPack3}-0-019 (000)`;
     const soldOutTest = await client.eval(`
-      (function() {
+      (async function() {
         const inp = document.getElementById('barcodeInput');
         const btn = document.getElementById('barcodeEnterBtn');
         inp.value = "${thirdBarcode}";
         btn.click();
+        await new Promise(r => setTimeout(r, 200));
+        const dOpen1 = Boolean(document.getElementById('setTicketDetailsModal')?.open);
 
-        // Step 1: Set details
         const nameInput = document.getElementById('setBoxGameNameInput');
         if (nameInput) {
           nameInput.value = 'Lotto Super 7';
           nameInput.dispatchEvent(new Event('input', { bubbles: true }));
         }
+        const pill5 = document.querySelector('.set-box-price-pill[data-price="5"]');
+        if (pill5) pill5.click();
         document.getElementById('btnTicketDetailsNext')?.click();
+        await new Promise(r => setTimeout(r, 250));
+        const dOpenAfterNext = Boolean(document.getElementById('setTicketDetailsModal')?.open);
 
-        // Scan again to open box modal
         inp.value = "${thirdBarcode}";
         btn.click();
+        await new Promise(r => setTimeout(r, 250));
+        const setBoxOpen2 = Boolean(document.getElementById('setBoxModal')?.open);
 
-        // Pick Box 1 (occupied by Diamond Cash 500)
         const boxInput = document.getElementById('setBoxNumberInput');
         if (boxInput) {
           boxInput.value = '1';
           boxInput.dispatchEvent(new Event('input', { bubbles: true }));
         }
-        document.getElementById('btnSetBoxConfirm')?.click();
+        await new Promise(r => setTimeout(r, 200));
 
-        // Click Mark as Sold Out
-        document.getElementById('btnConflictEmptyBox')?.click();
+        const conflictDisp = document.getElementById('setBoxConflictCard')?.style.display || '';
+        document.getElementById('optConflictSoldOut')?.click();
+        await new Promise(r => setTimeout(r, 200));
+        const btnTextBeforeConfirm = document.getElementById('btnSetBoxConfirm')?.textContent?.trim() || '';
+        document.getElementById('btnSetBoxConfirm')?.click();
+        await new Promise(r => setTimeout(r, 250));
+        document.getElementById('btnSetBoxSuccessDone')?.click();
+        await new Promise(r => setTimeout(r, 150));
 
         const slot1Final = (window.state?.slots || []).find(s => Number(s.boxNumber) === 1);
-        const soldOutRecords = (window.state?.soldOutThisShift || []).filter(so => so.gameName?.includes('Diamond Cash 500'));
+        const soldOutRecords = (window.state?.soldOutThisShift || []).filter(so => so.gameName?.includes('5X Money') && String(so.boxNumber) === '1');
 
         return {
+          diag: { dOpen1, dOpenAfterNext, setBoxOpen2, conflictDisp, btnTextBeforeConfirm, toast: document.querySelector('#toastContainer')?.innerText || '' },
           box1FinalGame: slot1Final?.gameName,
           box1FinalStatus: slot1Final?.status,
           hasSoldOutRecord: soldOutRecords.length > 0,
@@ -372,24 +582,24 @@ async function main() {
       throw new Error('FAIL: Box #1 was not activated with Lotto Super 7! Found: ' + soldOutTest.box1FinalGame);
     }
     if (!soldOutTest.hasSoldOutRecord) {
-      throw new Error('FAIL: Diamond Cash 500 was not recorded in state.soldOutThisShift after choosing Sold Out!');
+      throw new Error('FAIL: 5X Money was not recorded in state.soldOutThisShift after choosing Sold Out!');
     }
-    console.log('  ✔ PASS: Previous book successfully marked as Sold Out, and Box #1 activated with new ticket!');
+    console.log('  ✔ PASS: Previous Box #1 book (5X Money) marked Sold Out cleanly, and Box #1 activated with Lotto Super 7!');
 
-    await delay(600);
+    await delay(400);
     await client.captureScreenshot('screenshot-box-soldout-and-activated.png');
-
-    console.log('\n================================================================');
-    console.log(' ALL TESTS PASSED SUCCESSFULLY! (MOVE TO EMPTY BOX & SOLD OUT)');
-    console.log('================================================================\n');
 
     console.log('\n================================================================');
     console.log(' ALL TESTS PASSED SUCCESSFULLY! (6/6 ASSERTIONS VERIFIED)');
     console.log('================================================================\n');
 
   } finally {
-    try { chromeProc.kill(); } catch (_) {}
-    try { rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {}
+    try { client?.ws?.close(); } catch (_) {}
+    try { chromeProc?.kill('SIGKILL'); } catch (_) {}
+    try { vite?.kill('SIGKILL'); } catch (_) {}
+    try { backend?.kill('SIGKILL'); } catch (_) {}
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {}
+    try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch (_) {}
   }
 }
 

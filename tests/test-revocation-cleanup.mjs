@@ -5,10 +5,19 @@
 
 import assert from 'assert';
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 
+const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-rev-cleanup-'));
 process.env.NO_SERVER_LISTEN = 'true';
+process.env.IS_TEST_BACKEND = 'true';
+process.env.DATA_DIR = tempDataDir;
+process.env.DB_HOST = '127.0.0.1';
+process.env.DB_PORT = '59999';
+process.env.DB_NAME = 'jackpotlo_test';
 
-import {
+const {
   generateJWT,
   verifyJWT,
   getActiveAdminSessionAsync,
@@ -18,7 +27,7 @@ import {
   migrateCleanData,
   revokedAdminTokens,
   activeAdminSessions
-} from '../server.js';
+} = await import('../server.js');
 
 let passed = 0;
 let failed = 0;
@@ -300,6 +309,7 @@ console.log('\n====================================================');
 console.log(`   TEST RESULTS: Passed: ${passed}, Failed: ${failed}`);
 console.log('====================================================\n');
 
+try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch {}
 if (failed > 0) {
   process.exit(1);
 } else {

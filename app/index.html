@@ -1792,6 +1792,10 @@
           </div>
         </header>
 
+        <div id="posRetailerAuthBanner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px 0; padding: 10px 14px; border-radius: 10px; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; font-size: 0.86rem; font-weight: 600;">
+          <span id="posRetailerAuthBannerText">Lottery ticket sales are locked until Admin verifies Official Retailer Auth as VALID.</span>
+        </div>
+
         <!-- DASHBOARD CONTROL PANEL: 2-Row Left Column + LAST SCAN Card on Right -->
         <div class="dashboard-control-panel">
           <div class="control-left-column">
@@ -3682,6 +3686,14 @@
               </svg>
               <span>Daily report</span>
             </button>
+            <button type="button" class="btn-rpt-switch" id="histBtnPastDaysModal" title="Open Past Days reports">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polyline points="12 6 12 12 16 14"></polyline>
+              </svg>
+              <span>Past days</span>
+            </button>
           </div>
         </header>
 
@@ -3719,6 +3731,10 @@
               <button type="button" class="btn-daily-pill active" data-date="Today">Today</button>
             </div>
             <div class="daily-report-actions">
+              <button type="button" class="btn-daily-action" id="btnDailyRepViewFull"
+                title="View or correct full day report">
+                <span>View / Correct report</span>
+              </button>
               <button type="button" class="btn-daily-action btn-daily-print" id="btnDailyRepPrint"
                 title="Print daily report">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
@@ -4763,6 +4779,12 @@
         <div class="admin-review-app-details-col">
           <div id="adminAppModalContent" style="font-size: 0.88rem; line-height: 1.5;"></div>
           <div class="admin-form-group" style="margin-top: 14px;">
+            <label class="admin-form-label" for="adminAppStateSelect">Lottery State *</label>
+            <select id="adminAppStateSelect" class="admin-form-select" required>
+              <option value="">Select state…</option>
+            </select>
+          </div>
+          <div class="admin-form-group" style="margin-top: 14px;">
             <label class="admin-form-label" for="adminAppNotesInput">Review Decision Notes / Request Details</label>
             <textarea id="adminAppNotesInput" class="admin-form-input" rows="3"
               placeholder="Enter verification notes, missing document requests, or rejection reason..."></textarea>
@@ -4772,6 +4794,9 @@
             <input type="checkbox" id="adminAppVerifyRetailerValid">
             <span>Official Lottery Retailer Authorization Verified (VALID for this store location)</span>
           </label>
+          <div id="adminAppRetailerAuthNote" style="font-size: 0.78rem; color: #f59e0b; margin-top: 4px; font-weight: 600;">
+            Store cannot sell lottery until Retailer Auth is VALID.
+          </div>
         </div>
         <div class="admin-review-app-doc-col">
           <div id="adminAppLicenseSwitcher" class="admin-license-switcher"></div>
@@ -5035,10 +5060,18 @@
 
       <div style="font-size: 0.84rem; font-weight: 700; color: var(--admin-heading-color); margin-bottom: 8px;">2.
         Business Details, Credentials &amp; Retailer Documents</div>
-      <div class="admin-form-group">
-        <label class="admin-form-label" for="appInputStoreName">Store / Business Name *</label>
-        <input type="text" id="appInputStoreName" class="admin-form-input" placeholder="e.g. Quick Stop Food Mart"
-          required>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <div class="admin-form-group">
+          <label class="admin-form-label" for="appInputStoreName">Store / Business Name *</label>
+          <input type="text" id="appInputStoreName" class="admin-form-input" placeholder="e.g. Quick Stop Food Mart"
+            required>
+        </div>
+        <div class="admin-form-group">
+          <label class="admin-form-label" for="appInputLotteryState">Lottery State *</label>
+          <select id="appInputLotteryState" class="admin-form-input" required>
+            <option value="">Select your state…</option>
+          </select>
+        </div>
       </div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
         <div class="admin-form-group">
@@ -7006,8 +7039,11 @@
         <!-- Modal Footer Actions (All 4 States) -->
         <div class="setbox-modal-footer">
           <div id="setBoxFooterNormal"
-            style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 12px;">
-            <button type="button" class="setbox-btn-not-in-box" id="btnSetBoxNotInBox">Not in box</button>
+            style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <button type="button" class="setbox-btn-full-book" id="btnSetBoxFullBookSale">
+              <span class="fbs-title">Not in box</span>
+              <span class="fbs-sub" id="btnSetBoxFullBookMeta">300 tickets &middot; $300</span>
+            </button>
             <button type="button" class="setbox-btn-action-primary" id="btnSetBoxConfirm">+ Add to box 14</button>
           </div>
           <div id="setBoxFooterSuccess"
@@ -8676,6 +8712,9 @@
           <button type="button" class="dr-zoom-btn" id="drFloatZoomInBtn" title="Zoom In">+</button>
           <button type="button" class="dr-zoom-btn" id="drFloatFitBtn" title="Fit to Page">⛶</button>
         </div>
+        <button type="button" class="dr-header-btn" id="drModalCorrectBtn" title="Correct this report" style="display:none;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-weight:700;">
+          ✏️ Correct
+        </button>
         <button type="button" class="dr-header-btn new-shift" id="drReportStartNewShiftBtn" title="Start New Shift">
           <span>✨</span> Start New Shift
         </button>
@@ -9844,6 +9883,23 @@
             Add to inventory
           </button>
         </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: SC Ambiguous Ticket Position Selector -->
+  <dialog id="scTicketChoiceModal" class="modal-ticket-details" style="max-width:420px;border-radius:16px;padding:0;border:1px solid #cbd5e1;">
+    <div style="padding:20px 22px;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:8px;">
+        <h3 style="margin:0;font-size:1.05rem;font-weight:700;color:#0f172a;">Which ticket number is on the ticket?</h3>
+        <button type="button" id="closeScTicketChoiceBtn" aria-label="Close" style="background:none;border:none;font-size:1.3rem;cursor:pointer;color:#64748b;line-height:1;">&times;</button>
+      </div>
+      <p id="scTicketChoiceSubtitle" style="margin:0 0 14px;font-size:0.86rem;color:#475569;">
+        Tap the 3-digit ticket number printed on the ticket:
+      </p>
+      <div id="scTicketChoiceButtons" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;"></div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn" id="btnCancelScTicketChoice" style="padding:8px 16px;">Cancel</button>
       </div>
     </div>
   </dialog>

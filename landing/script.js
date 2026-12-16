@@ -454,35 +454,36 @@ function initSubscriptionFlow() {
     });
   }
 
-  function applyPosLinks(baseUrl) {
+  function applyPosLinks(baseUrl, signInUrlOverride) {
     posPortalUrl = baseUrl;
-    const signInUrl = `${baseUrl}?signin=1`;
+    const signInUrl = signInUrlOverride || `${baseUrl}?signin=1`;
     document.querySelectorAll(".js-open-pos-signin").forEach((el) => {
       if (el.tagName === "A") el.setAttribute("href", signInUrl);
     });
     if (launchPosBtn) launchPosBtn.setAttribute("href", baseUrl);
   }
 
-  // Detect whether root "/" serves the POS app (Vite/Netlify) or API JSON (Express), with localhost fallback
+  // Detect whether /app/ serves the POS (React /signin + /app/) or legacy root "/" serves POS
   if (window.location.protocol === "file:") {
-    applyPosLinks("http://localhost:3001/pos");
+    applyPosLinks("http://localhost:3001/app/", "http://localhost:3001/signin");
   } else {
-    applyPosLinks("/pos");
-    fetch("/")
+    applyPosLinks("/app/", "/signin");
+    fetch("/app/index.html")
       .then(async (res) => {
         const ct = res.headers.get("content-type") || "";
-        if (ct.includes("text/html")) {
-          const html = await res.text();
+        if (res.ok && ct.includes("text/html")) {
+          applyPosLinks("/app/", "/signin");
+          return;
+        }
+        const rootRes = await fetch("/");
+        const rootCt = rootRes.headers.get("content-type") || "";
+        if (rootCt.includes("text/html")) {
+          const html = await rootRes.text();
           if (html.includes("viewSignIn")) {
             applyPosLinks("/");
             return;
           }
-          if (["localhost", "127.0.0.1"].includes(window.location.hostname) && window.location.port !== "3001") {
-            applyPosLinks("http://localhost:3001/pos");
-            return;
-          }
         }
-        applyPosLinks("/pos");
       })
       .catch(() => {});
   }
@@ -598,7 +599,7 @@ function initSubscriptionFlow() {
     const signInEl = e.target.closest(".js-open-pos-signin");
     if (signInEl) {
       e.preventDefault();
-      window.location.href = `${posPortalUrl}?signin=1`;
+      window.location.href = signInEl.getAttribute("href") || "/signin";
     }
   });
 
@@ -636,9 +637,14 @@ function initSubscriptionFlow() {
       retailerNumber: data.retailerNumber || "",
       activeView: "pos",
       isAdmin: false,
+      isStoreOwner: Boolean(data.user?.isStoreOwner ?? true),
       role: data.user?.role || "Owner",
       adminToken: "",
       storeToken: data.token,
+      lotteryJurisdiction: data.lotteryJurisdiction ?? null,
+      lotteryState: data.lotteryState ?? null,
+      lotteryFormat: data.lotteryFormat || null,
+      jurisdictionConfigured: Boolean(data.lotteryJurisdiction),
       ...statuses,
       loginAt: new Date().toISOString()
     });
@@ -664,6 +670,7 @@ function initSubscriptionFlow() {
       applicantEmail: document.getElementById("sub-email")?.value.trim() || "",
       applicantPhone: document.getElementById("sub-phone")?.value.trim() || "",
       address: document.getElementById("sub-address")?.value.trim() || "",
+      lotteryState: document.getElementById("sub-lottery-state")?.value.trim() || "",
       username: document.getElementById("sub-username")?.value.trim() || "",
       lotteryRetailerId: document.getElementById("sub-retailer-id")?.value.trim() || "",
       businessTaxId: document.getElementById("sub-tax-id")?.value.trim() || "",
@@ -681,6 +688,7 @@ function initSubscriptionFlow() {
       "sub-email": draft.applicantEmail,
       "sub-phone": draft.applicantPhone,
       "sub-address": draft.address,
+      "sub-lottery-state": draft.lotteryState,
       "sub-username": draft.username,
       "sub-retailer-id": draft.lotteryRetailerId,
       "sub-tax-id": draft.businessTaxId,
@@ -739,6 +747,7 @@ function initSubscriptionFlow() {
       { id: "sub-email", label: "Business Email", check: (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()), msg: "Enter a valid business email address." },
       { id: "sub-phone", label: "Phone Number", check: (v) => Boolean(v.trim()), msg: "Phone Number is required." },
       { id: "sub-address", label: "Physical Store Street Address", check: (v) => Boolean(v.trim()), msg: "Physical Store Street Address is required." },
+      { id: "sub-lottery-state", label: "Lottery State", check: (v) => Boolean(v.trim()), msg: "Please choose the state your store sells lottery in." },
       { id: "sub-username", label: "POS Login ID / Username", check: (v) => v.trim().length >= 3, msg: "POS Login ID is required (min 3 characters)." },
       { id: "sub-password", label: "POS Login Password", check: (v) => v.length >= 4, msg: "POS Login Password is required (min 4 characters)." }
     ];
@@ -799,6 +808,22 @@ function initSubscriptionFlow() {
 
   // Surface gateway status notice cleanly inside modal if Stripe keys aren't active
   const gatewayWarnEl = document.getElementById("sub-gateway-warning");
+  const stateSelectEl = document.getElementById("sub-lottery-state");
+  if (stateSelectEl) {
+    apiFetch("/api/lottery-states")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const list = Array.isArray(d?.states) ? d.states : [];
+        const savedDraftVal = (() => {
+          try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || "null")?.lotteryState || ""; } catch (_) { return ""; }
+        })();
+        const currentVal = stateSelectEl.value || savedDraftVal || "";
+        stateSelectEl.innerHTML = `<option value="">Select your state…</option>` +
+          list.map((s) => `<option value="${String(s.code || "").replace(/"/g, "&quot;")}">${String(s.name || s.code)} (${String(s.code)})</option>`).join("");
+        if (currentVal && list.some((s) => s.code === currentVal)) stateSelectEl.value = currentVal;
+      })
+      .catch(() => {});
+  }
   apiFetch("/api/payments/config")
     .then((r) => (r.ok ? r.json() : null))
     .then((cfg) => {

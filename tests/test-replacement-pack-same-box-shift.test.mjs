@@ -56,15 +56,16 @@ function runUnitScenarioChecks() {
 
   for (const cfg of [
     { jur: 'GA', gameId: '1917', prefix: '1917', name: 'Test 1917 GA', packA: '0037510', packB: '0037511', chkA: '0', chkB: '1', isCd: false, closeB: 2, expRemB: 28 },
-    { jur: 'SC', gameId: 'sc1689', prefix: '1689', name: 'Cash Money SC', packA: '149582', packB: '149583', chkA: '4', chkB: '6', isCd: true, closeB: 27, expRemB: 28 }
+    { jur: 'SC', gameId: 'sc1689', prefix: '1689', name: 'Cash Money SC', packA: '149582', packB: '149583', chkA: '4', chkB: '6', isCd: false, closeB: 2, expRemB: 28 },
+    { jur: 'ZZ', gameId: 'zz1689', prefix: '1689', name: 'Desc Pack ZZ', packA: '149582', packB: '149583', chkA: '4', chkB: '6', isCd: true, stateConfig: { code: 'ZZ', numberingDirection: 'DESC' }, closeB: 27, expRemB: 28 }
   ]) {
-    // 1. Pack A sold out (30 tickets, $300) — including countdownSteppedDown at 29th ticket before SOLD_OUT
+    // 1. Fictional DESC state (ZZ) 29th countdown ticket reached #000 counts 29 sold
     if (cfg.isCd) {
       const midCountdown29 = {
-        boxNumber: 1, packSize: 30, price: 10, startTicket: 0, currentTicket: 0,
+        boxNumber: 1, jurisdiction: cfg.jur, stateConfig: cfg.stateConfig, packSize: 30, price: 10, startTicket: 0, currentTicket: 0,
         isCountdown: true, countdownSteppedDown: true, status: 'ACTIVE'
       };
-      assert.equal(calculateSlotSoldTickets(midCountdown29), 29, 'SC 29th countdown ticket reached #000 counts 29 sold');
+      assert.equal(calculateSlotSoldTickets(midCountdown29), 29, `${cfg.jur} 29th countdown ticket reached #000 counts 29 sold`);
       assert.equal(calculateSlotRemainingTickets(midCountdown29), 1);
     }
 
@@ -78,6 +79,7 @@ function runUnitScenarioChecks() {
       checkDigit: cfg.chkA,
       packCombined: cfg.jur === 'SC' ? `${cfg.packA}-${cfg.chkA}` : cfg.packA,
       jurisdiction: cfg.jur,
+      ...(cfg.stateConfig ? { stateConfig: cfg.stateConfig } : {}),
       price: 10,
       packSize: 30,
       isCountdown: cfg.isCd,
@@ -99,6 +101,7 @@ function runUnitScenarioChecks() {
       checkDigit: cfg.chkB,
       packCombined: cfg.jur === 'SC' ? `${cfg.packB}-${cfg.chkB}` : cfg.packB,
       jurisdiction: cfg.jur,
+      ...(cfg.stateConfig ? { stateConfig: cfg.stateConfig } : {}),
       price: 10,
       packSize: 30,
       isCountdown: cfg.isCd,
@@ -408,11 +411,11 @@ async function runChromeE2E() {
       })()`);
 
       assert.equal(sellARes.at29.sold, 29, `${jur} Pack A at 29th sale counts 29 sold (got ${sellARes.at29.sold})`);
-      assert.equal(sellARes.after30.status, 'SOLD_OUT', `${jur} Pack A reached SOLD_OUT`);
-      assert.equal(sellARes.after30.sold, 30, `${jur} Pack A SOLD_OUT counts 30 sold (got ${sellARes.after30.sold})`);
-      assert.equal(sellARes.soLen, 1, `${jur} soldOutThisShift has exactly 1 record (no duplicate from explicit Mark Sold Out)`);
+      assert.equal(sellARes.after30.status, 'EMPTY', `${jur} Box 1 rack slot cleared to EMPTY after Pack A SOLD_OUT`);
+      assert.equal(sellARes.soLen, 1, `${jur} soldOutThisShift has exactly 1 record (no duplicate)`);
       assert.equal(sellARes.so0.ticketsSold, 30, `${jur} Pack A recorded 30 tickets in soldOutThisShift`);
       assert.equal(sellARes.so0.salesAmount, 300, `${jur} Pack A recorded $300 in soldOutThisShift`);
+      assert.equal(sellARes.so0.isSoldOut, true, `${jur} Pack A marked SOLD_OUT inside soldOutThisShift`);
 
       // Step 4: Receive physical Pack B into Safe via Receive Packs view & Assign Pack B to Box 1 via Inventory detail modal
       const assignBRes = await evalJs(`(() => {
@@ -483,7 +486,8 @@ async function runChromeE2E() {
       })()`);
 
       assert.equal(sellBRes.b1Sold, 2, `${jur} Pack B counts 2 tickets sold (got ${sellBRes.b1Sold})`);
-      assert.equal(sellBRes.b1Start, 0, `${jur} Pack B keeps opening 0`);
+      // Under owner count-up rule (GA/SC packs open at 001 unless explicit SCANNED_000), In-Stock assignment opens at ticket 1
+      assert.equal(sellBRes.b1Start, 1, `${jur} Pack B opens at 001 (1)`);
       assert.equal(sellBRes.soLen, 1);
       assert.equal(sellBRes.so0Amt, 300);
 
@@ -627,8 +631,8 @@ async function runChromeE2E() {
       chkA: '0',
       packB: '0037511',
       chkB: '1',
-      barcodeBReceive: '1917-0037511-000',
-      barcodeBEndShift: '1917-0037511-002',
+      barcodeBReceive: '1917-0037511-001',
+      barcodeBEndShift: '1917-0037511-003',
       isCd: false
     });
 
@@ -643,9 +647,9 @@ async function runChromeE2E() {
       chkA: '4',
       packB: '149583',
       chkB: '6',
-      barcodeBReceive: '1689-149583-6-029',
-      barcodeBEndShift: '1689-149583-6-027',
-      isCd: true
+      barcodeBReceive: '1689-149583-6-001',
+      barcodeBEndShift: '1689-149583-6-003',
+      isCd: false
     });
   } finally {
     try { ws?.close(); } catch {}

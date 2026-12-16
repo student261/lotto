@@ -560,8 +560,13 @@ export function getCorrectionsForDate(state = null, targetDate = null) {
 }
 
 function matchReportLineForCorrection(boxes = [], corr = {}) {
-  const boxNum = Number(corr.boxNumber ?? corr.box ?? 0);
-  const matches = (boxes || []).filter(b => b && !b.isEmpty && Number(b.boxNumber ?? b.box) === boxNum);
+  const isCorrFullBook = Boolean(corr.isFullBookSale || String(corr.boxNumber ?? corr.box ?? '').trim() === '—');
+  const boxNum = isCorrFullBook ? null : Number(corr.boxNumber ?? corr.box ?? 0);
+  const matches = (boxes || []).filter(b => {
+    if (!b || b.isEmpty) return false;
+    if (isCorrFullBook || b.isFullBookSale) return isCorrFullBook && Boolean(b.isFullBookSale);
+    return Number(b.boxNumber ?? b.box) === boxNum;
+  });
   if (matches.length === 0) return null;
   const candPacks = [corr.origPackNumber, corr.original?.packNumber, corr.packNumber, corr.newPackNumber]
     .map(v => String(v || '').trim())
@@ -844,15 +849,20 @@ export function applyCorrectionsToShiftRows(rows = [], state = null, targetDate 
   const corrs = getCorrectionsForDate(state, targetDate);
   if (!Array.isArray(rows) || corrs.length === 0) return rows;
   return rows.map(row => {
-    const corr = corrs.find(c =>
-      Number(c.boxNumber ?? c.box) === Number(row.boxNumber ?? row.box) &&
-      (
+    const corr = corrs.find(c => {
+      const isCorrFullBook = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
+      if (isCorrFullBook || row.isFullBookSale || String(row.boxNumber ?? row.box ?? '').trim() === '—') {
+        if (!isCorrFullBook || (!row.isFullBookSale && String(row.boxNumber ?? row.box ?? '').trim() !== '—')) return false;
+      } else if (Number(c.boxNumber ?? c.box) !== Number(row.boxNumber ?? row.box)) {
+        return false;
+      }
+      return (
         (!c.origPackNumber && !c.packNumber) ||
         !row.packNumber ||
         isPackNumberMatch(row.packNumber, c.origPackNumber || c.packNumber) ||
         isPackNumberMatch(row.packNumber, c.newPackNumber || c.packNumber)
-      )
-    );
+      );
+    });
     if (!corr) return row;
     const origSnap = corr.original || { open: row.startTicket, close: row.closeTicket, sold: row.sold, amount: row.amount };
     const nextPack = corr.newPackNumber ?? corr.packNumber ?? row.packNumber;
@@ -999,11 +1009,11 @@ function buildReportFinancialSummary({
         : endingCount));
 
   const soldOutItems = (genuineSoldOuts || []).map(so => ({
-    box: so.boxNumber || '',
+    box: so.boxNumber || '—',
     packNumber: so.packNumber || '',
     barcodePrefix: so.barcodePrefix || '',
     price: so.price || 0,
-    name: so.gameName || 'Scratch-off',
+    name: so.isFullBookSale ? `${so.gameName || 'Scratch-off'} (Full book sale)` : (so.gameName || 'Scratch-off'),
     jurisdiction: so.jurisdiction || effJur || null
   }));
 
@@ -1095,6 +1105,56 @@ function computeSameDaySoldOutLifecycle(record, shiftsList, boxNum, state, engin
       ? record.currentTicket
       : (resolvedCountdown ? 0 : ((record.startTicket || 0) + baseSoldRaw)));
   return { sold: totalPackSold, total: sTotal, price, openPos, closePos, packSize, isCountdown: resolvedCountdown };
+}
+
+function appendDayReportFullBookSales(dedupedList, boxes, priceMap, state, eng, jur) {
+  let addedTickets = 0;
+  let addedSales = 0;
+  const fbsList = (dedupedList || []).filter(so => so && so.isFullBookSale);
+  for (const sp of fbsList) {
+    const packSize = Number(resolvePackSizeForRecord(sp, state?.customGames, jur) || 100);
+    const openPos = sp.startTicket ?? 0;
+    const closePos = sp.closeTicket ?? packSize;
+    const countUpCtx = {
+      jurisdiction: jur || eng?.jurisdiction || state?.lotteryJurisdiction,
+      ...(eng?.stateCode ? { stateCode: eng.stateCode } : {}),
+      ...(eng?.numberingDirection ? { numberingDirection: eng.numberingDirection } : {}),
+      ...(eng?.stateConfig || state?.stateConfig ? { stateConfig: eng?.stateConfig || state?.stateConfig } : {})
+    };
+    const isCd = isCountUpOnly(sp, countUpCtx) ? false : sp.isCountdown;
+    const sold = calculateSoldOutRecordTickets({ ...sp, ...(typeof isCd === 'boolean' ? { isCountdown: isCd } : {}) }, state);
+    const price = Number(sp.price) || 1;
+    const total = Number(calculateSoldOutRecordSalesAmount(sp) || (sold * price));
+    addedTickets += sold;
+    addedSales += total;
+
+    const pEntry = priceMap.get(price) || { count: 0, total: 0 };
+    pEntry.count += sold;
+    pEntry.total += total;
+    priceMap.set(price, pEntry);
+
+    const gTitle = sp.gameName || 'Scratch-off';
+    boxes.push({
+      box: '—',
+      pack: sp.packNumber,
+      gameNumber: sp.barcodePrefix || '',
+      game: gTitle,
+      name: gTitle,
+      open: String(openPos).padStart(3, '0'),
+      close: String(closePos).padStart(3, '0'),
+      sold,
+      soldLabel: `Full book sale · ${sold} ${sold === 1 ? 'ticket' : 'tickets'}`,
+      highlight: 'red',
+      price,
+      total,
+      packSize,
+      ...(isCountUpOnly(sp, countUpCtx) ? { isCountdown: false } : (typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : {})),
+      isSoldOut: true,
+      isFullBookSale: true,
+      isReturned: false
+    });
+  }
+  return { addedTickets, addedSales };
 }
 
 export function getScreenDayReportData(state, options = {}) {
@@ -1430,7 +1490,7 @@ function computeScreenDayReportData(state, options = {}) {
       const genuineSoldOuts = dedupedOnDate.filter(isTrueSoldOutRecord);
       const returnedRecords = dedupedOnDate.filter(sp => sp && sp.isReturned);
       let soldOutCount = genuineSoldOuts.length;
-      let soldOutBox = genuineSoldOuts.length > 0 ? `Box ${genuineSoldOuts[0].boxNumber || ''}` : '-';
+      let soldOutBox = genuineSoldOuts.length > 0 ? (genuineSoldOuts[0].boxNumber ? `Box ${genuineSoldOuts[0].boxNumber}` : 'Full book sale') : '-';
       const returnedCount = returnedRecords.length;
 
       // Calculate max box from store config + any snapshot/sold-out box
@@ -1445,7 +1505,7 @@ function computeScreenDayReportData(state, options = {}) {
       });
 
       for (let b = 1; b <= maxBox; b++) {
-        const soldPacks = dedupedOnDate.filter(so => Number(so.boxNumber) === b);
+        const soldPacks = dedupedOnDate.filter(so => !so.isFullBookSale && Number(so.boxNumber) === b);
         let boxHasRows = false;
 
         // 1. Sold-out / returned packs in this box on this date (include prior same-day shift active sales before sellout)
@@ -1631,6 +1691,10 @@ function computeScreenDayReportData(state, options = {}) {
           });
         }
       }
+
+      const fbsHistTotals = appendDayReportFullBookSales(dedupedOnDate, boxes, priceMap, state, histEng, histJur);
+      totalTickets += fbsHistTotals.addedTickets;
+      totalInstantSales += fbsHistTotals.addedSales;
 
       const priceBreakdown = Array.from(priceMap.entries())
         .map(([price, data]) => ({ price, count: data.count, total: data.total }))
@@ -1836,14 +1900,14 @@ function computeScreenDayReportData(state, options = {}) {
   const genuineSoldOuts = dedupedToday.filter(isTrueSoldOutRecord);
   const returnedRecords = dedupedToday.filter(sp => sp && sp.isReturned);
   let soldOutCount = genuineSoldOuts.length;
-  let soldOutBox = genuineSoldOuts.length > 0 ? `Box ${genuineSoldOuts[0].boxNumber || ''}` : '-';
+  let soldOutBox = genuineSoldOuts.length > 0 ? (genuineSoldOuts[0].boxNumber ? `Box ${genuineSoldOuts[0].boxNumber}` : 'Full book sale') : '-';
   const returnedCount = returnedRecords.length;
 
   const maxBox = Math.max(getConfiguredTotalBoxes(state), ...(state.slots || []).map(s => s.boxNumber || 0));
 
   for (let b = 1; b <= maxBox; b++) {
     const slot = (state.slots || []).find(s => Number(s.boxNumber) === b);
-    const soldPacks = dedupedToday.filter(so => Number(so.boxNumber) === b);
+    const soldPacks = dedupedToday.filter(so => !so.isFullBookSale && Number(so.boxNumber) === b);
     let boxHasRows = false;
 
     // 1. Include any packs that sold out or were returned in this box today (include prior same-day shift active sales before sellout)
@@ -2028,6 +2092,10 @@ function computeScreenDayReportData(state, options = {}) {
       });
     }
   }
+
+  const fbsLiveTotals = appendDayReportFullBookSales(dedupedToday, boxes, priceMap, state, reportEng, reportJur);
+  totalTickets += fbsLiveTotals.addedTickets;
+  totalInstantSales += fbsLiveTotals.addedSales;
 
   // Price breakdown sorted by price ascending
   const priceBreakdown = Array.from(priceMap.entries())

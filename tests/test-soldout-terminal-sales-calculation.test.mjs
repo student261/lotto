@@ -59,9 +59,10 @@ async function waitForHttp(url, timeoutMs = 15000) {
 function runUnitTests() {
   console.log('=== PART A: UNIT & AGGREGATION CHECKS (GA + SC) ===');
 
-  // 1. Confirmed 30-ticket SOLD_OUT terminal rule (SC countdown & GA ascending)
-  for (const dirLabel of ['SC_COUNTDOWN', 'GA_ASCENDING']) {
-    const isCd = dirLabel === 'SC_COUNTDOWN';
+  // 1. Confirmed 30-ticket SOLD_OUT terminal rule (GA & SC count-up + fictional DESC state ZZ countdown)
+  for (const dirLabel of ['ZZ_COUNTDOWN', 'SC_ASCENDING', 'GA_ASCENDING']) {
+    const isCd = dirLabel === 'ZZ_COUNTDOWN';
+    const jurCode = dirLabel === 'ZZ_COUNTDOWN' ? 'ZZ' : (dirLabel === 'SC_ASCENDING' ? 'SC' : 'GA');
     const mk = (open, close = 30, extra = {}) => ({
       boxNumber: 1,
       packSize: 30,
@@ -72,7 +73,8 @@ function runUnitTests() {
       status: 'SOLD_OUT',
       isSoldOut: true,
       isCountdown: isCd,
-      jurisdiction: isCd ? 'SC' : 'GA',
+      jurisdiction: jurCode,
+      ...(isCd ? { stateConfig: { code: 'ZZ', numberingDirection: 'DESC' } } : {}),
       ...extra
     });
 
@@ -128,21 +130,22 @@ function runUnitTests() {
     startTicket: 29, currentTicket: 29, ticketsSold: 0, endShiftResolution: 'CARRY_FORWARD'
   }), 0);
 
-  // 6. Stale persisted countdown SOLD_OUT healing (Screenshot 1 & 2 exact scenarios) + non-countdown preservation
+  // 6. Stale persisted countdown SOLD_OUT healing (fictional DESC state ZZ) + count-up GA/SC & non-countdown preservation
   const nowIso = new Date().toISOString();
-  const staleScShot1 = {
-    boxNumber: 1, gameId: 'sc1689', gameName: '#1689 Cash Money', packNumber: '149582',
-    price: 10, packSize: 30, jurisdiction: 'SC', isCountdown: true,
+  const zzStateCfg = { code: 'ZZ', numberingDirection: 'DESC' };
+  const staleDescShot1 = {
+    boxNumber: 1, gameId: 'zz1689', gameName: '#1689 Cash Money', packNumber: '149582',
+    price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzStateCfg, isCountdown: true,
     startTicket: 23, closeTicket: 30, ticketsSold: 24, salesAmount: 240, isSoldOut: true
   };
-  const staleGaShot2 = {
-    boxNumber: 1, gameId: '1713', gameName: '#1713 10 Times Lucky', packNumber: '027003',
-    price: 10, packSize: 30, jurisdiction: 'GA', isCountdown: true,
+  const staleDescShot2 = {
+    boxNumber: 1, gameId: 'zz1713', gameName: '#1713 10 Times Lucky', packNumber: '027003',
+    price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzStateCfg, isCountdown: true,
     startTicket: 29, closeTicket: 30, ticketsSold: 30, salesAmount: 300, isSoldOut: true
   };
   const staleFullShot = {
-    boxNumber: 4, gameId: '1689', gameName: 'Cash Money', packNumber: '000001',
-    price: 10, packSize: 30, jurisdiction: 'SC', isCountdown: true,
+    boxNumber: 4, gameId: 'zz1689', gameName: 'Cash Money', packNumber: '000001',
+    price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzStateCfg, isCountdown: true,
     startTicket: 0, closeTicket: 30, ticketsSold: 1, salesAmount: 10, isSoldOut: true
   };
   const legacyNonCountdown = {
@@ -150,18 +153,19 @@ function runUnitTests() {
     price: 1, packSize: 100, startTicket: 35, closeTicket: 100, ticketsSold: 65, salesAmount: 65, isSoldOut: true
   };
 
-  assert.equal(isStaleCountdownTerminalSoldOutRecord(staleScShot1), true);
-  assert.equal(isStaleCountdownTerminalSoldOutRecord(staleGaShot2), true);
+  assert.equal(isStaleCountdownTerminalSoldOutRecord(staleDescShot1), true);
+  assert.equal(isStaleCountdownTerminalSoldOutRecord(staleDescShot2), true);
   assert.equal(isStaleCountdownTerminalSoldOutRecord(staleFullShot), true);
+  assert.equal(isStaleCountdownTerminalSoldOutRecord({ ...staleDescShot1, jurisdiction: 'SC', stateConfig: null }), false, 'SC count-up never uses countdown healing');
   assert.equal(isStaleCountdownTerminalSoldOutRecord(legacyNonCountdown), false);
 
-  assert.equal(calculateSoldOutRecordTickets(staleScShot1), 8);
-  assert.equal(calculateSoldOutRecordSalesAmount(staleScShot1), 80);
-  assert.equal(computeReportBoxSoldCount(staleScShot1), 8);
+  assert.equal(calculateSoldOutRecordTickets(staleDescShot1), 8);
+  assert.equal(calculateSoldOutRecordSalesAmount(staleDescShot1), 80);
+  assert.equal(computeReportBoxSoldCount(staleDescShot1), 8);
 
-  assert.equal(calculateSoldOutRecordTickets(staleGaShot2), 2);
-  assert.equal(calculateSoldOutRecordSalesAmount(staleGaShot2), 20);
-  assert.equal(computeReportBoxSoldCount(staleGaShot2), 2);
+  assert.equal(calculateSoldOutRecordTickets(staleDescShot2), 2);
+  assert.equal(calculateSoldOutRecordSalesAmount(staleDescShot2), 20);
+  assert.equal(computeReportBoxSoldCount(staleDescShot2), 2);
 
   assert.equal(calculateSoldOutRecordTickets(staleFullShot), 30);
   assert.equal(calculateSoldOutRecordSalesAmount(staleFullShot), 300);
@@ -175,8 +179,8 @@ function runUnitTests() {
     endedAt: nowIso,
     totalTicketsSold: 24,
     totalSalesRevenue: 240,
-    slotsSnapshot: [{ ...staleScShot1, status: 'SOLD_OUT', currentTicket: 30 }],
-    soldOutSnapshot: [staleScShot1]
+    slotsSnapshot: [{ ...staleDescShot1, status: 'SOLD_OUT', currentTicket: 30 }],
+    soldOutSnapshot: [staleDescShot1]
   };
   const histShift2 = {
     shiftNumber: 7,
@@ -185,38 +189,39 @@ function runUnitTests() {
     totalTicketsSold: 30,
     totalSalesRevenue: 300,
     slotsSnapshot: [
-      { ...staleGaShot2, status: 'SOLD_OUT', currentTicket: 30 },
+      { ...staleDescShot2, status: 'SOLD_OUT', currentTicket: 30 },
       { boxNumber: 2, status: 'ACTIVE', packNumber: '026992', price: 10, packSize: 30, startTicket: 0, currentTicket: 0, ticketsSold: 0, scannedInEndShift: false, declaredOutThere: true },
       { boxNumber: 3, status: 'ACTIVE', packNumber: '063046', price: 10, packSize: 30, startTicket: 29, currentTicket: 29, ticketsSold: 0, scannedInEndShift: false, declaredOutThere: true }
     ],
-    soldOutSnapshot: [staleGaShot2]
+    soldOutSnapshot: [staleDescShot2]
   };
 
   assert.deepEqual(resolveHistoricalShiftTotals(histShift1), { tickets: 8, sales: 80 });
   assert.deepEqual(resolveHistoricalShiftTotals(histShift2), { tickets: 2, sales: 20 });
 
-  const srvPayload1 = buildShiftReportPersistencePayload(histShift1, 'store_sc_test', 'SC');
+  const srvPayload1 = buildShiftReportPersistencePayload(histShift1, 'store_zz_test', 'ZZ');
   assert.equal(srvPayload1.totalTicketsSold, 8);
   assert.equal(srvPayload1.totalSalesRevenue, 80);
 
-  const srvPayload2 = buildShiftReportPersistencePayload(histShift2, 'store_ga_test', 'GA');
+  const srvPayload2 = buildShiftReportPersistencePayload(histShift2, 'store_zz_test', 'ZZ');
   assert.equal(srvPayload2.totalTicketsSold, 2);
   assert.equal(srvPayload2.totalSalesRevenue, 20);
 
-  const mockScState = {
-    storeId: 'store_sc_test',
-    storeName: 'AMIGO STORE SC',
-    lotteryJurisdiction: 'SC',
+  const mockDescState = {
+    storeId: 'store_zz_test',
+    storeName: 'AMIGO STORE ZZ',
+    lotteryJurisdiction: 'ZZ',
+    stateConfig: zzStateCfg,
     totalSlots: 6,
     shiftStatus: 'SHIFT_ENDED',
     shiftStartedAt: nowIso,
     shiftEndedAt: nowIso,
     slots: [
-      { boxNumber: 1, status: 'SOLD_OUT', isSoldOut: true, packNumber: '149582', gameId: 'sc1689', gameName: '#1689 Cash Money', price: 10, packSize: 30, startTicket: 23, currentTicket: 30, isCountdown: true, ticketsSold: 8, scannedInEndShift: true },
-      { boxNumber: 2, status: 'ACTIVE', packNumber: '045114', gameName: '25X', price: 10, packSize: 30, startTicket: 0, currentTicket: 0, ticketsSold: 0, scannedInEndShift: false, declaredOutThere: true }
+      { boxNumber: 1, status: 'SOLD_OUT', isSoldOut: true, packNumber: '149582', gameId: 'zz1689', gameName: '#1689 Cash Money', price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzStateCfg, startTicket: 23, currentTicket: 30, isCountdown: true, ticketsSold: 8, scannedInEndShift: true },
+      { boxNumber: 2, status: 'ACTIVE', packNumber: '045114', gameName: '25X', price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzStateCfg, startTicket: 0, currentTicket: 0, ticketsSold: 0, scannedInEndShift: false, declaredOutThere: true }
     ],
     soldOutThisShift: [
-      { boxNumber: 1, packNumber: '149582', gameId: 'sc1689', gameName: '#1689 Cash Money', price: 10, packSize: 30, startTicket: 23, closeTicket: 30, isCountdown: true, isSoldOut: true, ticketsSold: 24, salesAmount: 240 }
+      { boxNumber: 1, packNumber: '149582', gameId: 'zz1689', gameName: '#1689 Cash Money', price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzStateCfg, startTicket: 23, closeTicket: 30, isCountdown: true, isSoldOut: true, ticketsSold: 24, salesAmount: 240 }
     ],
     shiftHistory: [histShift2],
     inStockInventory: [],
@@ -224,22 +229,22 @@ function runUnitTests() {
     customGames: []
   };
 
-  const screenDayCurrentOnly = getScreenDayReportData({ ...mockScState, shiftHistory: [] });
+  const screenDayCurrentOnly = getScreenDayReportData({ ...mockDescState, shiftHistory: [] });
   assert.equal(screenDayCurrentOnly.totalInstantSales, 80, `Current shift screen day report instant sales must be 80 (got ${screenDayCurrentOnly.totalInstantSales})`);
   assert.equal(screenDayCurrentOnly.boxes.find(b => b.box === 1)?.sold, 8);
-  const screenDayDaily = getScreenDayReportData(mockScState);
+  const screenDayDaily = getScreenDayReportData(mockDescState);
   assert.equal(screenDayDaily.totalInstantSales, 100, `Day screen report aggregates current $80 + healed past $20 = 100 (got ${screenDayDaily.totalInstantSales})`);
 
-  const fullDay = getDayReportData(mockScState);
+  const fullDay = getDayReportData(mockDescState);
   assert.equal(fullDay.totalTickets, 10, 'Day Report aggregates current 8 + healed past shift 2 = 10');
   assert.equal(fullDay.totalScratcherSales, 100, 'Day Report aggregates current $80 + healed past shift $20 = $100');
 
-  const histView = getHistoryScreenData(mockScState);
+  const histView = getHistoryScreenData(mockDescState);
   assert.equal(histView.shifts[0].tickets, 8);
   assert.equal(histView.shifts[0].sales, 80);
   assert.equal(histView.shifts[1].tickets, 2);
   assert.equal(histView.shifts[1].sales, 20);
-  assert.equal(calculateReportSlotSoldTickets({ ...staleScShot1, status: 'SOLD_OUT', currentTicket: 30 }), 8);
+  assert.equal(calculateReportSlotSoldTickets({ ...staleDescShot1, status: 'SOLD_OUT', currentTicket: 30 }), 8);
 
   console.log('  PASS: All Part A unit, healing & aggregation assertions succeeded!');
 }
@@ -472,7 +477,7 @@ async function runBrowserE2E() {
       Object.assign(b1, {
         status: 'ACTIVE', gameId: 'sc1689', barcodePrefix: '1689', gameName: '#1689 · Cash Money',
         price: 10, packSize: 30, packNumber: '149582', basePackNumber: '149582', jurisdiction: 'SC',
-        isCountdown: true, startTicket: 23, currentTicket: 23, ticketsSold: 0
+        isCountdown: false, startTicket: 23, currentTicket: 23, ticketsSold: 0
       });
       window.markEndShiftSlotSoldOut(b1);
 
@@ -480,7 +485,7 @@ async function runBrowserE2E() {
       Object.assign(b2, {
         status: 'ACTIVE', gameId: 'sc1714', barcodePrefix: '1714', gameName: '25 Times Lucky',
         price: 10, packSize: 30, packNumber: '045114', basePackNumber: '045114', jurisdiction: 'SC',
-        isCountdown: true, startTicket: 0, currentTicket: 0, ticketsSold: 0,
+        isCountdown: false, startTicket: 0, currentTicket: 0, ticketsSold: 0,
         scannedInEndShift: false, declaredOutThere: true, endShiftResolution: 'CARRY_FORWARD'
       });
 
@@ -579,7 +584,7 @@ async function runBrowserE2E() {
       Object.assign(b1, {
         status: 'ACTIVE', gameId: '1713', barcodePrefix: '1713', gameName: '#1713 · 10 Times Lucky',
         price: 10, packSize: 30, packNumber: '0027003', basePackNumber: '0027003', jurisdiction: 'GA',
-        isCountdown: true, startTicket: 29, currentTicket: 29, ticketsSold: 0
+        isCountdown: false, startTicket: 29, currentTicket: 29, ticketsSold: 0
       });
       window.state.soldOutThisShift = [];
       window.markEndShiftSlotSoldOut(b1);
@@ -604,22 +609,23 @@ async function runBrowserE2E() {
       const r4 = multiRows.find(r => r.boxNumber === 4);
       const multiSum = multiRows.reduce((a, r) => a + Number(r.amount || 0), 0);
 
-      // Inject stale Screenshot 1 (24/$240) & Screenshot 2 (30/$300) into shiftHistory & reload state
+      // Inject stale fictional DESC state (ZZ) countdown history records & reload state
       const ts = new Date().toISOString();
+      const zzCfg = { code: 'ZZ', numberingDirection: 'DESC' };
       window.state.shiftHistory = [
         {
           id: 'hist_ga_7',
           shiftNumber: 7, startedAt: ts, endedAt: ts, cashier: 'Anish Store',
           totalTicketsSold: 30, totalSalesRevenue: 300,
-          slotsSnapshot: [{ boxNumber: 1, status: 'SOLD_OUT', isSoldOut: true, packNumber: '027003', gameName: '#1713 10 Times Lucky', price: 10, packSize: 30, isCountdown: true, startTicket: 29, currentTicket: 30, ticketsSold: 30 }],
-          soldOutSnapshot: [{ boxNumber: 1, packNumber: '027003', gameName: '#1713 10 Times Lucky', price: 10, packSize: 30, isCountdown: true, startTicket: 29, closeTicket: 30, ticketsSold: 30, salesAmount: 300, isSoldOut: true }]
+          slotsSnapshot: [{ boxNumber: 1, status: 'SOLD_OUT', isSoldOut: true, packNumber: '027003', gameName: '#1713 10 Times Lucky', price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzCfg, isCountdown: true, startTicket: 29, currentTicket: 30, ticketsSold: 30 }],
+          soldOutSnapshot: [{ boxNumber: 1, packNumber: '027003', gameName: '#1713 10 Times Lucky', price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzCfg, isCountdown: true, startTicket: 29, closeTicket: 30, ticketsSold: 30, salesAmount: 300, isSoldOut: true }]
         },
         {
           id: 'hist_sc_2',
           shiftNumber: 2, startedAt: ts, endedAt: ts, cashier: 'Anish',
           totalTicketsSold: 24, totalSalesRevenue: 240,
-          slotsSnapshot: [{ boxNumber: 1, status: 'SOLD_OUT', isSoldOut: true, packNumber: '149582', gameName: '#1689 Cash Money', price: 10, packSize: 30, isCountdown: true, startTicket: 23, currentTicket: 30, ticketsSold: 24 }],
-          soldOutSnapshot: [{ boxNumber: 1, packNumber: '149582', gameName: '#1689 Cash Money', price: 10, packSize: 30, isCountdown: true, startTicket: 23, closeTicket: 30, ticketsSold: 24, salesAmount: 240, isSoldOut: true }]
+          slotsSnapshot: [{ boxNumber: 1, status: 'SOLD_OUT', isSoldOut: true, packNumber: '149582', gameName: '#1689 Cash Money', price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzCfg, isCountdown: true, startTicket: 23, currentTicket: 30, ticketsSold: 24 }],
+          soldOutSnapshot: [{ boxNumber: 1, packNumber: '149582', gameName: '#1689 Cash Money', price: 10, packSize: 30, jurisdiction: 'ZZ', stateConfig: zzCfg, isCountdown: true, startTicket: 23, closeTicket: 30, ticketsSold: 24, salesAmount: 240, isSoldOut: true }]
         }
       ];
       return { r1Sold: r1?.sold, r1Amt: r1?.amount, r4Sold: r4?.sold, r4Amt: r4?.amount, multiSum };

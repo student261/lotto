@@ -4,11 +4,23 @@
 // ============================================================================
 
 import assert from 'assert';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 
-// Prevent server.js from binding to HTTP port during test imports
+// Prevent server.js from binding to HTTP port or touching real server_data during test imports
+const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-jur-sql-mock-'));
 process.env.NO_SERVER_LISTEN = 'true';
+process.env.IS_TEST_BACKEND = 'true';
+process.env.ALLOW_JSON_ONLY_STORAGE = 'true';
+process.env.DB_HOST = '127.0.0.1';
+process.env.DB_PORT = '59999';
+process.env.DB_NAME = 'jackpotlo_test';
+process.env.MYSQL_URL = 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test';
+process.env.DATABASE_URL = 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test';
+process.env.DATA_DIR = tmpDataDir;
 
-import { persistStoreComplianceToMySQL } from '../server.js';
+const { persistStoreComplianceToMySQL } = await import('../server.js');
 
 let passed = 0;
 let failed = 0;
@@ -58,7 +70,7 @@ const mockDb = new MockSqlDb();
 // ----------------------------------------------------------------------------
 console.log('--- Test Group 1: SQL Placeholder & Parameter Counts ---');
 
-await it('1.1: Placeholder count (?) in SQL query matches exact parameter count (34 = 34)', async () => {
+await it('1.1: Placeholder count (?) in SQL query matches exact parameter count (36 = 36)', async () => {
   mockDb.reset();
   const sampleStore = {
     storeId: 'store_test_01',
@@ -73,8 +85,8 @@ await it('1.1: Placeholder count (?) in SQL query matches exact parameter count 
 
   // Count total question mark placeholders in SQL query
   const totalPlaceholders = (sql.match(/\?/g) || []).length;
-  assert.strictEqual(params.length, 34, `Expected 34 parameters in array, got ${params.length}`);
-  assert.strictEqual(totalPlaceholders, 34, `Expected 34 placeholders in SQL, got ${totalPlaceholders}`);
+  assert.strictEqual(params.length, 36, `Expected 36 parameters in array, got ${params.length}`);
+  assert.strictEqual(totalPlaceholders, 36, `Expected 36 placeholders in SQL, got ${totalPlaceholders}`);
   assert.strictEqual(totalPlaceholders, params.length, 'Total placeholders must exactly match parameter array length');
 });
 
@@ -82,7 +94,8 @@ await it('1.2: SQL uses COALESCE(?, lottery_jurisdiction) to preserve existing j
   mockDb.reset();
   const sampleStore = {
     storeId: 'store_test_02',
-    storeName: 'Test Store'
+    storeName: 'Test Store',
+    lotteryJurisdiction: 'SC'
   };
 
   await persistStoreComplianceToMySQL(sampleStore, mockDb);
@@ -95,40 +108,36 @@ await it('1.2: SQL uses COALESCE(?, lottery_jurisdiction) to preserve existing j
 });
 
 // ----------------------------------------------------------------------------
-// Test Group 2: New Store with Omitted Jurisdiction
+// Test Group 2: Fail-Closed Omitted Jurisdiction (Never Defaults GA)
 // ----------------------------------------------------------------------------
-console.log('\n--- Test Group 2: New Store Default GA Behavior ---');
+console.log('\n--- Test Group 2: Omitted Jurisdiction Fails Closed ---');
 
-await it('2.1: Actual INSERT parameter contains "GA" for a new store with omitted jurisdiction', async () => {
+await it('2.1: Rejects new store with omitted jurisdiction (STATE_REQUIRED, never defaults to GA)', async () => {
   mockDb.reset();
   const newStore = {
     storeId: 'store_new_99',
-    storeName: 'Fresh Georgia Store'
-    // lotteryJurisdiction omitted
+    storeName: 'Fresh Unconfigured Store'
   };
 
-  await persistStoreComplianceToMySQL(newStore, mockDb);
-  const { params } = mockDb.lastCall;
-
-  // Index 32 is insertJurisdiction (the 33rd parameter in VALUES)
-  const insertParam = params[32];
-  assert.strictEqual(insertParam, 'GA', 'INSERT parameter must default to GA when omitted');
+  await assert.rejects(
+    () => persistStoreComplianceToMySQL(newStore, mockDb),
+    (err) => err && err.code === 'STATE_REQUIRED'
+  );
+  assert.strictEqual(mockDb.calls.length, 0, 'Must not execute SQL INSERT when state is omitted');
 });
 
-await it('2.2: Duplicate-update parameter is NULL when jurisdiction is omitted (prevents overwrite)', async () => {
+await it('2.2: Rejects existing store update with omitted jurisdiction (never defaults to GA)', async () => {
   mockDb.reset();
   const storeWithOmitted = {
     storeId: 'store_sc_existing',
     storeName: 'Existing South Carolina Mart'
-    // lotteryJurisdiction is undefined / omitted
   };
 
-  await persistStoreComplianceToMySQL(storeWithOmitted, mockDb);
-  const { params } = mockDb.lastCall;
-
-  // Index 33 is updateJurisdiction (the 34th parameter in ON DUPLICATE KEY UPDATE COALESCE(?, lottery_jurisdiction))
-  const updateParam = params[33];
-  assert.strictEqual(updateParam, null, 'UPDATE parameter must be NULL when omitted so COALESCE preserves DB value');
+  await assert.rejects(
+    () => persistStoreComplianceToMySQL(storeWithOmitted, mockDb),
+    (err) => err && err.code === 'STATE_REQUIRED'
+  );
+  assert.strictEqual(mockDb.calls.length, 0, 'Must not execute SQL when state is omitted');
 });
 
 // ----------------------------------------------------------------------------
@@ -148,7 +157,7 @@ await it('3.1: Explicit SC jurisdiction passes "SC" for both INSERT and UPDATE p
   const { params } = mockDb.lastCall;
 
   assert.strictEqual(params[32], 'SC', 'INSERT parameter must be SC');
-  assert.strictEqual(params[33], 'SC', 'UPDATE parameter must be SC');
+  assert.strictEqual(params[34], 'SC', 'UPDATE parameter must be SC');
 });
 
 await it('3.2: Explicit GA jurisdiction passes "GA" for both INSERT and UPDATE parameters', async () => {
@@ -163,21 +172,21 @@ await it('3.2: Explicit GA jurisdiction passes "GA" for both INSERT and UPDATE p
   const { params } = mockDb.lastCall;
 
   assert.strictEqual(params[32], 'GA', 'INSERT parameter must be GA');
-  assert.strictEqual(params[33], 'GA', 'UPDATE parameter must be GA');
+  assert.strictEqual(params[34], 'GA', 'UPDATE parameter must be GA');
 });
 
 await it('3.3: Case-insensitive "sc", "ga", and "SCEL" alias resolve to canonical values in SQL parameters', async () => {
   mockDb.reset();
   await persistStoreComplianceToMySQL({ storeId: 's1', storeName: 'S1', lotteryJurisdiction: 'sc' }, mockDb);
-  assert.strictEqual(mockDb.lastCall.params[33], 'SC', '"sc" must resolve to SC in UPDATE param');
+  assert.strictEqual(mockDb.lastCall.params[34], 'SC', '"sc" must resolve to SC in UPDATE param');
 
   mockDb.reset();
   await persistStoreComplianceToMySQL({ storeId: 's2', storeName: 'S2', lotteryJurisdiction: 'ga' }, mockDb);
-  assert.strictEqual(mockDb.lastCall.params[33], 'GA', '"ga" must resolve to GA in UPDATE param');
+  assert.strictEqual(mockDb.lastCall.params[34], 'GA', '"ga" must resolve to GA in UPDATE param');
 
   mockDb.reset();
   await persistStoreComplianceToMySQL({ storeId: 's3', storeName: 'S3', lotteryJurisdiction: 'SCEL' }, mockDb);
-  assert.strictEqual(mockDb.lastCall.params[33], 'SC', '"SCEL" must resolve to SC in UPDATE param');
+  assert.strictEqual(mockDb.lastCall.params[34], 'SC', '"SCEL" must resolve to SC in UPDATE param');
 });
 
 // ----------------------------------------------------------------------------
@@ -199,7 +208,7 @@ const invalidCases = [
 ];
 
 for (const tc of invalidCases) {
-  await it(`4.${invalidCases.indexOf(tc) + 1}: Invalid input [${tc.desc}] sets update parameter to NULL (protects SC)`, async () => {
+  await it(`4.${invalidCases.indexOf(tc) + 1}: Invalid input [${tc.desc}] rejects with STATE_REQUIRED without SQL write`, async () => {
     mockDb.reset();
     const badStore = {
       storeId: 'store_edge_case',
@@ -207,13 +216,14 @@ for (const tc of invalidCases) {
       lotteryJurisdiction: tc.val
     };
 
-    await persistStoreComplianceToMySQL(badStore, mockDb);
-    const { params } = mockDb.lastCall;
-
+    await assert.rejects(
+      () => persistStoreComplianceToMySQL(badStore, mockDb),
+      (err) => err && err.code === 'STATE_REQUIRED'
+    );
     assert.strictEqual(
-      params[33],
-      null,
-      `Invalid input ${tc.desc} must set UPDATE parameter to null, never GA`
+      mockDb.calls.length,
+      0,
+      `Invalid input ${tc.desc} must reject before SQL INSERT, never defaulting to GA`
     );
   });
 }
@@ -221,6 +231,8 @@ for (const tc of invalidCases) {
 console.log('\n====================================================');
 console.log(`   TEST RESULTS: Passed: ${passed}, Failed: ${failed}`);
 console.log('====================================================\n');
+
+try { fs.rmSync(tmpDataDir, { recursive: true, force: true }); } catch {}
 
 if (failed > 0) {
   process.exit(1);

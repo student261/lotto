@@ -6,7 +6,7 @@ import { enterPos, postJson } from './session.js';
 const PRICE = 179;
 const INCLUDED = [
   'Lifetime license for your store',
-  'Up to 250 dispenser boxes',
+  'Up to 100 dispenser boxes',
   'Shift and day reports, print and email',
   'Cash reconciliation and pack inventory',
   'All future updates'

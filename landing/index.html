@@ -856,10 +856,19 @@
               </div>
             </div>
 
-            <div class="form-group">
-              <label for="sub-address" class="form-label">Physical Store Street Address <span class="required-star">*</span></label>
-              <input type="text" id="sub-address" name="address" class="form-input" placeholder="Street, City, State, ZIP" required autocomplete="street-address">
-              <span class="field-error-msg"></span>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="sub-address" class="form-label">Physical Store Street Address <span class="required-star">*</span></label>
+                <input type="text" id="sub-address" name="address" class="form-input" placeholder="Street, City, State, ZIP" required autocomplete="street-address">
+                <span class="field-error-msg"></span>
+              </div>
+              <div class="form-group">
+                <label for="sub-lottery-state" class="form-label">Lottery State <span class="required-star">*</span></label>
+                <select id="sub-lottery-state" name="lotteryState" class="form-select" required>
+                  <option value="">Select your state…</option>
+                </select>
+                <span class="field-error-msg"></span>
+              </div>
             </div>
           </div>
 

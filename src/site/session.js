@@ -19,10 +19,12 @@ export function enterPos(data, fallbackEmail = '') {
     retailerNumber: data.retailerNumber || user.retailerNumber || '',
     activeView: isAdmin ? 'admin' : 'pos',
     isAdmin,
+    isStoreOwner: Boolean(user.isStoreOwner || String(user.role || '').trim().toUpperCase() === 'OWNER'),
     role: user.role || (isAdmin ? 'SUPER_ADMIN' : 'Owner'),
     adminToken: isAdmin ? token : '',
     storeToken: isAdmin ? '' : token,
     lotteryJurisdiction: data.lotteryJurisdiction ?? user.lotteryJurisdiction ?? null,
+    lotteryState: data.lotteryState ?? user.lotteryState ?? null,
     lotteryFormat: data.lotteryFormat || null,
     jurisdictionConfigured: data.jurisdictionConfigured !== false,
     jurisdictionError: data.jurisdictionError || null,
@@ -41,11 +43,28 @@ export function enterPos(data, fallbackEmail = '') {
   if (!isAdmin && storeId) {
     localStorage.setItem('lotto_current_store_id', storeId);
     try {
-      const list = JSON.parse(localStorage.getItem('lotto_stores_list') || '[]');
-      if (Array.isArray(list) && list.length && !list.some(s => s.id === storeId)) {
-        list.push({ id: storeId, name: storeName, address: '', retailerNumber: '', totalBoxes: 65, status: 'ACTIVE' });
-        localStorage.setItem('lotto_stores_list', JSON.stringify(list));
+      const parsedList = JSON.parse(localStorage.getItem('lotto_stores_list') || '[]');
+      const list = Array.isArray(parsedList) ? parsedList : [];
+      const cappedBoxes = Math.min(100, Math.max(1, Number(data.totalBoxes || user.totalBoxes || 65) || 65));
+      const storeEntry = {
+        id: storeId,
+        storeId,
+        name: storeName || storeId,
+        address: data.storeAddress || user.storeAddress || '',
+        retailerNumber: data.retailerNumber || user.retailerNumber || '',
+        ownerUsername: user.ownerUsername || user.username || '',
+        lotteryJurisdiction: data.lotteryJurisdiction ?? user.lotteryJurisdiction ?? null,
+        lotteryState: data.lotteryState ?? user.lotteryState ?? null,
+        totalBoxes: cappedBoxes,
+        status: 'ACTIVE'
+      };
+      const idx = list.findIndex(s => s && (s.id === storeId || s.storeId === storeId));
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], ...storeEntry, name: storeEntry.name || list[idx].name };
+      } else {
+        list.push(storeEntry);
       }
+      localStorage.setItem('lotto_stores_list', JSON.stringify(list));
     } catch (_) { /* POS rebuilds its store list from the server */ }
   }
 

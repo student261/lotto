@@ -307,6 +307,7 @@ export function openPastDaysModal(state, onViewDayReport = null) {
         const totals = resolveHistoricalShiftTotals(s);
         return {
           day: s.date || `Day #${s.shiftNumber || idx + 1}`,
+          dateKey: s.endedAt || s.startedAt || s.date || '',
           cashier: s.cashier || s.cashierName || '—',
           initial: (s.cashier || s.cashierName || '-').charAt(0).toUpperCase(),
           openClose: s.openClose || ((s.openedTime || s.closedTime) ? `${s.openedTime || '—'} — ${s.closedTime || '—'}` : '—'),

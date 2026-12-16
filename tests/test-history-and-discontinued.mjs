@@ -38,11 +38,11 @@ assert.strictEqual(realData.kpis.closedShiftsCount, 1, 'KPI closed shifts is 1')
 console.log('✓ PASS: Real shift data produces exact real metrics without any fake shifts');
 
 // 3. Check HTML chips in index.html
-const indexHtml = fs.readFileSync('./index.html', 'utf8');
-assert(indexHtml.includes('data-reason="Returned"'), 'Returned reason chip exists in index.html');
-assert(indexHtml.includes('data-reason="Damaged"'), 'Damaged reason chip exists in index.html');
-assert(indexHtml.includes('data-reason="Discontinued"'), 'Discontinued chip exists in index.html');
-console.log('✓ PASS: Discontinued, Returned, and Damaged reason chips exist in index.html');
+const indexHtml = fs.readFileSync('./app/index.html', 'utf8');
+assert(indexHtml.includes('data-reason="Returned"'), 'Returned reason chip exists in app/index.html');
+assert(indexHtml.includes('data-reason="Damaged"'), 'Damaged reason chip exists in app/index.html');
+assert(indexHtml.includes('data-reason="Discontinued"'), 'Discontinued chip exists in app/index.html');
+console.log('✓ PASS: Discontinued, Returned, and Damaged reason chips exist in app/index.html');
 
 console.log('\n========================================');
 console.log('   ALL HISTORY & CHIP TESTS PASSED!    ');

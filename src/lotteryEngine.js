@@ -344,6 +344,7 @@ export function isSameSoldOutPackForBoxReport(
   { customGames = [], jurisdiction = null, storeId = null, storesList = [] } = {}
 ) {
   if (!recA || !recB) return false;
+  if (Boolean(recA.isFullBookSale) !== Boolean(recB.isFullBookSale)) return false;
   if (Number(recA.boxNumber) !== Number(recB.boxNumber)) return false;
 
   const recJur = parseStrictJurisdictionCode(recA.jurisdiction);
@@ -408,6 +409,7 @@ export function deduplicateSoldOutRecords(
     if (!includeReturns && (raw.isReturned || raw.isPartialTakeOut || raw.isDiscontinued || raw.isDamaged)) continue;
 
     const matchIdx = out.findIndex(existing => {
+      if (Boolean(existing.isFullBookSale) !== Boolean(raw.isFullBookSale)) return false;
       if (Number(existing.boxNumber) !== Number(raw.boxNumber)) return false;
       const sameReturnKind =
         Boolean(existing.isReturned) === Boolean(raw.isReturned) &&

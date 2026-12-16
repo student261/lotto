@@ -2334,6 +2334,336 @@ async function runBrowserAndServerSuite() {
     assert.equal(s14ManualEdit.auditHasCorr, true);
     console.log('✓ Scenario 14 pre-End-Shift Sold Out (empty slot + Undo) & full editable Shift Report (no PIN) E2E passed');
 
+    // Scenario 15 (Part 1): Receive Book & In-Stock -> Box activation defaults opening position to 001 (1, never 0); #021 -> 20 sold, Sold Out -> 30 sold
+    const rbDefaultPos = await evalJs(`(() => {
+      window.openReceiveBookModernModal?.();
+      const val = document.getElementById('rbPosInput')?.value || '';
+      document.getElementById('rbCancelBtn')?.click();
+      return val;
+    })()`);
+    assert.equal(rbDefaultPos, '001', 'Receive Book defaults new pack opening position to 001 (never 000)');
+
+    await evalJs(`(() => {
+      document.getElementById('navSellCounter')?.click();
+      if (window.state.shiftStatus !== 'IN_PROGRESS') {
+        document.getElementById('mainShiftActionBtn')?.click();
+        document.getElementById('confirmStartShiftBtn')?.click();
+      }
+      window.state.soldOutThisShift = [];
+      const b6 = window.state.slots.find(s => Number(s.boxNumber) === 6);
+      Object.assign(b6, { status: 'EMPTY', packNumber: null, gameId: null, gameName: null, price: null, packSize: null, startTicket: 0, currentTicket: 0, ticketsSold: 0, isSoldOut: false, scannedInEndShift: false });
+      window.state.inStockInventory = window.state.inStockInventory || [];
+      window.state.inStockInventory.push({
+        id: 'in_s15_sc',
+        gameNumber: '1689',
+        gameId: 'scel_1689',
+        gameName: 'CASH MONEY TEST',
+        barcodePrefix: '1689',
+        price: 10,
+        packSize: 30,
+        packNumber: '149599',
+        basePackNumber: '149599',
+        currentTicket: 0,
+        position: '000'
+      });
+      window.saveState(window.state);
+    })()`);
+    await sleep(300);
+
+    const s15Assign = await evalJs(`(() => {
+      const item = (window.state.inStockInventory || []).find(x => x.id === 'in_s15_sc');
+      window.openInStockDetailModal(item);
+      const chip6 = document.querySelector('#boxMovePickChips .chip[data-box="6"]');
+      chip6?.click();
+      document.getElementById('btnExecuteMoveBox')?.click();
+      const b6 = window.state.slots.find(s => Number(s.boxNumber) === 6);
+      return {
+        modalClosed: !document.getElementById('boxAdjustModal')?.open,
+        status: b6?.status,
+        packNumber: b6?.packNumber,
+        startTicket: b6?.startTicket,
+        currentTicket: b6?.currentTicket,
+        ticketsSold: b6?.ticketsSold
+      };
+    })()`);
+    assert.equal(s15Assign.modalClosed, true, 'In-Stock Move-to-Box modal closed after assigning Box 6');
+    assert.equal(s15Assign.status, 'ACTIVE');
+    assert.equal(s15Assign.packNumber, '149599');
+    assert.equal(s15Assign.startTicket, 1, 'In-Stock legacy 0/000 item assigned to Box 6 starts at ticket 1 (never 0)');
+    assert.equal(s15Assign.currentTicket, 1);
+
+    const drBeforeS15 = await evalJs(`(() => {
+      const dr = window.getScreenDayReportData(window.state, { showEmptyBoxes: false });
+      return { tickets: dr.dayTotal?.ticketsSold || 0, amount: dr.dayTotal?.amount || 0 };
+    })()`);
+
+    // Enter End Shift scan mode & scan close #021 on Box 6 -> 20 sold ($200), NOT 21 ($210)
+    await evalJs(`(() => {
+      document.getElementById('navSellCounter')?.click();
+      document.getElementById('mainShiftActionBtn')?.click();
+      const inp = document.getElementById('barcodeInput');
+      inp.focus();
+      inp.value = '1689-149599-6-021';
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()`);
+    await sleep(300);
+
+    const s15After21 = await evalJs(`(() => {
+      const b6 = window.state.slots.find(s => Number(s.boxNumber) === 6);
+      const sr = window.buildShiftReportData(window.state.slots, window.state.soldOutThisShift);
+      const dr = window.getScreenDayReportData(window.state, { showEmptyBoxes: false });
+      const srRow = sr.rows.find(r => Number(r.boxNumber) === 6 && !r.isEmpty);
+      return {
+        b6Start: b6?.startTicket,
+        b6Curr: b6?.currentTicket,
+        b6Sold: b6?.ticketsSold,
+        srOpen: srRow?.startTicket,
+        srClose: srRow?.closeTicket,
+        srSold: srRow?.sold,
+        srAmt: srRow?.amount,
+        drDeltaTickets: (dr.dayTotal?.ticketsSold || 0) - ${drBeforeS15.tickets},
+        drDeltaAmt: (dr.dayTotal?.amount || 0) - ${drBeforeS15.amount}
+      };
+    })()`);
+    assert.equal(s15After21.b6Start, 1);
+    assert.equal(s15After21.b6Curr, 21);
+    assert.equal(s15After21.b6Sold, 20, 'Box 6 close #021 from 001-start = 20 sold (NOT 21)');
+    assert.equal(s15After21.srOpen, 1);
+    assert.equal(s15After21.srClose, 21);
+    assert.equal(s15After21.srSold, 20);
+    assert.equal(s15After21.srAmt, 200);
+    assert.equal(s15After21.drDeltaTickets, 20);
+    assert.equal(s15After21.drDeltaAmt, 200);
+
+    // Mark Box 6 Sold Out via End Shift box popup -> full 30-pack sold = 30 ($300), and Shift + Day Reports match
+    const s15SoldOut = await evalJs(`(() => {
+      document.querySelector('.box-card[data-box="6"]')?.click();
+      document.getElementById('btnEsrMarkSoldOut')?.click();
+      const soEntry = (window.state.soldOutThisShift || []).find(x => Number(x.boxNumber) === 6 && x.packNumber === '149599');
+      const sr = window.buildShiftReportData(window.state.slots, window.state.soldOutThisShift);
+      const dr = window.getScreenDayReportData(window.state, { showEmptyBoxes: false });
+      const srRow = sr.rows.find(r => Number(r.boxNumber) === 6 && !r.isEmpty);
+      return {
+        soSold: soEntry?.ticketsSold,
+        soClose: soEntry?.closeTicket,
+        srSold: srRow?.sold,
+        srAmt: srRow?.amount,
+        drDeltaTickets: (dr.dayTotal?.ticketsSold || 0) - ${drBeforeS15.tickets},
+        drDeltaAmt: (dr.dayTotal?.amount || 0) - ${drBeforeS15.amount}
+      };
+    })()`);
+    assert.equal(s15SoldOut.soSold, 30, 'Box 6 Sold Out from start=1 on 30-pack = 30 tickets sold');
+    assert.equal(s15SoldOut.soClose, 30);
+    assert.equal(s15SoldOut.srSold, 30);
+    assert.equal(s15SoldOut.srAmt, 300);
+    assert.equal(s15SoldOut.drDeltaTickets, 30);
+    assert.equal(s15SoldOut.drDeltaAmt, 300);
+    console.log('✓ Scenario 15 (New Pack Start = 001, Receive Book, In-Stock -> Box, #021=20 sold, Sold Out=30) E2E passed');
+
+    // Scenario 16 (Part 2): Owner can manually correct a 4-day-old closed day report via Past Days -> View -> #drModalCorrectBtn (survives reload); Cashier cannot see button & gets 403
+    await evalJs(`if (typeof window.signOutUser === 'function') window.signOutUser(); else { sessionStorage.clear(); localStorage.clear(); location.href = '/signin'; }`);
+    let atSignIn16 = false;
+    for (let i = 0; i < 30; i++) {
+      atSignIn16 = await evalJs(`location.pathname === '/signin' && Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (atSignIn16) break;
+      await sleep(200);
+    }
+    assert.equal(atSignIn16, true, 'Scenario 16 navigated cleanly to /signin');
+    await evalJs(`(() => {
+      localStorage.removeItem('lotto_track_pos_data_v3_' + ${JSON.stringify(storeId)});
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      const u = document.getElementById('signin-identifier');
+      const p = document.getElementById('signin-password');
+      setVal.call(u, ${JSON.stringify(storeEmail)}); u.dispatchEvent(new Event('input', { bubbles: true }));
+      setVal.call(p, ${JSON.stringify(storePass)}); p.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('form.auth-form button[type="submit"]')?.click();
+    })()`);
+    let ownerGaBooted = false;
+    let ownerGaDiag = null;
+    for (let i = 0; i < 50; i++) {
+      ownerGaDiag = await evalJs(`({
+        href: location.href,
+        err: document.querySelector('.form-feedback-box.is-error')?.textContent || '',
+        sid: window.state?.storeId || '',
+        hasConf: typeof window.confirmEndShift === 'function',
+        hasPastBtn: Boolean(document.getElementById('histBtnPastDaysModal'))
+      })`).catch(() => null);
+      ownerGaBooted = Boolean(ownerGaDiag?.href?.includes('/app') && ownerGaDiag.sid === storeId && ownerGaDiag.hasConf && ownerGaDiag.hasPastBtn);
+      if (ownerGaBooted) break;
+      await sleep(200);
+    }
+    assert.equal(ownerGaBooted, true, `GA store owner signed in via /signin for Scenario 16 (diag=${JSON.stringify(ownerGaDiag)})`);
+
+    const fourDaysAgoIso = new Date(Date.now() - 4 * 86400000).toISOString();
+    await evalJs(`(() => {
+      window.state.shiftHistory = window.state.shiftHistory || [];
+      if (!window.state.shiftHistory.some(sh => sh && sh.id === 'sh_past_4d_test')) {
+        window.state.shiftHistory.push({
+          id: 'sh_past_4d_test',
+          shiftNumber: 90,
+          startedAt: ${JSON.stringify(fourDaysAgoIso)},
+          endedAt: ${JSON.stringify(fourDaysAgoIso)},
+          cashier: 'PastDayFourTester',
+          cashierName: 'PastDayFourTester',
+          slotsSnapshot: [{
+            boxNumber: 4, status: 'ACTIVE', gameId: 'g1701', gameName: 'Side Box Game', barcodePrefix: '1701',
+            price: 5, packSize: 60, packNumber: '0044001', basePackNumber: '0044001',
+            startTicket: 1, currentTicket: 11, ticketsSold: 10, isSoldOut: false, isCountdown: false
+          }],
+          soldOutSnapshot: []
+        });
+      }
+      window.saveState(window.state);
+    })()`);
+    await sleep(1600);
+
+    const openPastReportResult = await evalJs(`(() => {
+      document.getElementById('navHistory')?.click();
+      document.getElementById('histBtnPastDaysModal')?.click();
+      document.querySelector('#pdFilterTabs [data-range="all"]')?.click();
+      const rows = Array.from(document.querySelectorAll('#pdHistoryTableBody tr'));
+      const targetRow = rows.find(tr => tr.textContent.includes('PastDayFourTester'));
+      targetRow?.querySelector('.btn-pd-view')?.click();
+      const modal = document.getElementById('dayReportModal');
+      const corrBtn = document.getElementById('drModalCorrectBtn');
+      return {
+        modalOpen: Boolean(modal?.open),
+        corrBtnVisible: Boolean(corrBtn && getComputedStyle(corrBtn).display !== 'none'),
+        headingBefore: document.getElementById('drReportHeadingText')?.textContent?.trim() || '',
+        totalBefore: document.getElementById('drP1TotalTitle')?.textContent?.trim() || ''
+      };
+    })()`);
+    assert.equal(openPastReportResult.modalOpen, true, 'Past Day Report modal opened for 4-day-old shift');
+    assert.equal(openPastReportResult.corrBtnVisible, true, '#drModalCorrectBtn visible for Owner on past day report');
+    assert.ok(openPastReportResult.totalBefore.includes('50.00'), `Past report before correction shows $50.00 (got ${openPastReportResult.totalBefore})`);
+
+    // Blank reason rejected; valid correction with reason saves and updates modal immediately
+    const pastEditPre = await evalJs(`(() => {
+      document.getElementById('drModalCorrectBtn')?.click();
+      const crModal = document.getElementById('correctReportModal');
+      const crOpen = Boolean(crModal?.open);
+      const boxSel = document.getElementById('crBoxSelect');
+      if (boxSel) {
+        const opt = Array.from(boxSel.options).find(o => o.value.startsWith('4::')) || boxSel.options[0];
+        if (opt) { boxSel.value = opt.value; boxSel.dispatchEvent(new Event('change', { bubbles: true })); }
+      }
+      const soldInp = document.getElementById('crSoldTicketsInput');
+      if (soldInp) { soldInp.value = '15'; soldInp.dispatchEvent(new Event('input', { bubbles: true })); }
+      const reasonInp = document.getElementById('crReasonInput');
+      if (reasonInp) reasonInp.value = '';
+      document.getElementById('btnCrSave')?.click();
+      const blockedBlankReason = Boolean(crModal?.open);
+      if (reasonInp) reasonInp.value = 'Corrected 4-day-old closing count';
+      document.getElementById('btnCrSave')?.click();
+      return { crOpen, blockedBlankReason };
+    })()`);
+    assert.equal(pastEditPre.crOpen, true);
+    assert.equal(pastEditPre.blockedBlankReason, true, 'Blank correction reason rejected on past day report');
+
+    let pastEditAfter = null;
+    for (let i = 0; i < 20; i++) {
+      pastEditAfter = await evalJs(`(() => ({
+        crClosed: !document.getElementById('correctReportModal')?.open,
+        heading: document.getElementById('drReportHeadingText')?.textContent?.trim() || '',
+        total: document.getElementById('drP1TotalTitle')?.textContent?.trim() || '',
+        bodyHtml: document.getElementById('drP1TableBody')?.innerHTML || ''
+      }))()`).catch(() => null);
+      if (pastEditAfter?.crClosed && pastEditAfter.heading.includes('Corrected v2')) break;
+      await sleep(150);
+    }
+    assert.equal(pastEditAfter?.crClosed, true);
+    assert.ok(pastEditAfter?.heading.includes('Corrected v2'), `Heading shows Corrected v2 (got ${pastEditAfter?.heading})`);
+    assert.ok(pastEditAfter?.bodyHtml.includes('dr-badge-corrected'), 'Line displays Corrected badge');
+    assert.ok(pastEditAfter?.total.includes('75.00'), `Past report total updated to $75.00 (got ${pastEditAfter?.total})`);
+
+    await evalJs(`(() => {
+      document.getElementById('dayReportModal')?.close();
+      document.getElementById('closePastDaysModalBtn')?.click();
+      window.__preReloadMarker16 = true;
+    })()`);
+    await sleep(1600);
+    await send('Page.reload', { ignoreCache: true });
+    let s16Reloaded = false;
+    for (let i = 0; i < 40; i++) {
+      s16Reloaded = await evalJs(`Boolean(!window.__preReloadMarker16 && location.pathname.startsWith('/app') && window.state?.storeId === ${JSON.stringify(storeId)} && typeof window.confirmEndShift === 'function' && Boolean(document.getElementById('histBtnPastDaysModal')))`).catch(() => false);
+      if (s16Reloaded) break;
+      await sleep(250);
+    }
+    assert.equal(s16Reloaded, true, 'Scenario 16 reloaded cleanly');
+
+    const afterReloadPastReport = await evalJs(`(() => {
+      document.getElementById('navHistory')?.click();
+      document.getElementById('histBtnPastDaysModal')?.click();
+      document.querySelector('#pdFilterTabs [data-range="all"]')?.click();
+      const rows = Array.from(document.querySelectorAll('#pdHistoryTableBody tr'));
+      const targetRow = rows.find(tr => tr.textContent.includes('PastDayFourTester'));
+      targetRow?.querySelector('.btn-pd-view')?.click();
+      return {
+        modalOpen: Boolean(document.getElementById('dayReportModal')?.open),
+        heading: document.getElementById('drReportHeadingText')?.textContent?.trim() || '',
+        total: document.getElementById('drP1TotalTitle')?.textContent?.trim() || '',
+        bodyHtml: document.getElementById('drP1TableBody')?.innerHTML || ''
+      };
+    })()`);
+    assert.equal(afterReloadPastReport.modalOpen, true);
+    assert.ok(afterReloadPastReport.heading.includes('Corrected v2'), 'Past Day Report keeps Corrected v2 label after reload');
+    assert.ok(afterReloadPastReport.bodyHtml.includes('dr-badge-corrected'), 'Past Day Report keeps Corrected badge after reload');
+    assert.ok(afterReloadPastReport.total.includes('75.00'), 'Past Day Report keeps updated $75.00 total after reload');
+    await evalJs(`(() => { document.getElementById('dayReportModal')?.close(); document.getElementById('closePastDaysModalBtn')?.click(); })()`);
+
+    // Cashier cannot see #drModalCorrectBtn and server rejects 403 on correction tampering
+    await evalJs(`if (typeof window.signOutUser === 'function') window.signOutUser();`);
+    for (let i = 0; i < 30; i++) {
+      const atSignIn = await evalJs(`location.pathname === '/signin' && Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (atSignIn) break;
+      await sleep(200);
+    }
+    await evalJs(`(() => {
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      const u = document.getElementById('signin-identifier');
+      const p = document.getElementById('signin-password');
+      setVal.call(u, ${JSON.stringify(cashierEmail)}); u.dispatchEvent(new Event('input', { bubbles: true }));
+      setVal.call(p, ${JSON.stringify(storePass)}); p.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('form.auth-form button[type="submit"]')?.click();
+    })()`);
+    let cashierBooted16 = false;
+    for (let i = 0; i < 40; i++) {
+      cashierBooted16 = await evalJs(`location.pathname.startsWith('/app') && window.state?.storeId === ${JSON.stringify(storeId)} && typeof window.confirmEndShift === 'function' && Boolean(document.getElementById('histBtnPastDaysModal'))`).catch(() => false);
+      if (cashierBooted16) break;
+      await sleep(250);
+    }
+    assert.equal(cashierBooted16, true, 'Cashier signed in via /signin cleanly');
+
+    const cashierCheck = await evalJs(`(async () => {
+      document.getElementById('navHistory')?.click();
+      document.getElementById('histBtnPastDaysModal')?.click();
+      document.querySelector('#pdFilterTabs [data-range="all"]')?.click();
+      const rows = Array.from(document.querySelectorAll('#pdHistoryTableBody tr'));
+      const targetRow = rows.find(tr => tr.textContent.includes('PastDayFourTester'));
+      targetRow?.querySelector('.btn-pd-view')?.click();
+      const corrBtn = document.getElementById('drModalCorrectBtn');
+      const tok = sessionStorage.getItem('lotto_store_token') || '';
+      const rSaveDay = await fetch('/api/save-day-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-store-token': tok, 'x-store-id': ${JSON.stringify(storeId)} },
+        body: JSON.stringify({ storeId: ${JSON.stringify(storeId)}, reportDate: '2026-12-12', dayTotal: { amount: 999 }, dayReportCorrections: [{ id: 'c_cashier_hack', boxNumber: 4, packNumber: '0044001', reason: 'Attempt', field: 'ticketsSold', newSold: 99 }] })
+      });
+      const rSync = await fetch('/api/sync-pos-state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-store-token': tok, 'x-store-id': ${JSON.stringify(storeId)} },
+        body: JSON.stringify({ storeId: ${JSON.stringify(storeId)}, state: { ...window.state, dayReportCorrections: [...(window.state.dayReportCorrections || []), { id: 'c_cashier_sync', boxNumber: 4, packNumber: '0044001', reason: 'Hack', field: 'ticketsSold', newSold: 99 }] } })
+      });
+      return {
+        corrBtnDisplay: corrBtn ? getComputedStyle(corrBtn).display : 'missing',
+        dayReportStatus: rSaveDay.status,
+        syncStatus: rSync.status
+      };
+    })()`);
+    assert.equal(cashierCheck.corrBtnDisplay, 'none', 'Cashier cannot see #drModalCorrectBtn on past day report');
+    assert.equal(cashierCheck.dayReportStatus, 403, 'Server returns 403 when Cashier submits day report correction');
+    assert.equal(cashierCheck.syncStatus, 403, 'Server returns 403 when Cashier syncs unauthorized dayReportCorrections');
+    console.log('✓ Scenario 16 (Past Closed Day Report Manual Correction by Owner + Reload Persistence + Cashier 403) E2E passed');
+
     console.log('✓ All Part B real-login Chrome E2E checks passed');
   } finally {
     if (ws) try { ws.close(); } catch {}

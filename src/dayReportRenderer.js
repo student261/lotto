@@ -38,7 +38,9 @@ export function populateDayReportDOM(reportData, rootElement = document) {
   const p1Heading = rootElement.querySelector('#drReportHeadingText') || rootElement.querySelector('.dr-report-heading');
   const baseHeading = reportData.reportHeading || (reportData.isDailyMode ? 'Day Report' : 'Shift Report');
   if (p1Heading) {
-    p1Heading.textContent = baseHeading;
+    p1Heading.textContent = (reportData.isCorrected && reportData.versionLabel)
+      ? `${baseHeading}${reportData.versionLabel}`
+      : baseHeading;
   }
 
   const p1Timestamp = rootElement.querySelector('#drP1Timestamp') || rootElement.querySelector('.dr-timestamp-line');
@@ -115,10 +117,11 @@ export function populateDayReportDOM(reportData, rootElement = document) {
 
           const srName = sr.name || sr.game || '';
           const srBadge = sr.soldLabel ? ` <span class="dr-badge-sold-out">${sr.soldLabel}</span>` : '';
+          const srCorrBadge = sr.isCorrected ? ` <span class="dr-badge-corrected" style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;margin-left:4px;">Corrected</span>` : '';
           tr.innerHTML = `
             ${boxCol}
             <td class="dr-pack-num">${formatReportPack(sr.pack)}</td>
-            <td class="dr-game-name">${srName}${srBadge}</td>
+            <td class="dr-game-name">${srName}${srBadge}${srCorrBadge}</td>
             <td class="dr-num-cell">${sr.open ?? ''}</td>
             <td class="dr-num-cell">${sr.close ?? ''}</td>
             <td class="dr-num-cell">${sr.price ?? ''}</td>
@@ -136,10 +139,11 @@ export function populateDayReportDOM(reportData, rootElement = document) {
       else if (item.highlight === 'purple' || item.isReturned) tr.className = 'dr-row-purple';
 
       const badgeHtml = item.soldLabel ? ` <span class="dr-badge-sold-out">${item.soldLabel}</span>` : '';
+      const corrBadgeHtml = item.isCorrected ? ` <span class="dr-badge-corrected" style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;margin-left:4px;">Corrected</span>` : '';
       tr.innerHTML = `
         <td class="dr-box-num">${item.box}</td>
         <td class="dr-pack-num">${formatReportPack(item.pack)}</td>
-        <td class="dr-game-name">${displayName}${badgeHtml}</td>
+        <td class="dr-game-name">${displayName}${badgeHtml}${corrBadgeHtml}</td>
         <td class="dr-num-cell">${item.open ?? ''}</td>
         <td class="dr-num-cell">${item.close ?? ''}</td>
         <td class="dr-num-cell">${item.price ?? ''}</td>
@@ -450,6 +454,7 @@ export function openDayReportModal(getStateOrState, sfx = null, options = {}) {
   const modal = document.getElementById('dayReportModal');
   if (!modal) return;
 
+  const targetDate = options?.targetDate || options?.date || null;
   const refreshModal = () => {
     const currentState = getState();
     const data = generateLiveDayReport(currentState, options);
@@ -471,6 +476,26 @@ export function openDayReportModal(getStateOrState, sfx = null, options = {}) {
   };
 
   refreshModal();
+
+  const modalCorrectBtn = document.getElementById('drModalCorrectBtn');
+  if (modalCorrectBtn) {
+    const canCorr = typeof options?.canCorrect === 'function'
+      ? Boolean(options.canCorrect(getState()))
+      : (typeof options?.canCorrect === 'boolean'
+        ? options.canCorrect
+        : Boolean(typeof window !== 'undefined' && typeof window.__canUserCorrectReports === 'function' && window.__canUserCorrectReports()));
+    modalCorrectBtn.hidden = !canCorr;
+    if (canCorr) modalCorrectBtn.style.removeProperty('display');
+    else modalCorrectBtn.style.setProperty('display', 'none', 'important');
+    modalCorrectBtn.onclick = canCorr
+      ? () => {
+          const opener = options?.onCorrectReport || (typeof window !== 'undefined' ? window.__openCorrectReportModal : null);
+          if (typeof opener === 'function') {
+            opener({ targetDate, onSaved: () => refreshModal() });
+          }
+        }
+      : null;
+  }
 
   const isDaily = getState()?.settings?.operationMode !== 'SHIFTS';
   const btnStartNew = document.getElementById('drReportStartNewShiftBtn');

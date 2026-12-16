@@ -32,7 +32,17 @@ import {
 import { getDayReportData, getScreenDayReportData } from '../src/dayReportData.js';
 import { getHistoryScreenData, getDailyReportData } from '../src/historyData.js';
 
+const earlyTempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-rep-audit-import-'));
+process.on('exit', () => { try { fs.rmSync(earlyTempDataDir, { recursive: true, force: true }); } catch {} });
+process.env.DATA_DIR = earlyTempDataDir;
+process.env.IS_TEST_BACKEND = 'true';
+process.env.ALLOW_JSON_ONLY_STORAGE = 'true';
 process.env.NO_SERVER_LISTEN = 'true';
+process.env.DB_HOST = '127.0.0.1';
+process.env.DB_PORT = '59999';
+process.env.DB_NAME = 'jackpotlo_test';
+process.env.MYSQL_URL = 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test';
+process.env.DATABASE_URL = 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test';
 const {
   buildShiftReportPersistencePayload,
   formatLocalBusinessDate,

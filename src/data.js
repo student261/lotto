@@ -638,6 +638,23 @@ export function isCountUpOnly(recordOrContext = null, stateOrCtx = null) {
   return false;
 }
 
+/** First ticket number for a new pack in the store's state (1 for count-up GA/SC/ASC, 0 for DESC unless configured). */
+export function getStateFirstTicketNumber(recordOrContext = null, stateOrCtx = null) {
+  const countUp = isCountUpOnly(recordOrContext, stateOrCtx);
+  const candidates = [
+    recordOrContext?.stateConfig?.firstTicketNumber,
+    recordOrContext?.firstTicketNumber,
+    stateOrCtx?.stateConfig?.firstTicketNumber,
+    stateOrCtx?.firstTicketNumber
+  ];
+  for (const v of candidates) {
+    if (v === undefined || v === null || v === '') continue;
+    const n = Number(v);
+    if (Number.isFinite(n) && (!countUp || n >= 1)) return n;
+  }
+  return countUp ? 1 : 0;
+}
+
 export function isSlotCountdownDisplay(slot = null, stateOrCtx = null) {
   if (!slot || isCountUpOnly(slot, stateOrCtx)) return false;
   if (typeof slot.isCountdown === 'boolean') return slot.isCountdown;
@@ -3140,9 +3157,9 @@ export function loadState(targetStoreId = null) {
   const storeMeta = stores.find(st => st.id === storeId || st.storeId === storeId) || {
     id: storeId,
     name: (storeId === 'store_amigo') ? 'AMIGO FOOD MART' : (storeId === 'store_anish' ? 'ANISH STORE' : `${dispName.toUpperCase()} STORE`),
-    address: (storeId === 'store_amigo') ? '2300 MOODY RD WARNER ROBINS, GA, 31088' : (storeId === 'store_anish' ? 'South Carolina, USA' : `${dispName} Location`),
+    address: (storeId === 'store_amigo') ? '2300 MOODY RD WARNER ROBINS, GA, 31088' : (storeId === 'store_anish' ? 'South Carolina, USA' : ''),
     retailerNumber: (storeId === 'store_amigo') ? 'GA-89412' : (storeId === 'store_anish' ? 'SC-ANISH01' : ''),
-    phone: (storeId === 'store_amigo') ? '(478) 923-4567' : '(555) 000-0000',
+    phone: (storeId === 'store_amigo') ? '(478) 923-4567' : '',
     totalBoxes: 65,
     status: 'ACTIVE',
     lotteryJurisdiction: resolveStrictStoreJurisdiction({ storeId, storesList: stores }).jurisdiction
@@ -3195,28 +3212,31 @@ export function computeBoxSubtotals(rows = []) {
   for (const r of (Array.isArray(rows) ? rows : [])) {
     if (!r || r.isEmptySlot || String(r.game || r.gameName || '').toUpperCase() === 'EMPTY') continue;
     const boxNum = Number(r.box ?? r.boxNumber ?? 0);
-    if (!boxNum) continue;
+    const isFullBook = Boolean(r.isFullBookSale);
+    if (!boxNum && !isFullBook) continue;
     const sold = Number(r.ticketsSold ?? r.sold ?? 0) || 0;
     const amt = Number(r.amount ?? r.total ?? 0) || 0;
-    const cur = byBox.get(boxNum) || {
-      box: boxNum,
-      boxNumber: boxNum,
-      packCount: 0,
-      packs: [],
-      ticketsSold: 0,
-      totalSold: 0,
-      amount: 0,
-      totalAmount: 0,
-      total: 0
-    };
-    cur.packCount += 1;
-    cur.packs.push(String(r.packNumber ?? r.pack ?? ''));
-    cur.ticketsSold += sold;
-    cur.totalSold += sold;
-    cur.amount = Number((cur.amount + amt).toFixed(2));
-    cur.totalAmount = cur.amount;
-    cur.total = cur.amount;
-    byBox.set(boxNum, cur);
+    if (boxNum > 0) {
+      const cur = byBox.get(boxNum) || {
+        box: boxNum,
+        boxNumber: boxNum,
+        packCount: 0,
+        packs: [],
+        ticketsSold: 0,
+        totalSold: 0,
+        amount: 0,
+        totalAmount: 0,
+        total: 0
+      };
+      cur.packCount += 1;
+      cur.packs.push(String(r.packNumber ?? r.pack ?? ''));
+      cur.ticketsSold += sold;
+      cur.totalSold += sold;
+      cur.amount = Number((cur.amount + amt).toFixed(2));
+      cur.totalAmount = cur.amount;
+      cur.total = cur.amount;
+      byBox.set(boxNum, cur);
+    }
     totalTickets += sold;
     totalAmount = Number((totalAmount + amt).toFixed(2));
   }
@@ -3248,7 +3268,7 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
     const soKey = (so) => {
       if (!so || typeof so !== 'object') return '';
       const pk = String(so.basePackNumber || so.packNumber || '').replace(/\D/g, '') || String(so.gameName || '');
-      return `${Number(so.boxNumber || 0)}|${pk}|${Boolean(so.isReturned)}|${Boolean(so.isPartialTakeOut)}|${Number(so.startTicket ?? 0)}|${Number(so.closeTicket ?? so.currentTicket ?? 0)}`;
+      return `${Number(so.boxNumber || 0)}|${pk}|${Boolean(so.isReturned)}|${Boolean(so.isPartialTakeOut)}|${Boolean(so.isFullBookSale)}|${Number(so.startTicket ?? 0)}|${Number(so.closeTicket ?? so.currentTicket ?? 0)}`;
     };
     for (const so of (Array.isArray(serverState?.soldOutThisShift) ? serverState.soldOutThisShift : [])) {
       const k = soKey(so);
@@ -3511,25 +3531,26 @@ export function getCleanEmptyState(existingState = null) {
     explicitJurisdiction: existingState?.lotteryJurisdiction || storeMeta?.lotteryJurisdiction,
     storesList: getStoresList() || []
   });
-  const storeName = existingState?.storeName || ((storeId === 'store_amigo') ? 'AMIGO FOOD MART' : (storeId === 'store_anish' ? 'ANISH STORE' : `${dispName.toUpperCase()} STORE`));
-  const storeAddress = existingState?.storeAddress || ((storeId === 'store_amigo') ? '2300 MOODY RD WARNER ROBINS, GA, 31088' : (storeId === 'store_anish' ? 'South Carolina, USA' : `${dispName} Location`));
-  const retailerNumber = existingState?.retailerNumber || ((storeId === 'store_amigo') ? 'GA-89412' : (storeId === 'store_anish' ? 'SC-ANISH01' : ''));
+  const isAmigoStore = storeId === 'store_amigo';
+  const isAnishStore = storeId === 'store_anish';
+  const storeName = existingState?.storeName || storeMeta?.name || (isAmigoStore ? 'AMIGO FOOD MART' : (isAnishStore ? 'ANISH STORE' : ''));
+  const storeAddress = existingState?.storeAddress || storeMeta?.address || (isAmigoStore ? '2300 MOODY RD WARNER ROBINS, GA, 31088' : (isAnishStore ? 'South Carolina, USA' : ''));
+  const retailerNumber = existingState?.retailerNumber || storeMeta?.retailerNumber || (isAmigoStore ? 'GA-89412' : (isAnishStore ? 'SC-ANISH01' : ''));
   const registerName = existingState?.registerName || 'Register 1';
   const cashierName = existingState?.cashierName || 'master';
+  const fallbackEmail = storeMeta?.reportEmail || storeMeta?.ownerEmail || existingState?.reportEmail || existingState?.settings?.reportEmail || (Array.isArray(existingState?.settingsReportEmails) ? existingState.settingsReportEmails[0] : '') || '';
   const settings = existingState?.settings ? { ...existingState.settings } : {
     soundEnabled: true,
     voiceEnabled: true,
     autoPrint: true,
     autoEmail: false,
-    targetEmails: (storeId === 'store_amigo') ? 'amigofoodmart2300@gmail.com' : '',
+    targetEmails: isAmigoStore ? 'amigofoodmart2300@gmail.com' : fallbackEmail,
     operationMode: 'DAILY',
     warning1Days: 7,
     warning2Days: 12,
     warningOldDays: 21,
     zeroIndexed: true
   };
-
-  const fallbackEmail = storeMeta?.reportEmail || (existingState && existingState.reportEmail) || '';
   return {
     storeId,
     storeName,

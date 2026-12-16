@@ -14176,6 +14176,7 @@ body.dark-mode .scan-chip.chip-action.verified {
   .cr-modal-wrapper {
     padding: 18px 16px;
   }
+
   .cr-form-row-2,
   .cr-form-row-3,
   .cr-form-row-4 {
@@ -25440,6 +25441,44 @@ dialog#modalShiftReportViewer[open] {
   white-space: nowrap !important;
 }
 
+.setbox-btn-full-book {
+  min-width: 170px !important;
+  min-height: 44px !important;
+  padding: 6px 16px !important;
+  flex: 0 0 auto !important;
+  display: inline-flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 2px !important;
+  border-radius: 8px !important;
+  border: none !important;
+  background: #d97706 !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  line-height: 1.15 !important;
+  cursor: pointer !important;
+  text-align: center !important;
+  transition: all 0.12s ease !important;
+}
+
+.setbox-btn-full-book:hover {
+  background: #b45309 !important;
+}
+
+.setbox-btn-full-book .fbs-title {
+  font-size: 14px !important;
+  font-weight: 800 !important;
+  line-height: 1.15 !important;
+}
+
+.setbox-btn-full-book .fbs-sub {
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  opacity: 0.94 !important;
+  line-height: 1.15 !important;
+}
+
 .setbox-btn-action-primary {
   flex: 1 !important;
   white-space: nowrap !important;
@@ -25505,10 +25544,11 @@ dialog#modalShiftReportViewer[open] {
   }
 
   .setbox-modal-modern .setbox-btn-not-in-box,
+  .setbox-modal-modern .setbox-btn-full-book,
   .setbox-modal-modern .setbox-btn-action-primary,
   .setbox-modal-modern .setbox-btn-undo,
   .setbox-modal-modern .setbox-btn-done-green {
-    height: 48px !important;
+    min-height: 48px !important;
     font-size: 15px !important;
   }
 }

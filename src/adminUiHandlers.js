@@ -269,6 +269,28 @@ function lotteryStateOptions(selectedCode) {
     .join('');
 }
 
+async function refreshActiveLotteryStatesSelect(selectEl, selectedCode = '', placeholder = 'Select state…') {
+  if (!selectEl) return [];
+  const renderOpts = (statesList) => {
+    const active = (Array.isArray(statesList) ? statesList : []).filter(st => st && st.isActive !== false && st.code);
+    const normSel = String(selectedCode || '').trim().toUpperCase();
+    selectEl.innerHTML = `<option value="">${escAdminHtml(placeholder)}</option>` + active
+      .map(st => `<option value="${escAdminHtml(st.code)}" ${st.code === normSel ? 'selected' : ''}>${escAdminHtml(st.name)} (${escAdminHtml(st.code)}) · ${Number(st.bookDigits) === 6 ? '6-digit pack' : '7-digit book'}</option>`)
+      .join('');
+    if (normSel && active.some(st => st.code === normSel)) selectEl.value = normSel;
+    return active;
+  };
+  let list = renderOpts(cachedLotteryStates);
+  try {
+    const res = await fetch('/api/lottery-states');
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success && Array.isArray(data.states)) {
+      list = renderOpts(data.states);
+    }
+  } catch (_) { }
+  return list;
+}
+
 async function refreshLotteryStatesCache() {
   try {
     const data = await fetchLotteryStates();
@@ -949,6 +971,8 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
     document.getElementById('btnOpenStoreAppModal')?.addEventListener('click', async () => {
       sfx.keypad?.();
       setStoreAppAlert('');
+      const appStateSel = document.getElementById('appInputLotteryState');
+      void refreshActiveLotteryStatesSelect(appStateSel, appStateSel?.value || '', 'Select your state…');
       storeAppModal?.showModal();
       try {
         const cfg = await fetchPaymentGatewayConfig();
@@ -957,6 +981,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         }
       } catch (_) { }
     });
+    void refreshActiveLotteryStatesSelect(document.getElementById('appInputLotteryState'), '', 'Select your state…');
     document.getElementById('closeStoreAppModalBtn')?.addEventListener('click', () => storeAppModal?.close());
     document.getElementById('cancelStoreAppBtn')?.addEventListener('click', () => storeAppModal?.close());
 
@@ -964,6 +989,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       e.preventDefault();
       setStoreAppAlert('');
       const storeName = document.getElementById('appInputStoreName')?.value?.trim();
+      const lotteryState = document.getElementById('appInputLotteryState')?.value?.trim() || '';
       const ownerName = document.getElementById('appInputOwnerName')?.value?.trim();
       const lotteryRetailerId = document.getElementById('appInputRetailerId')?.value?.trim();
       const businessTaxId = document.getElementById('appInputTaxId')?.value?.trim();
@@ -979,6 +1005,11 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       const paymentMethodLabel = document.getElementById('appInputPaymentCardLast4')?.value?.trim() || 'Stripe Checkout';
       const paymentConfirmed = document.getElementById('appInputPaymentConfirm')?.checked !== false;
 
+      if (!lotteryState) {
+        setStoreAppAlert('Please select the state your store sells lottery in.', true);
+        document.getElementById('appInputLotteryState')?.focus();
+        return;
+      }
       if (requestedPassword && requestedPassword.length < 4) {
         setStoreAppAlert('Store login password must be at least 4 characters.', true);
         return;
@@ -1014,6 +1045,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
             paymentMethodLabel,
             paymentSessionId,
             storeName,
+            lotteryState,
             applicantName: ownerName,
             ownerName,
             retailerId: lotteryRetailerId,
@@ -1057,6 +1089,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             storeName,
+            lotteryState,
             ownerName,
             businessNumber: lotteryRetailerId,
             lotteryRetailerId,
@@ -1293,8 +1326,17 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       if (!selectedAppForReview) return;
       const notes = document.getElementById('adminAppNotesInput')?.value || '';
       const retailerValidChecked = Boolean(document.getElementById('adminAppVerifyRetailerValid')?.checked);
-      const extra = decision === 'APPROVE' && retailerValidChecked
-        ? { confirmOfficialRetailerValid: true, retailerAuthStatus: 'VALID' }
+      const selectedState = document.getElementById('adminAppStateSelect')?.value?.trim() || '';
+      if (decision === 'APPROVE' && !selectedState) {
+        showToast('Please select a Lottery State before approving this store.', 'error');
+        document.getElementById('adminAppStateSelect')?.focus();
+        return;
+      }
+      const extra = decision === 'APPROVE'
+        ? {
+            lotteryState: selectedState,
+            ...(retailerValidChecked ? { confirmOfficialRetailerValid: true, retailerAuthStatus: 'VALID' } : {})
+          }
         : {};
       const res = await reviewStoreApplication(selectedAppForReview.id, decision, 'admin', notes, extra);
       if (!res.success) {
@@ -1966,6 +2008,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         <div class="admin-review-kv-grid">
           <div><div class="admin-review-kv-label">Store Name</div><div class="admin-review-kv-val">${escapeHtml(app.storeName)}</div></div>
           <div><div class="admin-review-kv-label">Assigned Store ID</div><div class="admin-review-kv-val" style="font-family:var(--mono);">${escapeHtml(app.storeId || 'Pending')}</div></div>
+          <div><div class="admin-review-kv-label">Requested State</div><div class="admin-review-kv-val">${escapeHtml(app.lotteryState || parseStrictJurisdictionCode(app.lotteryJurisdiction) || 'Not specified')}</div></div>
           <div><div class="admin-review-kv-label">Owner / Applicant</div><div class="admin-review-kv-val">${escapeHtml(app.applicantName)}</div></div>
           <div><div class="admin-review-kv-label">Login Username</div><div class="admin-review-kv-val" style="font-family:var(--mono);">${escapeHtml(app.ownerUsername || 'Auto-assigned')}</div></div>
           <div><div class="admin-review-kv-label">Email Address</div><div class="admin-review-kv-val">${escapeHtml(app.applicantEmail || 'N/A')}</div></div>
@@ -2001,6 +2044,9 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       if (notesInput) notesInput.value = app.adminNotes || '';
       const retValidChk = document.getElementById('adminAppVerifyRetailerValid');
       if (retValidChk) retValidChk.checked = app.retailerAuthStatus === 'VALID';
+      const stateSel = document.getElementById('adminAppStateSelect');
+      const initialAppState = app.lotteryState || parseStrictJurisdictionCode(app.lotteryJurisdiction) || '';
+      void refreshActiveLotteryStatesSelect(stateSel, initialAppState, 'Select state (required)…');
 
       const files = Array.isArray(app.licenseFiles) ? app.licenseFiles : [];
       const switcher = document.getElementById('adminAppLicenseSwitcher');

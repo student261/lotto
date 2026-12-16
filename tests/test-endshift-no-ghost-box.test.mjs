@@ -24,9 +24,10 @@ const testCases = [
   { raw: '1689-149582-6-023(006)', game: '1689', pack: '149582', check: '6', tix: 23, display: '1689-149582-6-023 (006)', packSize: 30 },
   { raw: '1689-149582-6-023 (006)', game: '1689', pack: '149582', check: '6', tix: 23, display: '1689-149582-6-023 (006)', packSize: 30 },
   { raw: '1689-149582-6-023', game: '1689', pack: '149582', check: '6', tix: 23, display: '1689-149582-6-023 (006)', packSize: 30 },
-  { raw: '16891495820021', game: '1689', pack: '149582', check: '6', tix: 2, display: '1689-149582-6-002 (027)', packSize: 30 },
+  { raw: '16891495820152', game: '1689', pack: '149582', check: '6', tix: 15, display: '1689-149582-6-015 (014)', packSize: 30 },
   { raw: '1689-149582-6-002 (027)', game: '1689', pack: '149582', check: '6', tix: 2, display: '1689-149582-6-002 (027)', packSize: 30 },
-  { raw: '16891495820001', game: '1689', pack: '149582', check: '6', tix: 0, display: '1689-149582-6-000 (029)', packSize: 30 }
+  { raw: '16891495820286', game: '1689', pack: '149582', check: '6', tix: 28, display: '1689-149582-6-028 (001)', packSize: 30 },
+  { raw: '1689-149582-6-000 (029)', game: '1689', pack: '149582', check: '6', tix: 0, display: '1689-149582-6-000 (029)', packSize: 30 }
 ];
 
 testCases.forEach(({ raw, game, pack, check, tix, display, packSize }) => {
@@ -41,6 +42,19 @@ testCases.forEach(({ raw, game, pack, check, tix, display, packSize }) => {
   assert.equal(p.displayBarcode, display, `${raw} displayBarcode must be ${display}`);
   console.log(`  ✓ PASS: ${raw} -> ${display} [packSize: ${packSize}]`);
 });
+
+for (const { raw, candidates } of [
+  { raw: '16891495820021', candidates: [2, 21] },
+  { raw: '16891495820001', candidates: [0, 1] }
+]) {
+  const p = parseLotteryBarcode(raw);
+  assert.equal(p.isValid, false, `${raw} must flag layout ambiguity`);
+  assert.equal(p.isLayoutAmbiguous, true, `${raw} must set isLayoutAmbiguous`);
+  assert.equal(p.packNumber, '149582', `${raw} must keep 6-digit pack`);
+  const tixOpts = (p.ticketCandidates || []).map(c => c.ticketNumber).sort((a, b) => a - b);
+  assert.deepEqual(tixOpts, candidates, `${raw} must offer candidate tickets ${candidates.join('/')}`);
+  console.log(`  ✓ PASS (Ambiguous): ${raw} -> candidates ${tixOpts.join(', ')}`);
+}
 
 // 2. Georgia Regression Check
 console.log('\n--- 2. Georgia Regression Check ---');

@@ -81,7 +81,8 @@ test('Engine 4: SC 6-digit engine preserves leading zeros, game identity & check
   assert.strictEqual(sc1.gameNumber, '1689');
   assert.strictEqual(sc1.checkDigit, '6');
   assert.strictEqual(sc2.canonicalPack, '045114');
-  assert.strictEqual(matchStoreLotteryPack(sc1, '16891495820016', [], 'SC', 'store_anish'), true);
+  assert.strictEqual(matchStoreLotteryPack(sc1, '1689-149582-6-016', [], 'SC', 'store_anish'), true);
+  assert.strictEqual(matchStoreLotteryPack(sc1, '16891495820231', [], 'SC', 'store_anish'), true);
   assert.strictEqual(matchStoreLotteryPack(sc1, scDiffGameSamePack, [], 'SC', 'store_anish'), false, 'Rule C in SC');
   assert.strictEqual(matchStoreLotteryPack(sc1, scDiffCheckDigit, [], 'SC', 'store_anish'), false, 'Check digit mismatch in SC');
   assert.strictEqual(matchStoreLotteryPack(sc2, scLeadZeroTruncated, [], 'SC', 'store_anish'), false, 'Never strip leading zeros');

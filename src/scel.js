@@ -199,7 +199,12 @@ export const SCEL_GAMES = [
   { id: 'sc1704', gameNumber: '1704', barcodePrefix: '1704', name: 'COOKIE DOUGH', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1706', gameNumber: '1706', barcodePrefix: '1706', name: 'HOLIDAY SURPRISE!', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1707', gameNumber: '1707', barcodePrefix: '1707', name: 'MERRY MULTIPLIER', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1713', gameNumber: '1713', barcodePrefix: '1713', name: '10 TIMES LUCKY', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' }
+  { id: 'sc1713', gameNumber: '1713', barcodePrefix: '1713', name: '10 TIMES LUCKY', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  // Official SCEL pages (sample barcodes (099) -> 100/pack, (059) -> 60/pack):
+  // - #1708 SUPER LOTERIA ($5, 100/pack): https://www.sceducationlottery.com/Games/InstantGames
+  // - #1712 5 TIMES LUCKY ($5, 60/pack): https://www.sceducationlottery.com/Games/InstantGames
+  { id: 'sc1708', gameNumber: '1708', barcodePrefix: '1708', name: 'SUPER LOTERIA', price: 5, packSize: 100, bookValue: 500, jurisdiction: 'SCEL' },
+  { id: 'sc1712', gameNumber: '1712', barcodePrefix: '1712', name: '5 TIMES LUCKY', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' }
 ];
 
 /**
@@ -394,6 +399,57 @@ export function disambiguateContinuousLayout({ digits, knownPackSize = null, exp
   return !knownPackSize && tixA >= 150 && tixB <= 30;
 }
 
+/**
+ * SC-only continuous layout analyzer ([4G][6P][1C][3T] vs [4G][6P][3T][1Trailer]).
+ * Never flips Layout A -> Layout B solely from formula check-digit mismatch, and flags
+ * ambiguous cases where both layouts fall within the roll bounds with different tickets.
+ */
+export function analyzeScContinuousLayout({ digits, knownPackSize = null, expectedCheck = null, secInt = NaN }) {
+  const tixStrA = digits.slice(11, 14);
+  const tixStrB = digits.slice(10, 13);
+  const tixA = parseInt(tixStrA, 10);
+  const tixB = parseInt(tixStrB, 10);
+  const checkA = digits.slice(10, 11);
+  const upper = (knownPackSize != null && Number(knownPackSize) > 0) ? Number(knownPackSize) : 300;
+  const validA = !isNaN(tixA) && tixA >= 0 && tixA < upper;
+  const validB = !isNaN(tixB) && tixB >= 0 && tixB < upper;
+
+  if (knownPackSize != null && !isNaN(secInt)) {
+    const matchA = validA && (tixA + secInt + 1 === knownPackSize);
+    const matchB = validB && (tixB + secInt + 1 === knownPackSize);
+    if (matchB && !matchA) return { isLayoutB: true, isAmbiguous: false, tixA, tixB };
+    if (matchA && !matchB) return { isLayoutB: false, isAmbiguous: false, tixA, tixB };
+  }
+
+  if (validA && !validB) return { isLayoutB: false, isAmbiguous: false, tixA, tixB };
+  if (validB && !validA) return { isLayoutB: true, isAmbiguous: false, tixA, tixB };
+
+  if (validA && validB && tixA !== tixB) {
+    return {
+      isLayoutB: false,
+      isAmbiguous: true,
+      tixA,
+      tixB,
+      ticketCandidates: [
+        {
+          layout: 'A',
+          ticketNumber: tixA,
+          ticketString: tixStrA,
+          checkDigit: checkA
+        },
+        {
+          layout: 'B',
+          ticketNumber: tixB,
+          ticketString: tixStrB,
+          checkDigit: expectedCheck || checkA
+        }
+      ]
+    };
+  }
+
+  return { isLayoutB: false, isAmbiguous: false, tixA, tixB };
+}
+
 function isValidGs1RetailDigits(digits) {
   const s = String(digits || '').replace(/\D/g, '');
   if (![8, 12, 13].includes(s.length)) return false;
@@ -452,6 +508,7 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
   }
 
   let gameNumber, packNumber, checkDigit, ticketString, rawSuffix;
+  let scContinuousAmbiguity = null;
 
   const parsed = parseScelPrintedTicketNumber(s);
   const delimitedSc = (!parsed || !parsed.isValid)
@@ -476,13 +533,15 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
     if (digitsOnly.length === 14 || digitsOnly.length === 17 || (digitsOnly.length >= 18 && digitsOnly.length <= 30)) {
       gameNumber = digitsOnly.slice(0, 4);
       packNumber = digitsOnly.slice(4, 10);
-      const tempGame = findScelGame(gameNumber) || (customGames || []).find(g => (!g.jurisdiction || normalizeLotteryJurisdiction(g.jurisdiction) === 'SC') && (g.barcodePrefix === gameNumber || g.gameNumber === gameNumber));
+      const tempGame = findScelGame(gameNumber) || (customGames || []).find(g => (!g.jurisdiction || parseStrictJurisdictionCode(g.jurisdiction) === 'SC') && (g.barcodePrefix === gameNumber || g.gameNumber === gameNumber));
       const knownPackSize = tempGame?.packSize ?? null;
       const expectedCheck = computeScCheckDigit(packNumber);
       const explicitSuffix = parenSuffix || (digitsOnly.length === 17 ? digitsOnly.slice(14, 17) : null);
       const secInt = explicitSuffix ? parseInt(explicitSuffix, 10) : NaN;
 
-      const isLayoutB = disambiguateContinuousLayout({ digits: digitsOnly, knownPackSize, expectedCheck, secInt });
+      const layoutMeta = analyzeScContinuousLayout({ digits: digitsOnly, knownPackSize, expectedCheck, secInt });
+      scContinuousAmbiguity = layoutMeta.isAmbiguous ? layoutMeta : null;
+      const isLayoutB = layoutMeta.isLayoutB;
 
       if (isLayoutB) {
         ticketString = digitsOnly.slice(10, 13);
@@ -561,6 +620,14 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
     || null;
 
   if (!matchedGame) {
+    const parsedPack = packNumber || parsed?.packNumber || null;
+    const parsedChk = checkDigit || parsed?.checkDigit || null;
+    const parsedTixStr = ticketString || null;
+    const parsedTixNum = parsedTixStr && !isNaN(parseInt(parsedTixStr, 10)) ? parseInt(parsedTixStr, 10) : null;
+    const parsedPin = rawSuffix ? rawSuffix.replace(/[^0-9]/g, '') : null;
+    const canonicalUnknown = (gameNumber && parsedPack && parsedChk && parsedTixStr)
+      ? `${gameNumber}-${parsedPack}-${parsedChk}-${parsedTixStr}`
+      : null;
     return {
       isValid: false,
       jurisdiction: 'SC',
@@ -570,11 +637,56 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
       isRetailProduct: false,
       error: `Unknown SCEL game: ${gameNumber}`,
       gameNumber,
-      basePackNumber: packNumber || parsed?.packNumber || null,
-      checkDigit: checkDigit || parsed?.checkDigit || null,
+      packNumber: parsedPack,
+      basePackNumber: parsedPack,
+      packClean: parsedPack,
+      checkDigit: parsedChk,
+      checkCode: parsedChk,
+      packCombined: (parsedPack && parsedChk) ? `${parsedPack}-${parsedChk}` : parsedPack,
+      ticketNumber: parsedTixNum,
+      ticketString: parsedTixStr,
+      rawSuffix: rawSuffix || null,
+      securityCode: parsedPin || null,
+      hasExplicitSecurityCode: Boolean(rawSuffix),
+      canonicalId: canonicalUnknown,
+      standardBarcode: canonicalUnknown,
+      displayBarcode: (canonicalUnknown && rawSuffix) ? `${canonicalUnknown} ${rawSuffix}` : canonicalUnknown,
+      isLayoutAmbiguous: Boolean(scContinuousAmbiguity?.isAmbiguous),
+      needsTicketChoice: Boolean(scContinuousAmbiguity?.isAmbiguous),
+      ticketCandidates: scContinuousAmbiguity?.ticketCandidates || null,
       price: null,
       packSize: null,
       bookValue: null,
+      raw
+    };
+  }
+
+  if (scContinuousAmbiguity?.isAmbiguous && Array.isArray(scContinuousAmbiguity.ticketCandidates)) {
+    const cands = scContinuousAmbiguity.ticketCandidates;
+    const candLabels = cands.map(c => `#${c.ticketString}`).join(' / ');
+    return {
+      isValid: false,
+      jurisdiction: 'SC',
+      isLayoutAmbiguous: true,
+      needsTicketChoice: true,
+      isNonLotteryBarcode: false,
+      isRetailProduct: false,
+      gameNumber,
+      packNumber,
+      basePackNumber: packNumber,
+      packClean: packNumber,
+      checkDigit: checkDigit || cands[0]?.checkDigit || null,
+      checkCode: checkDigit || cands[0]?.checkDigit || null,
+      packCombined: (packNumber && (checkDigit || cands[0]?.checkDigit)) ? `${packNumber}-${checkDigit || cands[0]?.checkDigit}` : packNumber,
+      rawSuffix: rawSuffix || null,
+      securityCode: rawSuffix ? rawSuffix.replace(/[^0-9]/g, '') : null,
+      hasExplicitSecurityCode: Boolean(rawSuffix),
+      ticketCandidates: cands,
+      game: matchedGame,
+      price: matchedGame.price,
+      packSize: matchedGame.packSize,
+      gameName: matchedGame.name,
+      error: `Which ticket number is on the ticket? ${candLabels}`,
       raw
     };
   }
@@ -1202,7 +1314,8 @@ function extractScRawTicketPositionParts(raw) {
     const expectedCheck = computeScCheckDigit(packNumber);
     const explicitSuffix = parenSuffix || (digitsOnly.length === 17 ? digitsOnly.slice(14, 17) : null);
     const secInt = explicitSuffix ? parseInt(explicitSuffix, 10) : NaN;
-    const isLayoutB = disambiguateContinuousLayout({ digits: digitsOnly, knownPackSize: null, expectedCheck, secInt });
+    const layoutMeta = analyzeScContinuousLayout({ digits: digitsOnly, knownPackSize: null, expectedCheck, secInt });
+    const isLayoutB = layoutMeta.isLayoutB;
     const ticketString = isLayoutB ? digitsOnly.slice(10, 13) : digitsOnly.slice(11, 14);
     const checkDigit = isLayoutB ? expectedCheck : digitsOnly.slice(10, 11);
     const rawSuffix = parenSuffix ? `(${parenSuffix})` : (digitsOnly.length === 17 ? `(${digitsOnly.slice(14, 17)})` : null);

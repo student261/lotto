@@ -204,15 +204,16 @@ it('Continuous 14-digit ticket 001 "16700198693001" parses ticket #001, PIN 148'
   assert.equal(p.securityCode, '148');
 });
 
-it('Physical 14-digit scanned barcode "16700198690017" parses ticket #001 (NOT #017!)', () => {
+it('Ambiguous 14-digit SC barcode "16700198690017" triggers ticket choice (#001 / #017) with clean 6-digit pack', () => {
   const p = parseLotteryBarcode('16700198690017', [], 'SC');
-  assert.ok(p && p.isValid, 'Must be valid');
+  assert.ok(p);
+  assert.equal(p.isValid, false, 'Must route ambiguous continuous SC scan to context resolution / choice prompt');
+  assert.equal(p.isLayoutAmbiguous, true);
+  assert.equal(p.needsTicketChoice, true);
   assert.equal(p.gameNumber, '1670');
   assert.equal(p.packNumber, '019869', 'Must be clean 6-digit pack, NEVER 7 digits');
-  assert.equal(p.ticketNumber, 1, 'Must parse as Ticket #001 (NOT #017)');
-  assert.equal(p.ticketString, '001');
-  assert.equal(p.securityCode, '148');
-  assert.equal(p.displayBarcode, '1670-019869-9-001 (148)');
+  const candidateTix = (p.ticketCandidates || []).map(c => c.ticketNumber).sort((a, b) => a - b);
+  assert.deepEqual(candidateTix, [1, 17], 'Candidates must include #001 and #017');
 });
 
 // ----------------------------------------------------------------------------
