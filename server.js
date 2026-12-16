@@ -1188,7 +1188,7 @@ async function syncStateToNormalizedTables(state, db) {
     for (const inv of state.inventory) {
       if (!inv.packNumber) continue;
       const pPrice = parseNum(inv.price, 1);
-      const pSize = inv.packSize || (pPrice >= 50 ? 18 : Math.floor(300 / pPrice));
+      const pSize = parseIntSafe(inv.packSize) || (pPrice >= 50 ? 18 : Math.floor(300 / pPrice)); // may arrive as "10 tickets"
       const todayStr = new Date().toLocaleDateString('en-US');
 
       await db.query(
@@ -8700,5 +8700,6 @@ export {
   buildShiftReportPersistencePayload,
   formatLocalBusinessDate,
   saveLotteryStateToDatabase,
+  syncStateToNormalizedTables,
   setMockDatabaseForTest
 };
