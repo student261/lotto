@@ -65,8 +65,8 @@ fs.writeFileSync(path.join(tempDataDir, 'admin_state.json'), JSON.stringify({
   admins: [{ id: 'adm1', username: 'admin', password_hash: makeHash(adminPass), role: 'SUPER_ADMIN', is_active: 1 }],
   adminSessions: [],
   lotteryStates: [
-    { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: 1, numberingDirection: 'ASC', isActive: true },
-    { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: 1, numberingDirection: 'ASC', isActive: true }
+    { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: 0, numberingDirection: 'ASC', isActive: true },
+    { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: 0, numberingDirection: 'ASC', isActive: true }
   ],
   stores: [{
     storeId: sid,
@@ -310,8 +310,8 @@ try {
   assert.equal(midEndShiftOps.b1Curr, 11);
   assert.equal(midEndShiftOps.b2Status, 'EMPTY', 'End Shift Sold Out clears slot to EMPTY while PENDING');
   assert.equal(midEndShiftOps.soCount, 1);
-  assert.equal(midEndShiftOps.soTickets, 21);
-  assert.equal(midEndShiftOps.soAmount, 420);
+  assert.equal(midEndShiftOps.soTickets, 20);
+  assert.equal(midEndShiftOps.soAmount, 400);
 
   await evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
   await sleep(250);
@@ -331,9 +331,9 @@ try {
     const sheetTix = document.getElementById('drSheetTickets')?.textContent?.trim();
     return { sheetTotal, sheetTix };
   })()`);
-  // Box 1: 001 -> 011 = 10 tix * $10 = $100; Box 2: 010..030 SOLD_OUT = 21 tix * $20 = $420 => $520 (31 tickets)
-  assert.equal(dayRep.sheetTix, '31', `Day Report shows 31 tickets (got ${dayRep.sheetTix})`);
-  assert.equal(dayRep.sheetTotal, '$520.00', `Day Report shows $520.00 (got ${dayRep.sheetTotal})`);
+  // Box 1: 001 -> 011 = 10 tix * $10 = $100; Box 2: 010->030 SOLD_OUT = 20 tix * $20 = $400 => $500 (30 tickets)
+  assert.equal(dayRep.sheetTix, '30', `Day Report shows 30 tickets (got ${dayRep.sheetTix})`);
+  assert.equal(dayRep.sheetTotal, '$500.00', `Day Report shows $500.00 (got ${dayRep.sheetTotal})`);
 
   // 5. Server shift-close endpoints do NOT reject with 403 RETAILER_AUTH_REQUIRED
   // Wait for Get Report + navDayReport background sync debounce to settle, then read exact revision on disk

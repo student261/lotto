@@ -3,174 +3,31 @@
 // Phase 1 Foundation: Isolated Game Catalog & Printed Pack-Ticket Number Parser
 // ============================================================================
 
+// One per-state default first ticket number for GA and SC (0 = 000..packSize-1; 1 = 001..packSize).
+export const DEFAULT_FIRST_TICKET_NUMBER = 0;
+
 /**
  * Isolated South Carolina Education Lottery (SCEL) Game Catalog.
  * Contains only verified SCEL games — completely isolated from Georgia's SAMPLE_GAMES.
  */
+// SC-only additions from SC_Games_with_Prices.csv (never exposed to Georgia / legacy non-SC lookups)
+export const SC_CSV_ADDED_NUMBERS = new Set([
+  '1578', '1613', '1626', '1648', '1658', '1660', '1666', '1667', '1668',
+  '1669', '1672', '1680', '1681', '1692', '1694', '1700', '1716', '1722'
+]);
+
 export const SCEL_GAMES = [
-  {
-    id: 'sc1705',
-    gameNumber: '1705',
-    barcodePrefix: '1705',
-    name: 'LIGHT UP THE SEASON',
-    price: 2,
-    packSize: 150,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1684',
-    gameNumber: '1684',
-    barcodePrefix: '1684',
-    name: 'HIT $500',
-    price: 10,
-    packSize: 30,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1714',
-    gameNumber: '1714',
-    barcodePrefix: '1714',
-    name: '25 TIMES LUCKY',
-    price: 20,
-    packSize: 30,
-    bookValue: 600,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1689',
-    gameNumber: '1689',
-    barcodePrefix: '1689',
-    name: 'CASH MONEY',
-    price: 10,
-    packSize: 30,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1688',
-    gameNumber: '1688',
-    barcodePrefix: '1688',
-    name: 'THE PRICE IS RIGHT',
-    price: 10,
-    packSize: 30,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1676',
-    gameNumber: '1676',
-    barcodePrefix: '1676',
-    name: 'DOUBLE DOUBLER',
-    price: 1,
-    packSize: 300,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1677',
-    gameNumber: '1677',
-    barcodePrefix: '1677',
-    name: 'TRIPLE 777',
-    price: 2,
-    packSize: 150,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1702',
-    gameNumber: '1702',
-    barcodePrefix: '1702',
-    name: 'HOLIDAY CASH',
-    price: 5,
-    packSize: 60,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1646',
-    gameNumber: '1646',
-    barcodePrefix: '1646',
-    name: 'CAROLINA GOLD',
-    price: 5,
-    packSize: 60,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1670',
-    gameNumber: '1670',
-    barcodePrefix: '1670',
-    name: 'HIT $100',
-    price: 2,
-    packSize: 150,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1678',
-    gameNumber: '1678',
-    barcodePrefix: '1678',
-    name: '7-11-21 TRIPLER',
-    price: 2,
-    packSize: 150,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1690',
-    gameNumber: '1690',
-    barcodePrefix: '1690',
-    name: '$200,000 PAYDAY',
-    price: 5,
-    packSize: 60,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1691',
-    gameNumber: '1691',
-    barcodePrefix: '1691',
-    name: 'BIG MATCH BONUS',
-    price: 5,
-    packSize: 60,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1665',
-    gameNumber: '1665',
-    barcodePrefix: '1665',
-    name: '200X',
-    price: 10,
-    packSize: 30,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1683',
-    gameNumber: '1683',
-    barcodePrefix: '1683',
-    name: 'MAGNIFICENT JUMBO BUCKS',
-    price: 10,
-    packSize: 30,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  {
-    id: 'sc1618',
-    gameNumber: '1618',
-    barcodePrefix: '1618',
-    name: 'IN THE GREEN',
-    price: 5,
-    packSize: 60,
-    bookValue: 300,
-    jurisdiction: 'SCEL'
-  },
-  // Verified active & recent SCEL scratch-offs from sceducationlottery.com
-  { id: 'sc1647', gameNumber: '1647', barcodePrefix: '1647', name: 'QUICK CASH', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1649', gameNumber: '1649', barcodePrefix: '1649', name: 'SAPPHIRE SURPRISE', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  // Updated from data/SC_Games_with_Prices.csv (56 games: 39 Official SCEL, 17 scratchsmarter.com)
+  // Plus 11 older SCEL games kept for existing packs. Note: 18 newly added CSV games and 7 repriced
+  // games (1646, 1665, 1676, 1677, 1683, 1688, 1691) have packSize: null until confirmed by store/bracket.
+  { id: 'sc1578', gameNumber: '1578', barcodePrefix: '1578', name: 'Giant Jumbo Bucks', price: 5, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1613', gameNumber: '1613', barcodePrefix: '1613', name: 'Hit $100', price: 2, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1618', gameNumber: '1618', barcodePrefix: '1618', name: 'In the Green', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1626', gameNumber: '1626', barcodePrefix: '1626', name: 'Jumbo Bucks', price: 2, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1646', gameNumber: '1646', barcodePrefix: '1646', name: 'Match 2 Win', price: 1, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1647', gameNumber: '1647', barcodePrefix: '1647', name: 'Quick Cash', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1648', gameNumber: '1648', barcodePrefix: '1648', name: 'Epic Riches', price: 10, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1649', gameNumber: '1649', barcodePrefix: '1649', name: 'Sapphire Surprise', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
   { id: 'sc1651', gameNumber: '1651', barcodePrefix: '1651', name: 'LADY JUMBO BUCKS CROSSWORD', price: 3, packSize: 100, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1652', gameNumber: '1652', barcodePrefix: '1652', name: 'BINGO', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1653', gameNumber: '1653', barcodePrefix: '1653', name: 'MILLIONAIRE BONUS', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
@@ -178,33 +35,58 @@ export const SCEL_GAMES = [
   { id: 'sc1655', gameNumber: '1655', barcodePrefix: '1655', name: 'TRIPLE 333', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1656', gameNumber: '1656', barcodePrefix: '1656', name: 'LUCKY MATCH DOUBLER', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1657', gameNumber: '1657', barcodePrefix: '1657', name: 'LOTERIA', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1658', gameNumber: '1658', barcodePrefix: '1658', name: 'Mighty Jumbo Bucks', price: 10, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1660', gameNumber: '1660', barcodePrefix: '1660', name: '$100, $200 or $300!', price: 10, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
   { id: 'sc1661', gameNumber: '1661', barcodePrefix: '1661', name: '10X', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1662', gameNumber: '1662', barcodePrefix: '1662', name: '20X', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1663', gameNumber: '1663', barcodePrefix: '1663', name: '50X', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
   { id: 'sc1664', gameNumber: '1664', barcodePrefix: '1664', name: '100X', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1671', gameNumber: '1671', barcodePrefix: '1671', name: 'HIT $250', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1673', gameNumber: '1673', barcodePrefix: '1673', name: 'SUPER LOTERIA', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1674', gameNumber: '1674', barcodePrefix: '1674', name: 'GOLD VAULT EXTRA PLAY', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1675', gameNumber: '1675', barcodePrefix: '1675', name: 'TIC TAC DOUBLER', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1679', gameNumber: '1679', barcodePrefix: '1679', name: 'FIVEFOLD LUCKY', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1682', gameNumber: '1682', barcodePrefix: '1682', name: 'JUMBO BUCKS', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1685', gameNumber: '1685', barcodePrefix: '1685', name: 'HIT $50', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1687', gameNumber: '1687', barcodePrefix: '1687', name: 'JUNIOR JUMBO BUCKS', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1695', gameNumber: '1695', barcodePrefix: '1695', name: 'TRIPLE RED 777', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1696', gameNumber: '1696', barcodePrefix: '1696', name: 'TRIPLE RED 777', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1697', gameNumber: '1697', barcodePrefix: '1697', name: 'TRIPLE RED 777', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1698', gameNumber: '1698', barcodePrefix: '1698', name: 'TRIPLE RED 777', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1699', gameNumber: '1699', barcodePrefix: '1699', name: 'GIANT JUMBO BUCKS', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1703', gameNumber: '1703', barcodePrefix: '1703', name: 'MIGHTY JUMBO BUCKS', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1704', gameNumber: '1704', barcodePrefix: '1704', name: 'COOKIE DOUGH', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1706', gameNumber: '1706', barcodePrefix: '1706', name: 'HOLIDAY SURPRISE!', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1707', gameNumber: '1707', barcodePrefix: '1707', name: 'MERRY MULTIPLIER', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
-  { id: 'sc1713', gameNumber: '1713', barcodePrefix: '1713', name: '10 TIMES LUCKY', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
-  // Official SCEL pages (sample barcodes (099) -> 100/pack, (059) -> 60/pack):
-  // - #1708 SUPER LOTERIA ($5, 100/pack): https://www.sceducationlottery.com/Games/InstantGames
-  // - #1712 5 TIMES LUCKY ($5, 60/pack): https://www.sceducationlottery.com/Games/InstantGames
-  { id: 'sc1708', gameNumber: '1708', barcodePrefix: '1708', name: 'SUPER LOTERIA', price: 5, packSize: 100, bookValue: 500, jurisdiction: 'SCEL' },
-  { id: 'sc1712', gameNumber: '1712', barcodePrefix: '1712', name: '5 TIMES LUCKY', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' }
+  { id: 'sc1665', gameNumber: '1665', barcodePrefix: '1665', name: '200X', price: 20, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1666', gameNumber: '1666', barcodePrefix: '1666', name: 'Junior Jumbo Bucks', price: 1, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1667', gameNumber: '1667', barcodePrefix: '1667', name: '3 Times Lucky', price: 1, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1668', gameNumber: '1668', barcodePrefix: '1668', name: 'Star Power', price: 5, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1669', gameNumber: '1669', barcodePrefix: '1669', name: 'Winning Spree', price: 10, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1670', gameNumber: '1670', barcodePrefix: '1670', name: 'Hit $100', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1671', gameNumber: '1671', barcodePrefix: '1671', name: 'Hit $250', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1672', gameNumber: '1672', barcodePrefix: '1672', name: 'Treasure Hunt', price: 3, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1673', gameNumber: '1673', barcodePrefix: '1673', name: 'SUPER LOTERIA™', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1674', gameNumber: '1674', barcodePrefix: '1674', name: 'Gold Vault Extra Play', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1675', gameNumber: '1675', barcodePrefix: '1675', name: 'Tic Tac Doubler', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1676', gameNumber: '1676', barcodePrefix: '1676', name: 'Cash Lines', price: 3, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1677', gameNumber: '1677', barcodePrefix: '1677', name: 'Aces High', price: 1, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1678', gameNumber: '1678', barcodePrefix: '1678', name: '7-11-21 Tripler', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1679', gameNumber: '1679', barcodePrefix: '1679', name: 'Fivefold Lucky', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1680', gameNumber: '1680', barcodePrefix: '1680', name: 'Tenfold Lucky', price: 10, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1681', gameNumber: '1681', barcodePrefix: '1681', name: 'Lady Jumbo Bucks Crossword', price: 3, packSize: null, bookValue: null, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1682', gameNumber: '1682', barcodePrefix: '1682', name: 'Jumbo Bucks', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1683', gameNumber: '1683', barcodePrefix: '1683', name: 'Magnificent Jumbo Bucks', price: 20, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1684', gameNumber: '1684', barcodePrefix: '1684', name: 'Hit $500', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1685', gameNumber: '1685', barcodePrefix: '1685', name: 'Hit $50', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1687', gameNumber: '1687', barcodePrefix: '1687', name: 'Junior Jumbo Bucks', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1688', gameNumber: '1688', barcodePrefix: '1688', name: 'THE PRICE IS RIGHT™', price: 5, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1689', gameNumber: '1689', barcodePrefix: '1689', name: 'Cash Money', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1690', gameNumber: '1690', barcodePrefix: '1690', name: '$200,000 Payday', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1691', gameNumber: '1691', barcodePrefix: '1691', name: 'Big Match Bonus', price: 10, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1692', gameNumber: '1692', barcodePrefix: '1692', name: 'Ultimate Millions', price: 20, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1694', gameNumber: '1694', barcodePrefix: '1694', name: 'High Voltage', price: 5, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1695', gameNumber: '1695', barcodePrefix: '1695', name: 'Triple Red 777 ($1)', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' }, // PriceSource: scratchsmarter.com (not official, confirm)
+  { id: 'sc1696', gameNumber: '1696', barcodePrefix: '1696', name: 'Triple Red 777 ($2)', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1697', gameNumber: '1697', barcodePrefix: '1697', name: 'Triple Red 777 ($5)', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1698', gameNumber: '1698', barcodePrefix: '1698', name: 'Triple Red 777 ($10)', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1699', gameNumber: '1699', barcodePrefix: '1699', name: 'Giant Jumbo Bucks', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1700', gameNumber: '1700', barcodePrefix: '1700', name: 'Hit $500', price: 10, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1702', gameNumber: '1702', barcodePrefix: '1702', name: 'Hit $250', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1703', gameNumber: '1703', barcodePrefix: '1703', name: 'Mighty Jumbo Bucks', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1704', gameNumber: '1704', barcodePrefix: '1704', name: 'Cookie Dough', price: 1, packSize: 300, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1705', gameNumber: '1705', barcodePrefix: '1705', name: 'Light Up the Season', price: 2, packSize: 150, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1706', gameNumber: '1706', barcodePrefix: '1706', name: 'Holiday Surprise!', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1707', gameNumber: '1707', barcodePrefix: '1707', name: 'Merry Multiplier', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1708', gameNumber: '1708', barcodePrefix: '1708', name: 'SUPER LOTERIA™', price: 5, packSize: 100, bookValue: 500, jurisdiction: 'SCEL' },
+  { id: 'sc1712', gameNumber: '1712', barcodePrefix: '1712', name: '5 Times Lucky', price: 5, packSize: 60, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1713', gameNumber: '1713', barcodePrefix: '1713', name: '10 Times Lucky', price: 10, packSize: 30, bookValue: 300, jurisdiction: 'SCEL' },
+  { id: 'sc1714', gameNumber: '1714', barcodePrefix: '1714', name: '25 Times Lucky', price: 20, packSize: 30, bookValue: 600, jurisdiction: 'SCEL' },
+  { id: 'sc1716', gameNumber: '1716', barcodePrefix: '1716', name: 'Power Spot Bingo', price: 3, packSize: null, bookValue: null, jurisdiction: 'SCEL' },
+  { id: 'sc1722', gameNumber: '1722', barcodePrefix: '1722', name: 'Lady Jumbo Bucks Crossword', price: 3, packSize: null, bookValue: null, jurisdiction: 'SCEL' }
 ];
 
 /**
@@ -231,11 +113,13 @@ export function computeScCheckDigit(packNumber) {
  * @param {string|number} gameNumber - 4-digit SCEL game number
  * @returns {object|null} SCEL game object or null if not found
  */
-export function findScelGame(gameNumber) {
+export function findScelGame(gameNumber, { includeCsvAdded = true } = {}) {
   if (!gameNumber) return null;
   const str = String(gameNumber).trim();
   const cleanNum = str.replace(/^scel_|^sc_?/, '');
-  return SCEL_GAMES.find(g => g.gameNumber === str || g.barcodePrefix === str || g.id === str || g.gameNumber === cleanNum || g.barcodePrefix === cleanNum) || null;
+  const found = SCEL_GAMES.find(g => g.gameNumber === str || g.barcodePrefix === str || g.id === str || g.gameNumber === cleanNum || g.barcodePrefix === cleanNum) || null;
+  if (found && !includeCsvAdded && SC_CSV_ADDED_NUMBERS.has(found.gameNumber)) return null;
+  return found;
 }
 
 /**
@@ -248,6 +132,45 @@ export function isScelGameNumber(gameNumber) {
   if (!gameNumber) return false;
   const str = String(gameNumber).trim();
   return SCEL_GAMES.some(g => g.gameNumber === str || g.barcodePrefix === str);
+}
+
+/**
+ * Pre-CSV SCEL membership check used by Georgia paths so SC-CSV additions never alter GA behavior.
+ */
+export function isLegacyScelGameNumber(gameNumber) {
+  if (!gameNumber) return false;
+  const str = String(gameNumber).trim();
+  if (SC_CSV_ADDED_NUMBERS.has(str)) return false;
+  return SCEL_GAMES.some(g => g.gameNumber === str || g.barcodePrefix === str);
+}
+
+function resolveScGameWithCustom(gameNumber, customGames = []) {
+  const catalogGame = findScelGame(gameNumber);
+  const custom = (customGames || []).find(g => {
+    if (!g) return false;
+    const jur = parseStrictJurisdictionCode(g.jurisdiction);
+    const matchPrefix = g.barcodePrefix === gameNumber || g.gameNumber === gameNumber;
+    return matchPrefix && jur === 'SC';
+  }) || null;
+  if (catalogGame && custom) {
+    const effSize = Number(custom.packSize) > 0 ? Number(custom.packSize) : catalogGame.packSize;
+    const effPrice = catalogGame.price ?? Number(custom.price) ?? null;
+    return {
+      ...catalogGame,
+      packSize: effSize ?? null,
+      bookValue: (effSize && effPrice) ? effSize * effPrice : catalogGame.bookValue
+    };
+  }
+  return catalogGame || custom || null;
+}
+
+function computeExplicitBracketPackSize(ticketNum, rawSuffix) {
+  if (!rawSuffix || typeof ticketNum !== 'number' || Number.isNaN(ticketNum) || ticketNum < 0) return null;
+  const m = String(rawSuffix).trim().match(/^[([{]?(\d{3})[)\]}]?$/);
+  if (!m) return null;
+  const rrr = parseInt(m[1], 10);
+  const total = ticketNum + rrr + 1;
+  return (!Number.isNaN(rrr) && rrr >= 0 && total >= 2) ? total : null;
 }
 
 /**
@@ -533,7 +456,7 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
     if (digitsOnly.length === 14 || digitsOnly.length === 17 || (digitsOnly.length >= 18 && digitsOnly.length <= 30)) {
       gameNumber = digitsOnly.slice(0, 4);
       packNumber = digitsOnly.slice(4, 10);
-      const tempGame = findScelGame(gameNumber) || (customGames || []).find(g => (!g.jurisdiction || parseStrictJurisdictionCode(g.jurisdiction) === 'SC') && (g.barcodePrefix === gameNumber || g.gameNumber === gameNumber));
+      const tempGame = resolveScGameWithCustom(gameNumber, customGames);
       const knownPackSize = tempGame?.packSize ?? null;
       const expectedCheck = computeScCheckDigit(packNumber);
       const explicitSuffix = parenSuffix || (digitsOnly.length === 17 ? digitsOnly.slice(14, 17) : null);
@@ -610,14 +533,7 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
   }
 
   // Verify game existence against SCEL catalog or confirmed SC custom games (never invent price/packSize)
-  const matchedGame = findScelGame(gameNumber)
-    || (customGames || []).find(g => {
-      if (!g) return false;
-      const jur = parseStrictJurisdictionCode(g.jurisdiction);
-      const matchPrefix = g.barcodePrefix === gameNumber || g.gameNumber === gameNumber;
-      return matchPrefix && jur === 'SC';
-    })
-    || null;
+  const matchedGame = resolveScGameWithCustom(gameNumber, customGames);
 
   if (!matchedGame) {
     const parsedPack = packNumber || parsed?.packNumber || null;
@@ -648,6 +564,7 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
       rawSuffix: rawSuffix || null,
       securityCode: parsedPin || null,
       hasExplicitSecurityCode: Boolean(rawSuffix),
+      bracketPackSize: computeExplicitBracketPackSize(parsedTixNum, rawSuffix),
       canonicalId: canonicalUnknown,
       standardBarcode: canonicalUnknown,
       displayBarcode: (canonicalUnknown && rawSuffix) ? `${canonicalUnknown} ${rawSuffix}` : canonicalUnknown,
@@ -703,7 +620,8 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
       raw
     };
   }
-  if (packSize != null && ticketNum >= packSize) {
+  const bracketPackSize = computeExplicitBracketPackSize(ticketNum, rawSuffix);
+  if (packSize != null && ticketNum >= packSize && !(bracketPackSize && ticketNum < bracketPackSize)) {
     if (findScelGame(gameNumber) || (customGames || []).some(g => (g.barcodePrefix === gameNumber || g.gameNumber === gameNumber) && g.packSize)) {
       return {
         isValid: false,
@@ -758,6 +676,7 @@ export function adaptScelToLotteryBarcode(raw, customGames = []) {
     securityCode: sec,
     hasExplicitSecurityCode: Boolean(rawSuffix),
     isCountdownDerived: Boolean(!rawSuffix && countdownCode),
+    bracketPackSize,
     rawSuffix: finalSuffix,
     standardBarcode,
     canonicalId,
@@ -886,14 +805,14 @@ export function resolveStrictStoreJurisdiction({
     return statesArr.find(s => s && String(s.code || '').trim().toUpperCase() === c) || null;
   };
   const buildStateMeta = (entry, fallbackJur, fallbackCode = null) => {
-    const firstTkt = (entry && entry.firstTicketNumber !== undefined && entry.firstTicketNumber !== null && Number.isFinite(Number(entry.firstTicketNumber)))
-      ? Number(entry.firstTicketNumber)
-      : null;
-    const tixPerPack = (entry && Number(entry.ticketsPerPack || entry.packSize) > 0)
-      ? Number(entry.ticketsPerPack || entry.packSize)
-      : null;
     const dir = (entry && typeof entry.numberingDirection === 'string' && entry.numberingDirection.trim())
       ? entry.numberingDirection.trim().toUpperCase()
+      : null;
+    const firstTkt = (entry && entry.firstTicketNumber !== undefined && entry.firstTicketNumber !== null && Number.isFinite(Number(entry.firstTicketNumber)))
+      ? Number(entry.firstTicketNumber)
+      : (dir === 'DESC' ? 0 : DEFAULT_FIRST_TICKET_NUMBER);
+    const tixPerPack = (entry && Number(entry.ticketsPerPack || entry.packSize) > 0)
+      ? Number(entry.ticketsPerPack || entry.packSize)
       : null;
     return {
       stateCode: entry?.code ? String(entry.code).trim().toUpperCase() : (fallbackCode || fallbackJur),

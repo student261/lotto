@@ -78,13 +78,15 @@ function runUnitTests() {
       ...extra
     });
 
-    assert.equal(calculateSlotSoldTickets(mk(23, 30)), 8, `${dirLabel} 023->030 SOLD_OUT = 8`);
-    assert.equal(calculateSoldOutRecordTickets(mk(23, 30)), 8, `${dirLabel} record 023->030 = 8`);
-    assert.equal(calculateSoldOutRecordSalesAmount(mk(23, 30)), 80, `${dirLabel} 023->030 = $80`);
+    const exp23 = isCd ? 8 : 7;
+    const exp29 = isCd ? 2 : 1;
+    assert.equal(calculateSlotSoldTickets(mk(23, 30)), exp23, `${dirLabel} 023->030 SOLD_OUT = ${exp23}`);
+    assert.equal(calculateSoldOutRecordTickets(mk(23, 30)), exp23, `${dirLabel} record 023->030 = ${exp23}`);
+    assert.equal(calculateSoldOutRecordSalesAmount(mk(23, 30)), exp23 * 10, `${dirLabel} 023->030 = $${exp23 * 10}`);
 
-    assert.equal(calculateSlotSoldTickets(mk(29, 30)), 2, `${dirLabel} 029->030 SOLD_OUT = 2`);
-    assert.equal(calculateSoldOutRecordTickets(mk(29, 30)), 2, `${dirLabel} record 029->030 = 2`);
-    assert.equal(calculateSoldOutRecordSalesAmount(mk(29, 30)), 20, `${dirLabel} 029->030 = $20`);
+    assert.equal(calculateSlotSoldTickets(mk(29, 30)), exp29, `${dirLabel} 029->030 SOLD_OUT = ${exp29}`);
+    assert.equal(calculateSoldOutRecordTickets(mk(29, 30)), exp29, `${dirLabel} record 029->030 = ${exp29}`);
+    assert.equal(calculateSoldOutRecordSalesAmount(mk(29, 30)), exp29 * 10, `${dirLabel} 029->030 = $${exp29 * 10}`);
 
     assert.equal(calculateSlotSoldTickets(mk(0, 30)), 30, `${dirLabel} 000->030 SOLD_OUT = 30`);
     assert.equal(calculateSoldOutRecordTickets(mk(0, 30)), 30, `${dirLabel} record 000->030 = 30`);
@@ -107,7 +109,7 @@ function runUnitTests() {
 
   // 3. Other pack sizes & prices
   assert.equal(calculateSlotSoldTickets({ packSize: 60, price: 5, startTicket: 55, currentTicket: 60, status: 'SOLD_OUT', isCountdown: true }), 6);
-  assert.equal(calculateSlotSoldTickets({ packSize: 150, price: 2, startTicket: 140, currentTicket: 150, status: 'SOLD_OUT', isCountdown: false }), 11);
+  assert.equal(calculateSlotSoldTickets({ packSize: 150, price: 2, startTicket: 140, currentTicket: 150, status: 'SOLD_OUT', isCountdown: false }), 10);
   assert.equal(calculateSlotSoldTickets({ packSize: 300, price: 1, startTicket: 0, currentTicket: 300, status: 'SOLD_OUT', isCountdown: true }), 300);
 
   // 4. Multi-shift cumulative cap prevents exceeding packSize across shifts
@@ -542,13 +544,13 @@ async function runBrowserE2E() {
       };
     })()`);
 
-    assert.equal(scCheck.b1Sold, 8, `SC Box 1 sold must be 8 (got ${scCheck.b1Sold})`);
-    assert.equal(scCheck.b1Amt, 80, `SC Box 1 amount must be 80 (got ${scCheck.b1Amt})`);
-    assert.equal(scCheck.rowSum, 80, `SC row sum must equal $80 (got ${scCheck.rowSum})`);
-    assert.equal(scCheck.soSold, 8);
-    assert.equal(scCheck.soAmt, 80);
-    assert.equal(scCheck.repSub, '$80.00', `SC Shift Report subtotal must be $80.00 (got ${scCheck.repSub})`);
-    assert.equal(scCheck.drSales, '$80.00', `SC Day Report total must be $80.00 (got ${scCheck.drSales})`);
+    assert.equal(scCheck.b1Sold, 7, `SC Box 1 sold must be 7 (got ${scCheck.b1Sold})`);
+    assert.equal(scCheck.b1Amt, 70, `SC Box 1 amount must be 70 (got ${scCheck.b1Amt})`);
+    assert.equal(scCheck.rowSum, 70, `SC row sum must equal $70 (got ${scCheck.rowSum})`);
+    assert.equal(scCheck.soSold, 7);
+    assert.equal(scCheck.soAmt, 70);
+    assert.equal(scCheck.repSub, '$70.00', `SC Shift Report subtotal must be $70.00 (got ${scCheck.repSub})`);
+    assert.equal(scCheck.drSales, '$70.00', `SC Day Report total must be $70.00 (got ${scCheck.drSales})`);
 
     // Scenario 2: Switch to isolated GA Store (Open 029 -> Close 030 = 2 tickets / $20 + Box 2/3 Excluded $0.00) & Open 000 -> Close 030 = 30 tickets / $300 + Stale History reload check
     await evalJs(`(() => {
@@ -631,11 +633,11 @@ async function runBrowserE2E() {
       return { r1Sold: r1?.sold, r1Amt: r1?.amount, r4Sold: r4?.sold, r4Amt: r4?.amount, multiSum };
     })()`);
 
-    assert.equal(gaCheck.r1Sold, 2, `GA 029->030 SOLD_OUT = 2 (got ${gaCheck.r1Sold})`);
-    assert.equal(gaCheck.r1Amt, 20, `GA 029->030 = $20 (got ${gaCheck.r1Amt})`);
+    assert.equal(gaCheck.r1Sold, 1, `GA 029->030 SOLD_OUT = 1 (got ${gaCheck.r1Sold})`);
+    assert.equal(gaCheck.r1Amt, 10, `GA 029->030 = $10 (got ${gaCheck.r1Amt})`);
     assert.equal(gaCheck.r4Sold, 30, `GA 000->030 SOLD_OUT = 30 (got ${gaCheck.r4Sold})`);
     assert.equal(gaCheck.r4Amt, 300, `GA 000->030 = $300 (got ${gaCheck.r4Amt})`);
-    assert.equal(gaCheck.multiSum, 320, `Multi-box shift total must equal box sum $20+$300=$320 (got ${gaCheck.multiSum})`);
+    assert.equal(gaCheck.multiSum, 310, `Multi-box shift total must equal box sum $10+$300=$310 (got ${gaCheck.multiSum})`);
 
     // Save GA state + wait for server sync, restart isolated backend, and verify persisted stale healing across reload
     await evalJs(`window.saveState(window.state)`);

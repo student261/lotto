@@ -20465,55 +20465,62 @@ dialog#shiftReportModal::backdrop {
 
 /* Shift Status Pill Badge */
 .shift-status-pill-badge {
-  background: #dcfce7 !important;
+  background: #0f172a !important;
+  border: 2px solid #22c55e !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.24) !important;
   border-radius: 12px !important;
-  padding: 6px 16px !important;
+  padding: 10px 18px !important;
   text-align: right !important;
   display: flex !important;
   flex-direction: column !important;
   align-items: flex-end !important;
+  flex-shrink: 0 !important;
 }
 
 [data-theme="dark"] .shift-status-pill-badge {
-  background: rgba(22, 101, 52, 0.25) !important;
-  border: 1px solid rgba(34, 197, 94, 0.3) !important;
+  background: #090d16 !important;
+  border: 2px solid #22c55e !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
 }
 
 .shift-pill-title {
-  font-size: 13px !important;
-  font-weight: 700 !important;
-  color: #166534 !important;
+  font-size: 16px !important;
+  font-weight: 800 !important;
+  color: #ffffff !important;
   line-height: 1.2 !important;
+  letter-spacing: -0.01em !important;
 }
 
 [data-theme="dark"] .shift-pill-title {
-  color: #4ade80 !important;
+  color: #ffffff !important;
 }
 
 .shift-pill-sub {
-  font-size: 11.5px !important;
-  font-weight: 500 !important;
-  color: #15803d !important;
-  margin-top: 2px !important;
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  color: #f8fafc !important;
+  margin-top: 4px !important;
   display: flex !important;
   align-items: center !important;
-  gap: 5px !important;
+  gap: 6px !important;
 }
 
 [data-theme="dark"] .shift-pill-sub {
-  color: #86efac !important;
+  color: #f8fafc !important;
 }
 
 .shift-pill-green-dot {
-  width: 6px !important;
-  height: 6px !important;
+  width: 9px !important;
+  height: 9px !important;
   border-radius: 50% !important;
-  background-color: #15803d !important;
+  background-color: #22c55e !important;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.35) !important;
   display: inline-block !important;
+  flex-shrink: 0 !important;
 }
 
 [data-theme="dark"] .shift-pill-green-dot {
-  background-color: #4ade80 !important;
+  background-color: #22c55e !important;
 }
 
 /* 2. Control Panel (Left 2-row buttons & scanner, Right LAST SCAN card) */
@@ -22147,16 +22154,21 @@ dialog.check-close-shift-dialog::backdrop {
 }
 
 .shift-status-pill-badge.shift-closed {
-  background: #f1f5f9 !important;
-  border-color: #cbd5e1 !important;
+  background: #e2e8f0 !important;
+  border: 2px solid #64748b !important;
+  box-shadow: none !important;
 }
 
 .shift-status-pill-badge.shift-closed .shift-pill-title {
-  color: #475569 !important;
+  color: #0f172a !important;
+}
+
+.shift-status-pill-badge.shift-closed .shift-pill-sub {
+  color: #1e293b !important;
 }
 
 .shift-status-pill-badge.shift-closed .shift-pill-green-dot {
-  background: #94a3b8 !important;
+  background: #64748b !important;
   box-shadow: none !important;
 }
 

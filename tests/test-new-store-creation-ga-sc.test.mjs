@@ -947,9 +947,9 @@ try {
   }
 
   const GA_PACK_1 = { scanOpen: '1688-0033333-000', scanClose: '1688-0033333-003' }; // 3 * $5 = $15
-  const GA_PACK_2 = { scanOpen: '1422-0044444-025' }; // 30-pack @ $10 opened at 025 -> Sold Out 030 = 6 * $10 = $60 => Total $75
+  const GA_PACK_2 = { scanOpen: '1422-0044444-025' }; // 30-pack @ $10 opened at 025 -> Sold Out 030 = 5 * $10 = $50 => Total $65
   const SC_PACK_1 = { scanOpen: '1705-002921-5-000', scanClose: '1705-002921-5-003' }; // 3 * $2 = $6
-  const SC_PACK_2 = { scanOpen: '1689-149582-6-023' }; // 30-pack @ $10 opened at 023 -> Sold Out 030 = 8 * $10 = $80 => Total $86
+  const SC_PACK_2 = { scanOpen: '1689-149582-6-023' }; // 30-pack @ $10 opened at 023 -> Sold Out 030 = 7 * $10 = $70 => Total $76
 
   await verifyFullStoreWorkflow({
     label: 'Dawson Signup GA',
@@ -960,7 +960,7 @@ try {
     validPack1: GA_PACK_1,
     validPack2: GA_PACK_2,
     crossStateBarcode: '1705-002921-5-000',
-    expectedBeforeEditAmt: 75
+    expectedBeforeEditAmt: 65
   });
 
   await verifyFullStoreWorkflow({
@@ -972,7 +972,7 @@ try {
     validPack1: SC_PACK_1,
     validPack2: SC_PACK_2,
     crossStateBarcode: '1917-0037510-023',
-    expectedBeforeEditAmt: 86
+    expectedBeforeEditAmt: 76
   });
 
   await verifyFullStoreWorkflow({
@@ -984,7 +984,7 @@ try {
     validPack1: { scanOpen: '1688-0055555-000', scanClose: '1688-0055555-003' },
     validPack2: { scanOpen: '1422-0066666-025' },
     crossStateBarcode: '1705-002921-5-000',
-    expectedBeforeEditAmt: 75
+    expectedBeforeEditAmt: 65
   });
 
   await verifyFullStoreWorkflow({
@@ -996,7 +996,7 @@ try {
     validPack1: { scanOpen: '1705-007777-5-000', scanClose: '1705-007777-5-003' },
     validPack2: { scanOpen: '1689-149583-6-023' },
     crossStateBarcode: '1917-0037510-023',
-    expectedBeforeEditAmt: 86
+    expectedBeforeEditAmt: 76
   });
 
   // ------------------------------------------------------------------

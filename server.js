@@ -9,9 +9,10 @@ import https from 'https';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import * as inventoryService from './inventoryService.js';
-import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction } from './src/scel.js';
+import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction, DEFAULT_FIRST_TICKET_NUMBER } from './src/scel.js';
 import { deduplicateSoldOutRecords } from './src/lotteryEngine.js';
-import { computeReportBoxSoldCount, calculateSoldOutRecordSalesAmount, resolveHistoricalShiftTotals, isStrictPackCollision, calculateExpectedDrawerCash, calculateSlotRemainingTickets, isCountUpOnly } from './src/data.js';
+import { computeReportBoxSoldCount, calculateSoldOutRecordSalesAmount, resolveHistoricalShiftTotals, isStrictPackCollision, isPackNumberMatch, calculateExpectedDrawerCash, calculateSlotRemainingTickets, isCountUpOnly } from './src/data.js';
+import { getCorrectionsForDate } from './src/dayReportData.js';
 
 dotenv.config();
 
@@ -1527,23 +1528,33 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
     const shiftId = result.insertId;
 
     // Insert Itemized Shift Box Sales (NO EMPTY BOXES, includes sold-out/replaced rolls & Not in box full-book sales once)
+    const shiftStateConfig = getStoreLotteryFormat(getAdminState(), shiftStoreRecord);
+    const shiftCorrs = getCorrectionsForDate({ dayReportCorrections: Array.isArray(h.dayReportCorrections) ? h.dayReportCorrections : [] }, shiftDate);
+    const findCorrForShiftItem = (boxNum, packNum, isFbs = false) => shiftCorrs.find(c => {
+      const cFbs = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
+      if (isFbs || cFbs) return isFbs && cFbs && (!packNum || !c.packNumber || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber));
+      if (Number(c.boxNumber ?? c.box) !== Number(boxNum)) return false;
+      return (!c.origPackNumber && !c.packNumber) || !packNum || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber) || isPackNumberMatch(packNum, c.newPackNumber || c.packNumber);
+    }) || null;
+
     const dedupedSoldOutRows = deduplicateSoldOutRecords(soldOutRows, { includeReturns: true, customGames: shiftCustomGames, jurisdiction: effectiveJur });
     for (const so of dedupedSoldOutRows) {
       if (!so || !so.packNumber || so.packNumber === '---' || !so.gameName) continue;
-      const soCtx = { jurisdiction: so.jurisdiction || effectiveJur };
-      const sold = computeReportBoxSoldCount(so, soCtx);
-      const amt = calculateSoldOutRecordSalesAmount(so);
+      const soCtx = { jurisdiction: so.jurisdiction || effectiveJur, customGames: shiftCustomGames, ...(shiftStateConfig ? { stateConfig: shiftStateConfig } : {}) };
+      const corr = findCorrForShiftItem(so.isFullBookSale ? '—' : so.boxNumber, so.packNumber, Boolean(so.isFullBookSale));
+      const sold = corr ? parseIntSafe(corr.newSold, 0) : computeReportBoxSoldCount(so, soCtx);
+      const amt = corr ? parseNum(corr.newAmount, sold * parseNum(so.price, 0)) : calculateSoldOutRecordSalesAmount(so, soCtx);
       await insertShiftBoxSaleRow(conn, {
         shiftId,
         shiftNumber,
         shiftDate,
         boxNumber: so.isFullBookSale ? null : so.boxNumber,
-        gameName: so.gameName,
-        gameNumber: so.barcodePrefix || so.gameNumber || '',
-        packNumber: so.packNumber,
-        price: parseNum(so.price, 0),
-        startTicket: so.startTicket || 0,
-        closeTicket: so.closeTicket ?? so.currentTicket ?? 0,
+        gameName: corr?.newGameName || so.gameName,
+        gameNumber: corr?.newGameNumber !== undefined ? corr.newGameNumber : (so.barcodePrefix || so.gameNumber || ''),
+        packNumber: corr?.newPackNumber || so.packNumber,
+        price: corr?.newPrice !== undefined ? parseNum(corr.newPrice, 0) : parseNum(so.price, 0),
+        startTicket: corr?.newOpen ?? so.startTicket ?? 0,
+        closeTicket: corr?.newClose ?? so.closeTicket ?? so.currentTicket ?? 0,
         sold,
         amount: amt,
         isCountdown: isCountUpOnly(so, soCtx) ? false : Boolean(so.isCountdown),
@@ -1563,20 +1574,22 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
         );
         if (dupSoldOut) continue;
 
-        const slotCtx = { jurisdiction: s.jurisdiction || effectiveJur };
-        const sold = computeReportBoxSoldCount(s, slotCtx);
-        const amt = sold * parseNum(s.price, 0);
+        const slotCtx = { jurisdiction: s.jurisdiction || effectiveJur, customGames: shiftCustomGames, ...(shiftStateConfig ? { stateConfig: shiftStateConfig } : {}) };
+        const corr = findCorrForShiftItem(s.boxNumber, s.packNumber, Boolean(s.isFullBookSale));
+        const sold = corr ? parseIntSafe(corr.newSold, 0) : computeReportBoxSoldCount(s, slotCtx);
+        const effPrice = corr?.newPrice !== undefined ? parseNum(corr.newPrice, 0) : parseNum(s.price, 0);
+        const amt = corr ? parseNum(corr.newAmount, sold * effPrice) : (sold * effPrice);
         await insertShiftBoxSaleRow(conn, {
           shiftId,
           shiftNumber,
           shiftDate,
           boxNumber: s.boxNumber,
-          gameName: s.gameName,
-          gameNumber: s.barcodePrefix || s.gameNumber || '',
-          packNumber: s.packNumber,
-          price: parseNum(s.price, 0),
-          startTicket: s.startTicket || 0,
-          closeTicket: s.currentTicket ?? 0,
+          gameName: corr?.newGameName || s.gameName,
+          gameNumber: corr?.newGameNumber !== undefined ? corr.newGameNumber : (s.barcodePrefix || s.gameNumber || ''),
+          packNumber: corr?.newPackNumber || s.packNumber,
+          price: effPrice,
+          startTicket: corr?.newOpen ?? s.startTicket ?? 0,
+          closeTicket: corr?.newClose ?? s.currentTicket ?? 0,
           sold,
           amount: amt,
           isCountdown: isCountUpOnly(s, slotCtx) ? false : Boolean(s.isCountdown),
@@ -1648,7 +1661,7 @@ app.get('/api/shift-report/:id/boxes', requireStoreActive, async (req, res) => {
 // 7b. Dispatch Store Report via Email (Standardized target: amigofoodmart2300@gmail.com)
 app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
   try {
-    const { reportType, reportDate, shiftNumber, targetEmail } = req.body || {};
+    const { reportType, reportDate, shiftNumber, targetEmail, reportSummary } = req.body || {};
     const storeId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
       : (req.body?.storeId || req.authorizedStoreId || 'store_amigo');
@@ -1674,7 +1687,7 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
             'REPORT_EMAIL_SENT',
             reportType || 'SHIFT_REPORT',
             recipient,
-            JSON.stringify({ reportDate, shiftNumber, recipient, status: 'DELIVERED' })
+            JSON.stringify({ reportDate, shiftNumber, recipient, status: 'DELIVERED', ...(reportSummary ? { reportSummary } : {}) })
           ]
         );
       } catch (_) { }
@@ -1684,6 +1697,7 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
       success: true,
       recipient,
       message: `Report successfully dispatched to ${recipient}`,
+      ...(reportSummary ? { reportSummary } : {}),
       dispatchedAt: new Date().toISOString()
     });
   } catch (err) {
@@ -6348,14 +6362,19 @@ app.post('/api/admin/stores/:storeId/verify-documents', requireAdminRole, async 
 // A store's lotteryState is the state code; lotteryJurisdiction stays the barcode reader (GA/SC).
 // ---------------------------------------------------------------------------
 const DEFAULT_LOTTERY_STATES = [
-  { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', isActive: true },
-  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', isActive: true }
+  { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true },
+  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true }
 ];
 
 function getLotteryStates(st) {
   if (!Array.isArray(st.lotteryStates)) st.lotteryStates = [];
   for (const def of DEFAULT_LOTTERY_STATES) {
-    if (!st.lotteryStates.some(s => s.code === def.code)) st.lotteryStates.push({ ...def });
+    const existing = st.lotteryStates.find(s => s.code === def.code);
+    if (!existing) {
+      st.lotteryStates.push({ ...def });
+    } else if (existing.firstTicketNumber === undefined || existing.firstTicketNumber === null) {
+      existing.firstTicketNumber = def.firstTicketNumber;
+    }
   }
   return st.lotteryStates;
 }

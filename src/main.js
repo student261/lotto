@@ -2,7 +2,7 @@
 import './style.css';
 import './design-system.css';
 import './responsive.css';
-import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, reconcileConflictingStates, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta } from './data.js';
+import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, reconcileConflictingStates, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber } from './data.js';
 import { sfx, voice } from './audio.js';
 import { setupDayReportHandlers, openDayReportModal, printDayReport, populateDayReportDOM } from './dayReportRenderer.js';
 import { getDayReportData, getScreenDayReportData, canUserCorrectReports, applyManualReportCorrection, applyCorrectionsToShiftRows, getCorrectionsForDate } from './dayReportData.js';
@@ -14,13 +14,16 @@ import { initDatabaseSync, checkMySQLStatus, getAuthHeaders, saveShiftReportToDB
 import { openDaySettlementModal, openPastDaysModal } from './settlementHistoryModals.js';
 import { initAdminDashboardScreen, initManageTicketsScreen } from './adminUiHandlers.js';
 import { checkStoreCanSell, getLocalAdminState, saveLocalAdminState } from './adminStoreSync.js';
-import { findScelGame } from './scel.js';
+import { findScelGame, isLegacyScelGameNumber } from './scel.js';
 import {
   lookupScPackCorrection,
   upsertScPackCorrection,
   applyScPackCorrectionToParsedBarcode,
   extractScPackIdentityParts,
-  hasScPackDetailsChanged
+  hasScPackDetailsChanged,
+  computeScCheckDigit,
+  disambiguateContinuousLayout,
+  stripLeadingZeroPadding
 } from './scel.js';
 import {
   resolveStoreLotteryEngine,
@@ -473,7 +476,7 @@ const SLOT_PACK_META_FIELDS = [
   'isCountdown', 'isSoldOut', 'endShiftResolution',
   'barcode', 'pack', 'lastSoldTicket', 'activatedDateStr', 'activatedAt',
   'pendingEndShiftBarcode', 'pendingEndShiftEffectiveBarcode', 'pendingEndShiftParsed',
-  'scCheckDigitVerified', 'originalBarcode'
+  'scCheckDigitVerified', 'originalBarcode', 'recoveredFromSoldOut'
 ];
 
 function resetSlotToEmpty(slot) {
@@ -578,7 +581,9 @@ function syncManualSlotSalesMetrics(slot) {
 function stepSingleTicketSale(slot) {
   const std = getStandardPackDetails(slot?.price || 2);
   const packSize = Number(slot?.packSize || std.packSize || 100);
-  const current = (slot?.currentTicket !== undefined && slot?.currentTicket !== null) ? Number(slot.currentTicket) : 0;
+  const firstTicket = getStateFirstTicketNumber(slot, getStoreEngineCtx());
+  const lastTicket = firstTicket + packSize - 1;
+  const current = (slot?.currentTicket !== undefined && slot?.currentTicket !== null) ? Number(slot.currentTicket) : firstTicket;
   const start = (slot?.startTicket !== undefined && slot?.startTicket !== null) ? Number(slot.startTicket) : current;
   const isDescending = isActiveStoreCountUpOnly() ? false : isCountdownPack(slot, start, current, packSize, getStoreEngineCtx());
 
@@ -604,8 +609,8 @@ function stepSingleTicketSale(slot) {
       slot.isCountdown = false;
     }
     const nextTicket = current + 1;
-    if (nextTicket >= packSize) {
-      slot.currentTicket = packSize;
+    if (nextTicket > lastTicket) {
+      slot.currentTicket = firstTicket + packSize;
       soldOut = true;
     } else {
       slot.currentTicket = nextTicket;
@@ -919,8 +924,6 @@ function getCounterScanRejection(parsed, rawBarcode, { allowPackOnly = false, re
   return null;
 }
 
-let pendingScTicketChoiceCallback = null;
-
 function isScDashedOrDelimitedBarcode(rawStr) {
   return /^\s*\d{4}[-_/\s.:]+\d{6}[-_/\s.:]+(\d)[-_/\s.:]+\d{3}/.test(String(rawStr || ''));
 }
@@ -1057,51 +1060,224 @@ if (typeof window !== 'undefined') {
   window.resolveScAmbiguousScanWithBoxContext = resolveScAmbiguousScanWithBoxContext;
 }
 
-function maybeOpenScTicketChoiceModal(rawBarcode, parsed, onResolved) {
-  if (!parsed?.isLayoutAmbiguous || !Array.isArray(parsed.ticketCandidates) || parsed.ticketCandidates.length < 2) {
-    return false;
-  }
-  const dlg = document.getElementById('scTicketChoiceModal');
-  const btnWrap = document.getElementById('scTicketChoiceButtons');
-  const subEl = document.getElementById('scTicketChoiceSubtitle');
-  const cancelBtn = document.getElementById('btnCancelScTicketChoice');
-  const closeBtn = document.getElementById('closeScTicketChoiceBtn');
-  if (!dlg || !btnWrap) return false;
+function getSlotPackSizeForGuard(slot) {
+  const std = getStandardPackDetails(slot?.price || 1);
+  return Number(resolvePackSizeForRecord(slot, state.customGames, slot?.jurisdiction || state.lotteryJurisdiction) || std.packSize || 100);
+}
 
-  const packStr = parsed.basePackNumber || parsed.packNumber || '';
-  const ordered = [...parsed.ticketCandidates].sort((a, b) => Number(a.ticketNumber) - Number(b.ticketNumber));
-  if (subEl) {
-    const gameLabel = parsed.gameName ? `${parsed.gameName} (#${parsed.gameNumber})` : `Game #${parsed.gameNumber}`;
-    subEl.textContent = `${gameLabel} · Pack ${packStr} — tap the ticket number printed on the ticket:`;
+function getPackTicketBounds(record = null, packSizeOverride = null) {
+  const packSize = Number(packSizeOverride || getSlotPackSizeForGuard(record) || 100);
+  const ctx = getStoreEngineCtx();
+  const firstTicket = getStateFirstTicketNumber(record, ctx);
+  const countUpOnly = isCountUpOnly(record, ctx);
+  const lastTicket = countUpOnly ? (firstTicket + packSize - 1) : Math.max(0, packSize - 1);
+  return { packSize, firstTicket, lastTicket, countUpOnly };
+}
+
+function showCounterGuardRailError(title, message, toastMessage = null) {
+  sfx.alert?.();
+  if (lastScanReadoutContainer) lastScanReadoutContainer.classList.add('alert-yellow');
+  if (scanActionTitle) scanActionTitle.textContent = title || 'SCAN BLOCKED';
+  if (lastScanDisplay) lastScanDisplay.textContent = message || 'Invalid scan blocked.';
+  if (largeStatReadout) {
+    largeStatReadout.textContent = '!';
+    largeStatReadout.style.color = '#dc2626';
   }
-  btnWrap.innerHTML = '';
-  pendingScTicketChoiceCallback = onResolved || null;
-  ordered.forEach((cand) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-primary';
-    btn.setAttribute('data-sc-ticket-choice', cand.ticketString);
-    btn.style.cssText = 'flex:1 1 120px;min-height:44px;font-size:1rem;font-weight:700;color:#ffffff;';
-    btn.textContent = `#${cand.ticketString}`;
-    btn.addEventListener('click', () => {
-      const cb = pendingScTicketChoiceCallback;
-      pendingScTicketChoiceCallback = null;
-      if (dlg.open) dlg.close();
-      const suffixPart = parsed.rawSuffix ? ` ${parsed.rawSuffix}` : '';
-      const resolvedBarcode = `${parsed.gameNumber}-${packStr}-${cand.checkDigit}-${cand.ticketString}${suffixPart}`;
-      if (typeof cb === 'function') cb(resolvedBarcode, cand);
-    });
-    btnWrap.appendChild(btn);
+  const tMsg = toastMessage || (String(message || '').startsWith('⚠️') ? message : `⚠️ ${message}`);
+  showToast(tMsg, 'error');
+  clearTimeout(scanAlertTimeout);
+  scanAlertTimeout = setTimeout(() => {
+    clearScanAlertBanner();
+  }, 6000);
+}
+
+function validateCounterTicketRange(ticketNum, packSize, record = null) {
+  const ctx = getStoreEngineCtx();
+  const firstTicket = getStateFirstTicketNumber(record, ctx);
+  const pSize = Number(packSize) || 100;
+  const lastTicket = firstTicket + pSize - 1;
+  const num = Number(ticketNum);
+  const pad = pSize >= 100 ? 3 : 3;
+  const fStr = String(firstTicket).padStart(pad, '0');
+  const lStr = String(lastTicket).padStart(pad, '0');
+  if (!Number.isInteger(num) || num < firstTicket || num > lastTicket) {
+    return {
+      ok: false,
+      firstTicket,
+      lastTicket,
+      message: `Ticket #${Number.isFinite(num) ? String(num).padStart(pad, '0') : ticketNum} is out of range for a ${pSize}-ticket pack (valid #${fStr}–#${lStr}).`
+    };
+  }
+  return { ok: true, firstTicket, lastTicket, message: '' };
+}
+
+function validateRemainingTicketsForShift(slot, projectedSold, packSizeOverride = null) {
+  const packSize = packSizeOverride || getSlotPackSizeForGuard(slot);
+  const ctx = getStoreEngineCtx();
+  const firstTicket = getStateFirstTicketNumber(slot, ctx);
+  const priorBase = Number(slot?.packCumulativeSoldBase || 0);
+  const start = (slot?.startTicket !== undefined && slot?.startTicket !== null) ? Number(slot.startTicket) : firstTicket;
+  const startOffset = isActiveStoreCountUpOnly()
+    ? Math.max(0, start - firstTicket)
+    : 0;
+  const effectivePrior = priorBase > 0 ? priorBase : startOffset;
+  const allowed = Math.max(0, packSize - effectivePrior);
+  const soldNum = Number(projectedSold) || 0;
+  if (soldNum > allowed) {
+    return {
+      ok: false,
+      allowed,
+      message: `Cannot sell ${soldNum} tickets — only ${allowed} ticket${allowed === 1 ? '' : 's'} left in this ${packSize}-ticket pack.`
+    };
+  }
+  return { ok: true, allowed, message: '' };
+}
+
+function findPackAlreadySoldOutElsewhere(packRef, { excludeBoxNumber = null, allowRecoveredSlot = null, checkSameBoxThisShift = false } = {}) {
+  if (!packRef || !packRef.packNumber) return null;
+  if (allowRecoveredSlot?.recoveredFromSoldOut) return null;
+  const jur = packRef.jurisdiction || state.lotteryJurisdiction;
+  const exclBox = (excludeBoxNumber !== null && excludeBoxNumber !== undefined) ? Number(excludeBoxNumber) : null;
+
+  const sameShiftHit = (state.soldOutThisShift || []).find(so => {
+    if (!so || so.isReturned || !so.packNumber) return false;
+    if (!isSamePhysicalPackInStore(so, packRef, jur)) return false;
+    if (checkSameBoxThisShift || so.isFullBookSale || so.boxNumber === null || so.boxNumber === undefined) return true;
+    return exclBox === null || Number(so.boxNumber) !== exclBox;
   });
-  const closeChoice = () => {
-    pendingScTicketChoiceCallback = null;
-    if (dlg.open) dlg.close();
+  if (sameShiftHit) return { source: 'soldOutThisShift', record: sameShiftHit };
+
+  const activeBoxSoldOutHit = (state.slots || []).find(s => {
+    if (!s || !isBoxSoldOut(s) || !s.packNumber) return false;
+    if (!isSamePhysicalPackInStore(s, packRef, jur)) return false;
+    return exclBox === null || Number(s.boxNumber) !== exclBox;
+  });
+  if (activeBoxSoldOutHit) return { source: 'slotSoldOut', record: activeBoxSoldOutHit };
+
+  const now = new Date();
+  const isToday = (iso) => {
+    if (!iso) return false;
+    const d = new Date(iso);
+    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
   };
-  if (cancelBtn) cancelBtn.onclick = closeChoice;
-  if (closeBtn) closeBtn.onclick = closeChoice;
-  sfx.beep?.();
-  if (!dlg.open) dlg.showModal();
-  return true;
+  for (const h of (state.shiftHistory || [])) {
+    if (!h || !isToday(h.endedAt || h.startedAt)) continue;
+    const soHit = (h.soldOutSnapshot || []).find(so =>
+      so && !so.isReturned && so.packNumber && isSamePhysicalPackInStore(so, packRef, jur)
+    );
+    if (soHit) return { source: 'shiftHistory', record: soHit, shiftNumber: h.shiftNumber };
+    const slotHit = (h.slotsSnapshot || []).find(s =>
+      s && isBoxSoldOut(s) && s.packNumber && isSamePhysicalPackInStore(s, packRef, jur)
+    );
+    if (slotHit) return { source: 'shiftHistorySlot', record: slotHit, shiftNumber: h.shiftNumber };
+  }
+  return null;
+}
+
+let largeJumpConfirmState = null;
+function openLargeJumpConfirmModal({ title, message, onConfirm }) {
+  const modal = document.getElementById('largeJumpConfirmModal');
+  if (!modal || typeof onConfirm !== 'function') {
+    onConfirm?.();
+    return;
+  }
+  const titleEl = document.getElementById('largeJumpConfirmTitle');
+  const msgEl = document.getElementById('largeJumpConfirmMsg');
+  if (titleEl && title) titleEl.textContent = title;
+  if (msgEl && message) msgEl.textContent = message;
+
+  const confirmBtn = document.getElementById('btnConfirmLargeJump');
+  const cancelBtn = document.getElementById('btnCancelLargeJump');
+  const closeBtn = document.getElementById('closeLargeJumpModalBtn');
+
+  if (!modal.dataset.boundLargeJump) {
+    modal.dataset.boundLargeJump = '1';
+    const closeOnly = () => {
+      largeJumpConfirmState = null;
+      if (modal.open) modal.close();
+    };
+    confirmBtn?.addEventListener('click', () => {
+      const cb = largeJumpConfirmState?.onConfirm;
+      largeJumpConfirmState = null;
+      if (modal.open) modal.close();
+      cb?.();
+    });
+    cancelBtn?.addEventListener('click', closeOnly);
+    closeBtn?.addEventListener('click', closeOnly);
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeOnly();
+    });
+  }
+
+  largeJumpConfirmState = { onConfirm };
+  modal.showModal();
+  confirmBtn?.focus();
+}
+
+function buildEmailReportSummary(reportType, targetDate = null) {
+  try {
+    if (reportType === 'SHIFT_REPORT') {
+      const ctx = getStoreEngineCtx();
+      const reportData = buildShiftReportData(
+        state.slots || [],
+        deduplicateSoldOutRecords(state.soldOutThisShift || [], { includeReturns: true, ...ctx })
+      );
+      return {
+        reportType: 'SHIFT_REPORT',
+        totalTicketsSold: reportData.totalTickets,
+        totalSalesRevenue: reportData.totalAmount,
+        rowsCount: reportData.rows.length
+      };
+    }
+    const dayData = getScreenDayReportData(state, { showEmptyBoxes: false, targetDate });
+    return {
+      reportType: reportType || 'DAY_REPORT',
+      dateKey: dayData.dateKey ?? dayData.date ?? null,
+      totalTicketsSold: dayData.totalTickets ?? dayData.totalTicketsSold ?? 0,
+      totalSalesRevenue: dayData.totalInstantSales ?? dayData.totalScratcherSales ?? dayData.totalSalesRevenue ?? 0,
+      netExpectedCash: dayData.expectedCash ?? dayData.netExpectedCash ?? 0,
+      rowsCount: Array.isArray(dayData.boxes) ? dayData.boxes.filter(b => b && !b.isEmpty).length : (dayData.rows || []).length
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Resolve continuous SC barcodes deterministically without displaying any interactive choice modal.
+ * Box forward/check context runs first; unboxed scans fall back to disambiguateContinuousLayout.
+ */
+function resolveScContinuousWithoutPopup(rawBarcode, parsed, currentState = state) {
+  if (!parsed?.isLayoutAmbiguous || !Array.isArray(parsed.ticketCandidates) || parsed.ticketCandidates.length < 2) {
+    return String(rawBarcode || '').trim();
+  }
+  const ctxResolution = resolveScAmbiguousScanWithBoxContext(parsed, currentState, rawBarcode);
+  if (ctxResolution?.resolved && ctxResolution.resolvedBarcode) {
+    return ctxResolution.resolvedBarcode;
+  }
+  const candidates = (ctxResolution && Array.isArray(ctxResolution.candidates) && ctxResolution.candidates.length >= 1)
+    ? ctxResolution.candidates
+    : parsed.ticketCandidates;
+  const packStr = parsed.basePackNumber || parsed.packNumber || '';
+  const suffixPart = parsed.rawSuffix ? ` ${parsed.rawSuffix}` : '';
+
+  let chosen = candidates[0];
+  if (candidates.length > 1) {
+    const stripped = stripScannerPrefix(rawBarcode);
+    const digits = stripLeadingZeroPadding(String(stripped || '').replace(/[^0-9]/g, ''));
+    const parenSuffix = String(stripped || '').match(/[([{](\d{1,4})[)\]}]/)?.[1] || '';
+    const explicitSuffix = parenSuffix || (digits.length === 17 ? digits.slice(14, 17) : '');
+    const secInt = explicitSuffix ? parseInt(explicitSuffix, 10) : NaN;
+    const expectedCheck = computeScCheckDigit(packStr);
+    const matchedGame = parsed.game || findStoreLotteryGame(parsed.gameNumber || '', currentState?.customGames, 'SC', getCurrentStoreId(), getStoresList());
+    const knownPackSize = parsed.packSize || matchedGame?.packSize || null;
+    const useLayoutB = digits.length >= 14
+      ? disambiguateContinuousLayout({ digits, knownPackSize, expectedCheck, secInt })
+      : false;
+    chosen = candidates.find(c => c.layout === (useLayoutB ? 'B' : 'A')) || candidates[0];
+  }
+  const chk = chosen.checkDigit || parsed.checkDigit || '0';
+  return `${parsed.gameNumber}-${packStr}-${chk}-${chosen.ticketString}${suffixPart}`;
 }
 
 function resolveRecordOriginalScIdentity(rec, parsedFallback = null) {
@@ -1410,11 +1586,23 @@ function finalizeSoldOutBoxToEmpty(slot, packSizeOverride = null) {
   if (!slot) return 0;
   const std = getStandardPackDetails(slot.price || 2);
   const packSize = packSizeOverride || slot.packSize || std.packSize || 100;
+  const firstTicket = getStateFirstTicketNumber(slot, getStoreEngineCtx());
+  const terminalClose = firstTicket + packSize;
+  const soldOutRef = buildPackIdentityRef(slot, slot.packNumber || '', slot.barcodePrefix || '', slot.jurisdiction || state.lotteryJurisdiction);
+  const dupSoldOut = findPackAlreadySoldOutElsewhere(soldOutRef, {
+    excludeBoxNumber: slot.boxNumber,
+    allowRecoveredSlot: slot
+  });
+  if (dupSoldOut) {
+    sfx.alert?.();
+    showToast(`⚠️ Pack #${formatDisplayPackNumber(slot.packNumber)} was already sold out in Box #${dupSoldOut.record?.boxNumber || slot.boxNumber}.`, 'error');
+    return 0;
+  }
   const dir = inferSlotDirectionForRecord({ ...slot, packSize });
   if (dir !== null && typeof slot.isCountdown !== 'boolean') {
     slot.isCountdown = dir;
   }
-  slot.currentTicket = packSize;
+  slot.currentTicket = terminalClose;
   slot.status = 'SOLD_OUT';
   slot.isSoldOut = true;
   slot.carriedOverSoldOut = false;
@@ -1422,7 +1610,7 @@ function finalizeSoldOutBoxToEmpty(slot, packSizeOverride = null) {
   slot.declaredOutThere = false;
   delete slot.endShiftResolution;
   clearPendingEndShiftActivation(slot);
-  recordSoldOutPack(slot, packSize);
+  recordSoldOutPack(slot, terminalClose);
   const shiftSold = calculateSlotSoldTickets(slot);
   clearSlotToEmptyAndSyncRack(slot);
   return shiftSold;
@@ -1441,12 +1629,14 @@ export function getShiftSalesTotals() {
         s.ticketsSold = cSold;
         totalSold += cSold;
         totalRevenue += cAmt;
-      } else {
+      } else if (!s.declaredOutThere && s.endShiftResolution !== 'CARRY_FORWARD') {
         const isCountable = Boolean(s.scannedInEndShift) || (s.ticketsSold !== undefined && s.ticketsSold > 0);
         const sold = isCountable ? calculateSlotSoldTickets(s) : 0;
         s.ticketsSold = sold;
         totalSold += sold;
         totalRevenue += sold * (s.price || 0);
+      } else {
+        s.ticketsSold = 0;
       }
     }
   });
@@ -1515,13 +1705,15 @@ export function recordSoldOutPack(slot, closeOverride = null) {
   const activeEng = ensureActiveStoreEngine({ silent: true });
   const slotJur = activeEng?.jurisdiction || parseStrictJurisdictionCode(slot.jurisdiction || state.lotteryJurisdiction) || null;
   const packSize = resolvePackSizeForRecord(slot, state.customGames, slotJur);
-  const start = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : 0;
+  const firstTicket = getStateFirstTicketNumber({ ...slot, jurisdiction: slotJur }, getStoreEngineCtx());
+  const start = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : firstTicket;
   let close = closeOverride !== null
     ? closeOverride
-    : ((slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : packSize);
+    : ((slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : (firstTicket + packSize));
 
-  if (close > packSize) close = packSize;
-  const isExplicitSoldOut = Boolean(closeOverride === packSize || slot.status === 'SOLD_OUT' || slot.isSoldOut);
+  const maxTerminal = firstTicket + packSize;
+  if (close > maxTerminal) close = maxTerminal;
+  const isExplicitSoldOut = Boolean((closeOverride !== null && closeOverride >= packSize) || slot.status === 'SOLD_OUT' || slot.isSoldOut);
   const resolvedDir = inferSlotDirectionForRecord({ ...slot, packSize });
   if (resolvedDir !== null && typeof slot.isCountdown !== 'boolean') {
     slot.isCountdown = resolvedDir;
@@ -1533,6 +1725,17 @@ export function recordSoldOutPack(slot, closeOverride = null) {
   const recovered7 = slotJur === 'GA' ? recoverSevenDigitPackFromSlot(slot, state.customGames, slotJur) : '';
   const storedPackNumber = recovered7 || slot.packNumber;
   const storedCheckDigit = slot.checkDigit || (recovered7 ? recovered7.slice(6) : null);
+
+  if (isExplicitSoldOut && !slot.recoveredFromSoldOut) {
+    const dupCheckRef = buildPackIdentityRef(slot, storedPackNumber, slot.barcodePrefix || '', slotJur);
+    const dupElsewhere = findPackAlreadySoldOutElsewhere(dupCheckRef, {
+      excludeBoxNumber: slot.boxNumber,
+      allowRecoveredSlot: slot
+    });
+    if (dupElsewhere) {
+      return;
+    }
+  }
 
   const reportMatchCtx = { ...getStoreEngineCtx(), jurisdiction: slotJur };
   const existingIdx = state.soldOutThisShift.findIndex(
@@ -2334,7 +2537,7 @@ function rbFillFromBarcode(raw) {
       customGames: cgList
     });
     if (parsed?.isLayoutAmbiguous) {
-      maybeOpenScTicketChoiceModal(rawStr, parsed, (resolved) => rbFillFromBarcode(resolved));
+      rbFillFromBarcode(resolveScContinuousWithoutPopup(rawStr, parsed));
       return;
     }
     if (!parsed || !parsed.isValid) {
@@ -2363,7 +2566,7 @@ function rbFillFromBarcode(raw) {
     } else {
       const fourUncat = clean.match(/^(\d{4})[-_/\s.:]+(\d{6})[-_/\s.:]+(\d)[-_/\s.:]+(\d{3})(?:[-_/\s.:]*[([{]?(\d{1,4})[)\]}]?)?$/);
       if (fourUncat) {
-        if (isScelGameNumber(fourUncat[1]) && !findStoreLotteryGame(fourUncat[1], cgList, 'GA', getCurrentStoreId(), getStoresList())) {
+        if (isLegacyScelGameNumber(fourUncat[1]) && !findStoreLotteryGame(fourUncat[1], cgList, 'GA', getCurrentStoreId(), getStoresList())) {
           sfx.alert();
           showToast(`⚠️ South Carolina game #${fourUncat[1]} cannot be scanned in a Georgia store.`, 'error');
           return;
@@ -2387,7 +2590,7 @@ function rbFillFromBarcode(raw) {
           displayBarcode: clean
         };
       } else if (m) {
-        if (isScelGameNumber(m[1]) && !findStoreLotteryGame(m[1], cgList, 'GA', getCurrentStoreId(), getStoresList())) {
+        if (isLegacyScelGameNumber(m[1]) && !findStoreLotteryGame(m[1], cgList, 'GA', getCurrentStoreId(), getStoresList())) {
           sfx.alert();
           showToast(`⚠️ South Carolina game #${m[1]} cannot be scanned in a Georgia store.`, 'error');
           return;
@@ -6544,10 +6747,28 @@ function setupBoxAdjustModal() {
 
     const std = getStandardPackDetails(currentAdjustingSlot.price || 2);
     const packSize = currentAdjustingSlot.packSize || std.packSize;
+    const isStarting = Boolean(document.getElementById('chkSetAsStartingTicket')?.checked);
+    const firstTicket = getStoreFirstTicketNum(currentAdjustingSlot);
+    const lastTicket = firstTicket + packSize - 1;
 
-    if (newCount > packSize) {
-      showModalError('boxAdjustErrorBanner', `⚠️ Invalid Count! A $${currentAdjustingSlot.price} pack only has ${packSize} tickets (#00 to #${String(packSize - 1).padStart(2, '0')}). Max value is ${packSize}.`, inputAdjustCount);
+    if (isStarting) {
+      const startRange = validateCounterTicketRange(newCount, packSize, currentAdjustingSlot);
+      if (!startRange.ok) {
+        showModalError('boxAdjustErrorBanner', `⚠️ ${startRange.message}`, inputAdjustCount);
+        return;
+      }
+    } else if (newCount > Math.max(packSize, lastTicket + 1) || (newCount > lastTicket && newCount !== packSize)) {
+      showModalError('boxAdjustErrorBanner', `⚠️ Invalid Count! A $${currentAdjustingSlot.price} pack only has ${packSize} tickets (#${String(firstTicket).padStart(3, '0')} to #${String(lastTicket).padStart(3, '0')}).`, inputAdjustCount);
       return;
+    }
+
+    if (!isStarting && newCount > 0 && newCount < packSize) {
+      const projSold = calculateSlotSoldTickets({ ...currentAdjustingSlot, currentTicket: newCount, status: 'ACTIVE', isSoldOut: false }, newCount, null, getStoreEngineCtx());
+      const remCheck = validateRemainingTicketsForShift(currentAdjustingSlot, projSold, packSize);
+      if (!remCheck.ok) {
+        showModalError('boxAdjustErrorBanner', `⚠️ ${remCheck.message}`, inputAdjustCount);
+        return;
+      }
     }
 
     recordUndoAction({
@@ -6558,12 +6779,11 @@ function setupBoxAdjustModal() {
       slotSnapshot: JSON.parse(JSON.stringify(currentAdjustingSlot))
     });
 
-    const isStarting = Boolean(document.getElementById('chkSetAsStartingTicket')?.checked);
-    if (newCount === 0 && !(isStarting && !isActiveStoreCountUpOnly() && currentAdjustingSlot.isCountdown === true)) {
+    if (newCount === 0 && !isStarting && !(currentAdjustingSlot.isCountdown === true && !isActiveStoreCountUpOnly())) {
       // Setting count to 0 empties the box cleanly without classifying it as SOLD_OUT.
       clearSlotToEmptyAndSyncRack(currentAdjustingSlot);
       showToast(`📦 Box #${currentAdjustingSlot.boxNumber} count set to 0 (Emptied).`, 'info');
-    } else if (newCount >= packSize) {
+    } else if (newCount >= packSize && !isStarting) {
       const boxNum = currentAdjustingSlot.boxNumber;
       const priceVal = currentAdjustingSlot.price || 0;
       const adjSold = finalizeSoldOutBoxToEmpty(currentAdjustingSlot, packSize);
@@ -6578,8 +6798,8 @@ function setupBoxAdjustModal() {
       currentAdjustingSlot.isCountdown = resolveStorePackDirection(packSize, newCount, null, typeof currentAdjustingSlot.isCountdown === 'boolean' ? currentAdjustingSlot.isCountdown : null);
       currentAdjustingSlot.ticketsSold = 0;
       currentAdjustingSlot.packCumulativeSold = currentAdjustingSlot.packCumulativeSoldBase || 0;
-      currentAdjustingSlot.activatedThisShift = (newCount === 0);
-      showToast(`✓ Box #${currentAdjustingSlot.boxNumber} set to start at Ticket #${String(newCount).padStart(2, '0')} (0 sold this shift)`, 'success');
+      currentAdjustingSlot.activatedThisShift = (newCount === firstTicket);
+      showToast(`✓ Box #${currentAdjustingSlot.boxNumber} set to start at Ticket #${String(newCount).padStart(3, '0')} (0 sold this shift)`, 'success');
     } else {
       currentAdjustingSlot.status = 'ACTIVE';
       currentAdjustingSlot.isSoldOut = false;
@@ -6860,16 +7080,14 @@ function handleConfirmFixTicketPosition() {
 
   // Case A: Sold-Out Recovery Flow (Phase 2 -> Phase 3)
   if (pendingSoldOutRecovery) {
-    const defaultPos = pendingSoldOutRecovery.scannedPosition !== undefined ? pendingSoldOutRecovery.scannedPosition : 0;
+    const firstRecTkt = getStoreFirstTicketNum(pendingSoldOutRecovery.pack);
+    const defaultPos = pendingSoldOutRecovery.scannedPosition !== undefined ? pendingSoldOutRecovery.scannedPosition : firstRecTkt;
     const newPos = rawVal === '' ? defaultPos : parseInt(rawVal, 10);
-    if (isNaN(newPos) || newPos < 0) {
-      showModalError('fixPosErrorBanner', 'Please enter a valid ticket number (0 or higher).', inputFixTicketPosition);
-      return;
-    }
     const std = getStandardPackDetails(pendingSoldOutRecovery.pack.price || 1);
     const packSize = pendingSoldOutRecovery.pack.packSize || std.packSize || 100;
-    if (newPos >= packSize) {
-      showModalError('fixPosErrorBanner', `⚠️ Invalid Position! A $${pendingSoldOutRecovery.pack.price || 1} game only has ${packSize} tickets (#00 to #${String(packSize - 1).padStart(2, '0')}). Position #${newPos} exceeds the pack!`, inputFixTicketPosition);
+    const recRange = validateCounterTicketRange(newPos, packSize, pendingSoldOutRecovery.pack);
+    if (!recRange.ok) {
+      showModalError('fixPosErrorBanner', `⚠️ ${recRange.message}`, inputFixTicketPosition);
       return;
     }
 
@@ -6911,15 +7129,18 @@ function handleConfirmFixTicketPosition() {
     return;
   }
   const newPos = parseInt(rawVal, 10);
-  if (isNaN(newPos) || newPos < 0) {
-    showModalError('fixPosErrorBanner', 'Please enter a valid ticket number (0 or higher).', inputFixTicketPosition);
-    return;
-  }
   const std = getStandardPackDetails(currentAdjustingSlot.price || 2);
   const packSize = currentAdjustingSlot.packSize || std.packSize;
 
-  if (newPos >= packSize) {
-    showModalError('fixPosErrorBanner', `⚠️ Invalid Position! A $${currentAdjustingSlot.price} game ($${(packSize * currentAdjustingSlot.price).toFixed(0)} book) only has ${packSize} tickets (#00 to #${String(packSize - 1).padStart(2, '0')}). Position #${newPos} exceeds the pack!`, inputFixTicketPosition);
+  const fixRange = validateCounterTicketRange(newPos, packSize, currentAdjustingSlot);
+  if (!fixRange.ok) {
+    showModalError('fixPosErrorBanner', `⚠️ ${fixRange.message}`, inputFixTicketPosition);
+    return;
+  }
+  const projFixSold = calculateSlotSoldTickets({ ...currentAdjustingSlot, currentTicket: newPos, status: 'ACTIVE', isSoldOut: false }, newPos, null, getStoreEngineCtx());
+  const fixRem = validateRemainingTicketsForShift(currentAdjustingSlot, projFixSold, packSize);
+  if (!fixRem.ok) {
+    showModalError('fixPosErrorBanner', `⚠️ ${fixRem.message}`, inputFixTicketPosition);
     return;
   }
 
@@ -7691,14 +7912,14 @@ function commitBoxActivation() {
     });
   }
 
-  // Validate that ticket start index is reasonable (up to 500 for high-capacity rolls)
-  if (chosenStart > 500) {
-    showActivationModalError(`⚠️ Invalid Ticket Number (${chosenStart})! Starting ticket number must be between 0 and 500.`, pStartInput);
-    return;
-  }
-
   const activatedTicketCount = fullRollCapacity;
   chosenSize = activatedTicketCount;
+
+  const actRange = validateCounterTicketRange(chosenStart, activatedTicketCount, pack);
+  if (!actRange.ok) {
+    showActivationModalError(`⚠️ ${actRange.message}`, pStartInput);
+    return;
+  }
 
   // If user enters a box number beyond current totalSlots, dynamically expand capacity!
   if (boxNum > state.totalSlots) {
@@ -8842,7 +9063,7 @@ function resolveCountUpPackStartTicket(rawPos, { record = null, allowExplicitZer
     ? Number(rawPos)
     : null;
   if (parsed === null) return firstNum;
-  if (countUpOnly && parsed <= 0 && !allowExplicitZero) return firstNum;
+  if (countUpOnly && (parsed < 0 || (parsed === 0 && !allowExplicitZero) || (parsed < firstNum && !allowExplicitZero))) return firstNum;
   return parsed;
 }
 
@@ -9488,8 +9709,8 @@ function renderShiftClosedReportPreview() {
     // 1. Any sold-out packs for this box during this shift (deduplicated)
     const boxSoldOuts = reportSoldOut.filter(so => so && !so.isFullBookSale && Number(so.boxNumber) === box);
     boxSoldOuts.forEach(so => {
-      const baseSold = calculateSoldOutRecordTickets(so);
-      const baseAmount = calculateSoldOutRecordSalesAmount(so);
+      const baseSold = calculateSoldOutRecordTickets(so, getStoreEngineCtx());
+      const baseAmount = calculateSoldOutRecordSalesAmount(so, getStoreEngineCtx());
       const baseStart = so.startTicket !== undefined ? so.startTicket : 0;
       const baseClose = so.closeTicket ?? (isSlotCountdownDisplay(so, getStoreEngineCtx()) ? 0 : ((so.startTicket || 0) + baseSold));
       const { packNumber: effPack, gameNumber: effGameNum, gameName: effGameName, startTicket, closeTicket, sold, price: effPrice, amount, isCorrected } = applyPreviewCorrection(box, so.packNumber, so.barcodePrefix || '', so.gameName, baseStart, baseClose, baseSold, so.price || 1, baseAmount);
@@ -9520,7 +9741,7 @@ function renderShiftClosedReportPreview() {
 
     // Also include slot itself if unreplaced current-shift SOLD_OUT and not already in boxSoldOuts
     if (isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction }))) {
-      const baseSold = calculateReportSlotSoldTickets(slot);
+      const baseSold = calculateReportSlotSoldTickets(slot, getStoreEngineCtx());
       const baseAmount = baseSold * (slot.price || 0);
       const baseStart = slot.startTicket !== undefined ? slot.startTicket : 0;
       const baseClose = slot.currentTicket ?? (isSlotCountdownDisplay(slot, getStoreEngineCtx()) ? 0 : ((slot.startTicket || 0) + baseSold));
@@ -9554,7 +9775,7 @@ function renderShiftClosedReportPreview() {
       const slotPackFormatted = formatStorePackNumber(slot, '', slot.jurisdiction || state.lotteryJurisdiction, currentSid) || formatDisplayPackNumber(slot, '');
       const slotCorr = findMatchingShiftCorrection(box, slot.packNumber);
       if (slot.scannedInEndShift || slotCorr) {
-        const baseSold = slot.scannedInEndShift ? calculateSlotSoldTickets(slot) : 0;
+        const baseSold = slot.scannedInEndShift ? calculateSlotSoldTickets(slot, null, null, getStoreEngineCtx()) : 0;
         const baseAmount = baseSold * (slot.price || 0);
         const baseStart = slot.startTicket !== undefined ? slot.startTicket : 0;
         const baseClose = slot.currentTicket !== undefined ? slot.currentTicket : 0;
@@ -9636,8 +9857,8 @@ function renderShiftClosedReportPreview() {
   const fullBookReportHtml = reportSoldOut
     .filter(so => so && so.isFullBookSale)
     .map(so => {
-      const baseSold = calculateSoldOutRecordTickets(so);
-      const baseAmount = calculateSoldOutRecordSalesAmount(so);
+      const baseSold = calculateSoldOutRecordTickets(so, getStoreEngineCtx());
+      const baseAmount = calculateSoldOutRecordSalesAmount(so, getStoreEngineCtx());
       const baseStart = so.startTicket !== undefined ? so.startTicket : 0;
       const baseClose = so.closeTicket ?? (isSlotCountdownDisplay(so, getStoreEngineCtx()) ? 0 : (baseStart + baseSold));
       const { packNumber: effPack, gameNumber: effGameNum, gameName: effGameName, startTicket, closeTicket, sold, price: effPrice, amount, isCorrected } = applyPreviewCorrection('—', so.packNumber, so.barcodePrefix || '', so.gameName, baseStart, baseClose, baseSold, so.price || 1, baseAmount);
@@ -9727,12 +9948,14 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
     // 1. Any sold-out / returned packs for this box (deduplicated)
     const boxSoldOuts = dedupedSoldOut.filter(so => so && !so.isFullBookSale && Number(so.boxNumber) === Number(boxNum));
     boxSoldOuts.forEach(so => {
-      const sold = calculateSoldOutRecordTickets(so);
-      const amount = calculateSoldOutRecordSalesAmount(so);
-      const startNum = so.startTicket !== undefined ? so.startTicket : 0;
+      const sold = calculateSoldOutRecordTickets(so, ctx);
+      const amount = calculateSoldOutRecordSalesAmount(so, ctx);
+      const firstSo = getStoreFirstTicketNum(so);
+      const startNum = (so.startTicket !== undefined && so.startTicket !== null) ? so.startTicket : firstSo;
+      const soPackSize = resolvePackSizeForRecord(so, state.customGames, so.jurisdiction || state.lotteryJurisdiction) || 100;
       const closeNum = (so.closeTicket !== undefined && so.closeTicket !== null)
         ? so.closeTicket
-        : (isSlotCountdownDisplay(so, ctx) ? 0 : (startNum + sold));
+        : (isSlotCountdownDisplay(so, ctx) ? 0 : (so.isSoldOut || so.status === 'SOLD_OUT' ? (firstSo + soPackSize) : (startNum + sold)));
       const key = `${boxNum}_so_${so.packNumber || ''}_${startNum}_${closeNum}_${so.isReturned ? 'r' : 's'}`;
       if (!processedKeys.has(key)) {
         processedKeys.add(key);
@@ -9761,10 +9984,11 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
       if (!alreadyAsSoldOut) {
         const hasShiftCorr = Boolean(findMatchingShiftCorrection(boxNum, slot.packNumber));
         if (slot.scannedInEndShift || (includeHistoricalSold && Number(slot.ticketsSold) > 0 && slot.scannedInEndShift !== false) || hasShiftCorr) {
-          const sold = slot.scannedInEndShift ? calculateSlotSoldTickets(slot) : (includeHistoricalSold && Number(slot.ticketsSold) > 0 ? Number(slot.ticketsSold) : 0);
+          const sold = slot.scannedInEndShift ? calculateSlotSoldTickets(slot, null, null, ctx) : (includeHistoricalSold && Number(slot.ticketsSold) > 0 ? Number(slot.ticketsSold) : 0);
           const amount = sold * (slot.price || 0);
-          const startNum = slot.startTicket !== undefined ? slot.startTicket : 0;
-          const closeNum = slot.currentTicket !== undefined ? slot.currentTicket : 0;
+          const firstSlotTkt = getStoreFirstTicketNum(slot);
+          const startNum = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : firstSlotTkt;
+          const closeNum = (slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : startNum;
           const key = `${boxNum}_act_${slot.packNumber}_${startNum}_${closeNum}`;
           if (!processedKeys.has(key)) {
             processedKeys.add(key);
@@ -9784,8 +10008,9 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
             });
           }
         } else if (slot.declaredOutThere) {
-          const startNum = slot.startTicket !== undefined ? slot.startTicket : 0;
-          const closeNum = slot.currentTicket !== undefined ? slot.currentTicket : 0;
+          const firstDeclTkt = getStoreFirstTicketNum(slot);
+          const startNum = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : firstDeclTkt;
+          const closeNum = (slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : startNum;
           const key = `${boxNum}_decl_${slot.packNumber}_${startNum}_${closeNum}`;
           if (!processedKeys.has(key)) {
             processedKeys.add(key);
@@ -9809,10 +10034,11 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
         // Untouched unscanned slot: completely excluded from report rows
       }
     } else if (slot && isBoxSoldOut(slot) && !slot.carriedOverSoldOut && !boxSoldOuts.some(so => isSameSoldOutPackForBoxReport(so, slot, { ...getStoreEngineCtx(), jurisdiction: slot.jurisdiction || state.lotteryJurisdiction }))) {
-      const sold = calculateReportSlotSoldTickets(slot);
+      const sold = calculateReportSlotSoldTickets(slot, ctx);
       const amount = sold * (slot.price || 0);
-      const startNum = slot.startTicket !== undefined ? slot.startTicket : 0;
-      const closeNum = slot.currentTicket !== undefined ? slot.currentTicket : 0;
+      const firstSoSlot = getStoreFirstTicketNum(slot);
+      const startNum = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : firstSoSlot;
+      const closeNum = (slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : (firstSoSlot + (resolvePackSizeForRecord(slot, state.customGames, slot.jurisdiction || state.lotteryJurisdiction) || 100));
       const key = `${boxNum}_slotso_${slot.packNumber || ''}_${startNum}_${closeNum}`;
       if (!processedKeys.has(key)) {
         processedKeys.add(key);
@@ -9837,12 +10063,14 @@ export function buildShiftReportRows(slots = [], soldOutList = [], options = {})
   dedupedSoldOut
     .filter(so => so && so.isFullBookSale)
     .forEach(so => {
-      const sold = calculateSoldOutRecordTickets(so);
-      const amount = calculateSoldOutRecordSalesAmount(so);
-      const startNum = so.startTicket !== undefined ? so.startTicket : 0;
+      const sold = calculateSoldOutRecordTickets(so, ctx);
+      const amount = calculateSoldOutRecordSalesAmount(so, ctx);
+      const firstFbsTkt = getStoreFirstTicketNum(so);
+      const fbsSize = resolvePackSizeForRecord(so, state.customGames, so.jurisdiction || state.lotteryJurisdiction) || 100;
+      const startNum = (so.startTicket !== undefined && so.startTicket !== null) ? so.startTicket : firstFbsTkt;
       const closeNum = (so.closeTicket !== undefined && so.closeTicket !== null)
         ? so.closeTicket
-        : (isSlotCountdownDisplay(so, ctx) ? 0 : (startNum + sold));
+        : (isSlotCountdownDisplay(so, ctx) ? 0 : (firstFbsTkt + fbsSize));
       const key = `fbs_${so.id || so.packNumber || ''}_${startNum}_${closeNum}`;
       if (!processedKeys.has(key)) {
         processedKeys.add(key);
@@ -10259,7 +10487,7 @@ function promptStartNewShift() {
     return;
   }
   const isDailyMode = state.settings?.operationMode !== 'SHIFTS';
-  const nextShift = (state.shiftNumber || 1) + 1;
+  const nextShift = resolveNextShiftNumber(state);
   const titleEl = document.getElementById('startShiftModalTitle');
   if (titleEl) {
     titleEl.textContent = isDailyMode ? 'Start New Day' : `Start New Shift #${nextShift}`;
@@ -10423,6 +10651,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
   );
   if (hasPreviousShiftToArchive) {
     const shiftRecord = {
+      id: `shift_${state.shiftNumber}_${Date.now()}`,
       shiftNumber: state.shiftNumber,
       cashier: state.cashierName,
       startedAt: state.shiftStartedAt,
@@ -10454,9 +10683,10 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
         showToast('Shift Report saved in browser only — waiting for MySQL sync.', 'warning');
       }
     }).catch(() => { });
-    state.shiftNumber = (Number(state.shiftNumber) || 1) + 1;
+    state.shiftNumber = resolveNextShiftNumber(state);
   } else {
-    if (!state.shiftNumber) state.shiftNumber = 1;
+    const nextForDay = resolveNextShiftNumber(state);
+    state.shiftNumber = nextForDay === 1 ? 1 : (Number(state.shiftNumber) || 1);
   }
 
   resetPendingUnscannedSoldOutBoxes();
@@ -11929,6 +12159,153 @@ function updatePricePillsSelection(price) {
 // -------------------------------------------------------------
 // Step 1: Open Ticket Details Modal (Only Name & Price)
 // -------------------------------------------------------------
+let pendingScConflictContext = null;
+
+function upsertScCustomGamePackSize(gameNumber, gameName, price, packSize) {
+  const activeEng = ensureActiveStoreEngine({ silent: true });
+  const jur = activeEng?.jurisdiction || parseStrictJurisdictionCode(state?.lotteryJurisdiction);
+  if (jur !== 'SC') return null;
+  const gNum = String(gameNumber || '').trim();
+  const pSize = parseInt(packSize, 10);
+  if (!gNum || !Number.isFinite(pSize) || pSize < 1) return null;
+  if (!Array.isArray(state.customGames)) state.customGames = [];
+  const catGame = findScelGame(gNum);
+  const rawName = cleanGameTitle(gameName || catGame?.name || `Game #${gNum}`);
+  const unitPrice = Number(price) || Number(catGame?.price) || 1;
+  const idx = state.customGames.findIndex(cg =>
+    parseStrictJurisdictionCode(cg?.jurisdiction) === 'SC' &&
+    (cg.barcodePrefix === gNum || cg.gameNumber === gNum)
+  );
+  const existing = idx >= 0 ? state.customGames[idx] : null;
+  const resolvedName = (rawName && rawName !== 'Scratch-Off Game' && !/^Game #\d+$/.test(rawName))
+    ? rawName
+    : (existing?.name || catGame?.name || rawName);
+  const entry = {
+    id: existing?.id || ('cg_sc_' + Date.now()),
+    name: resolvedName,
+    gameNumber: gNum,
+    barcodePrefix: gNum,
+    price: unitPrice,
+    packSize: pSize,
+    bookValue: Number((unitPrice * pSize).toFixed(2)),
+    jurisdiction: 'SC'
+  };
+  if (idx >= 0) state.customGames[idx] = entry;
+  else state.customGames.push(entry);
+  return entry;
+}
+
+function applyScTicketDetailsPackSizeChoice(chosenSize, { saveGame = true } = {}) {
+  const sizeNum = parseInt(chosenSize, 10);
+  if (!Number.isFinite(sizeNum) || sizeNum < 1) return false;
+  const dlg = document.getElementById('setTicketDetailsModal');
+  const promptBox = document.getElementById('scPackSizePromptBox');
+  const tixInput = document.getElementById('setBoxPackTicketsInput');
+  const valInput = document.getElementById('setBoxPackValueInput');
+  const hintEl = document.getElementById('setTicketPackHint');
+  const nameInput = document.getElementById('setBoxGameNameInput');
+  const priceInput = document.getElementById('setBoxPriceInput');
+  const activePill = document.querySelector('.set-box-price-pill.active');
+  const unitPrice = parseFloat(priceInput?.value) || (activePill ? parseFloat(activePill.getAttribute('data-price')) : 0) || Number(pendingChosenPrice) || 1;
+  if (tixInput) {
+    tixInput.value = String(sizeNum);
+    tixInput.dataset.userEdited = '1';
+  }
+  if (valInput) valInput.value = `$${(sizeNum * unitPrice).toFixed(2)}`;
+  pendingChosenPackSize = sizeNum;
+  pendingChosenPackValue = sizeNum * unitPrice;
+  if (pendingSetBoxGame) pendingSetBoxGame = { ...pendingSetBoxGame, packSize: sizeNum };
+  if (promptBox) promptBox.style.display = 'none';
+  if (hintEl) hintEl.textContent = `Confirmed: ${sizeNum} tickets/pack (saved for this game).`;
+  if (dlg) {
+    dlg.dataset.scPackPromptPending = '';
+    const gName = cleanGameTitle(nameInput?.value?.trim() || dlg.dataset.scDefaultName || pendingChosenName || '');
+    const gNum = dlg.dataset.scGameNumber || pendingSetBoxGame?.barcodePrefix || '';
+    if (saveGame && gNum) {
+      const catGame = findScelGame(gNum);
+      if (!catGame || catGame.packSize == null || Number(catGame.packSize) !== sizeNum) {
+        upsertScCustomGamePackSize(gNum, gName, unitPrice, sizeNum);
+        saveState(state);
+      }
+    }
+    const stillNeedsName = !gName || gName === 'Scratch-Off Game';
+    dlg.dataset.requiresManualSetup = stillNeedsName ? 'true' : 'false';
+  }
+  sfx.beep?.();
+  return true;
+}
+
+function maybePromptScBracketMismatch(record, parsedTicket, rawBarcode, opts = {}) {
+  const activeEng = ensureActiveStoreEngine({ silent: true });
+  if (!activeEng || activeEng.jurisdiction !== 'SC' || opts?.fromPackSizeResolution) return false;
+  const bracketSize = Number(parsedTicket?.bracketPackSize);
+  if (!parsedTicket?.isValid || !Number.isFinite(bracketSize) || bracketSize < 2) return false;
+  const gNum = parsedTicket.gameNumber || record?.barcodePrefix || record?.gameNumber || '';
+  const catalogMatch = gNum ? findStoreLotteryGame(gNum, state.customGames, 'SC', getCurrentStoreId(), getStoresList()) : null;
+  const recSize = Number(record?.packSizeNum || record?.packSize || 0);
+  const catSize = Number(catalogMatch?.packSize || 0);
+  const savedSize = recSize > 0 ? recSize : (catSize > 0 ? catSize : 0);
+  if (savedSize > 0 && savedSize === bracketSize) return false;
+
+  const modal = document.getElementById('scPackSizeConflictModal');
+  const msgEl = document.getElementById('scPackSizeConflictMsg');
+  const btnSaved = document.getElementById('btnScConflictKeepSaved');
+  const btnBracket = document.getElementById('btnScConflictUseBracket');
+  if (!modal || !msgEl || !btnSaved || !btnBracket) return false;
+
+  const gName = cleanGameTitle(record?.gameName || catalogMatch?.name || parsedTicket?.gameName || `Game #${gNum}`);
+  const unitPrice = Number(record?.price || catalogMatch?.price || parsedTicket?.price || 1);
+  pendingScConflictContext = {
+    record: record || null,
+    gameNumber: gNum,
+    gameName: gName,
+    price: unitPrice,
+    savedSize: savedSize > 0 ? savedSize : null,
+    bracketSize,
+    rawBarcode,
+    opts
+  };
+  if (savedSize > 0) {
+    msgEl.textContent = `Game #${gNum} (${gName}): Saved pack size is ${savedSize} tickets, but barcode bracket shows ${bracketSize} tickets. Which pack size is right?`;
+    btnSaved.textContent = `Use saved (${savedSize})`;
+    btnSaved.style.display = '';
+    btnBracket.textContent = `Use barcode (${bracketSize})`;
+  } else {
+    msgEl.textContent = `Game #${gNum} (${gName}): This pack has ${bracketSize} tickets. Correct?`;
+    btnSaved.style.display = 'none';
+    btnBracket.textContent = `Yes (${bracketSize} tickets)`;
+  }
+  if (!modal.open) modal.showModal();
+  sfx.beep?.();
+  return true;
+}
+
+function resolveScPackConflictModalChoice(choice) {
+  const ctx = pendingScConflictContext;
+  const modal = document.getElementById('scPackSizeConflictModal');
+  pendingScConflictContext = null;
+  if (modal?.open) modal.close();
+  if (!ctx || choice === 'cancel') return;
+
+  const chosenSize = choice === 'saved' ? ctx.savedSize : ctx.bracketSize;
+  if (!Number.isFinite(chosenSize) || chosenSize < 1) return;
+  const catGame = ctx.gameNumber ? findScelGame(ctx.gameNumber) : null;
+  if (!catGame || catGame.packSize == null || Number(catGame.packSize) !== chosenSize) {
+    upsertScCustomGamePackSize(ctx.gameNumber, ctx.gameName, ctx.price, chosenSize);
+  }
+  if (ctx.record && typeof ctx.record === 'object') {
+    if ('packSizeNum' in ctx.record) {
+      ctx.record.packSizeNum = chosenSize;
+      ctx.record.packSize = `${chosenSize} tickets`;
+    } else {
+      ctx.record.packSize = chosenSize;
+    }
+    ctx.record.bookValue = Number(((ctx.price || 1) * chosenSize).toFixed(2));
+  }
+  saveState(state);
+  processScannedBarcode(ctx.rawBarcode, { ...ctx.opts, fromPackSizeResolution: true });
+}
+
 function openSetTicketDetailsModal(barcode, standardCode = null) {
   if (!barcode) return;
   const activeEng = ensureActiveStoreEngine();
@@ -11938,7 +12315,7 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
   const activatingSlot = (window.__activatingEndShiftSlot && state.shiftStatus === 'SCANNING_END_SHIFT') ? window.__activatingEndShiftSlot : null;
   let parsed = parseScAwareStoreBarcode(barcode, activeEng.jurisdiction);
   if (activeEng.jurisdiction === 'SC' && parsed?.isLayoutAmbiguous) {
-    maybeOpenScTicketChoiceModal(barcode, parsed, (resolved) => openSetTicketDetailsModal(resolved, resolved));
+    openSetTicketDetailsModal(resolveScContinuousWithoutPopup(barcode, parsed));
     return;
   }
   if ((!parsed || (!parsed.isValid && !parsed.wrongJurisdiction && !parsed.isUncatalogued)) && activatingSlot && activatingSlot.packNumber) {
@@ -12234,13 +12611,73 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
     tixInput.dataset.userEdited = '';
     tixInput.required = isSC;
   }
+  const promptBox = document.getElementById('scPackSizePromptBox');
+  const promptText = document.getElementById('scPackSizePromptText');
+  const btnPromptYes = document.getElementById('btnScPackPromptYes');
+  const btnPromptSaved = document.getElementById('btnScPackPromptSaved');
+  const btnPromptChange = document.getElementById('btnScPackPromptChange');
+  if (promptBox) promptBox.style.display = 'none';
+  if (setTicketDetailsModal) {
+    setTicketDetailsModal.dataset.scPackPromptPending = '';
+    setTicketDetailsModal.dataset.scSavedPackSize = '';
+    setTicketDetailsModal.dataset.scBracketPackSize = '';
+    setTicketDetailsModal.dataset.scGameNumber = parsed?.gameNumber || matchedGame?.barcodePrefix || '';
+    setTicketDetailsModal.dataset.scDefaultName = initialName || '';
+    setTicketDetailsModal.dataset.scDefaultPrice = String(initialPrice || 1);
+  }
+
   updatePricePillsSelection(initialPrice);
-  if (isSC && effectivePackSize === null) {
+  const bracketPackSize = (isSC && Number(parsed?.bracketPackSize) > 0) ? Number(parsed.bracketPackSize) : null;
+  if (isSC && effectivePackSize === null && bracketPackSize) {
+    if (tixInput) {
+      tixInput.value = String(bracketPackSize);
+      tixInput.dataset.userEdited = '1';
+    }
+    if (valInput) valInput.value = `$${(bracketPackSize * initialPrice).toFixed(2)}`;
+    if (hintEl) hintEl.textContent = `Bracket suggests ${bracketPackSize} tickets. Click Yes or Change above.`;
+    pendingChosenPackSize = bracketPackSize;
+    pendingChosenPackValue = bracketPackSize * initialPrice;
+    if (promptBox && promptText && btnPromptYes && btnPromptChange) {
+      promptText.textContent = `This pack has ${bracketPackSize} tickets. Correct?`;
+      btnPromptYes.textContent = 'Yes';
+      btnPromptYes.style.display = '';
+      if (btnPromptSaved) btnPromptSaved.style.display = 'none';
+      btnPromptChange.style.display = '';
+      promptBox.style.display = 'block';
+    }
+    if (setTicketDetailsModal) {
+      setTicketDetailsModal.dataset.scPackPromptPending = 'confirm';
+      setTicketDetailsModal.dataset.scBracketPackSize = String(bracketPackSize);
+    }
+  } else if (isSC && effectivePackSize === null) {
     if (tixInput) tixInput.value = '';
     if (valInput) valInput.value = '';
     if (hintEl) hintEl.textContent = 'Check the ticket count on the back of the pack';
     pendingChosenPackSize = null;
     pendingChosenPackValue = null;
+  } else if (isSC && effectivePackSize > 0 && bracketPackSize && bracketPackSize !== Number(effectivePackSize)) {
+    if (tixInput) {
+      tixInput.value = String(effectivePackSize);
+      tixInput.dataset.userEdited = '1';
+    }
+    if (valInput) valInput.value = `$${(effectivePackSize * initialPrice).toFixed(2)}`;
+    if (hintEl) hintEl.textContent = `Saved (${effectivePackSize}) differs from bracket (${bracketPackSize}).`;
+    pendingChosenPackSize = effectivePackSize;
+    pendingChosenPackValue = effectivePackSize * initialPrice;
+    if (promptBox && promptText && btnPromptYes && btnPromptSaved && btnPromptChange) {
+      promptText.textContent = `Saved pack size is ${effectivePackSize} tickets, barcode shows ${bracketPackSize} tickets. Which is right?`;
+      btnPromptSaved.textContent = `Use saved (${effectivePackSize})`;
+      btnPromptSaved.style.display = '';
+      btnPromptYes.textContent = `Use barcode (${bracketPackSize})`;
+      btnPromptYes.style.display = '';
+      btnPromptChange.style.display = '';
+      promptBox.style.display = 'block';
+    }
+    if (setTicketDetailsModal) {
+      setTicketDetailsModal.dataset.scPackPromptPending = 'conflict';
+      setTicketDetailsModal.dataset.scSavedPackSize = String(effectivePackSize);
+      setTicketDetailsModal.dataset.scBracketPackSize = String(bracketPackSize);
+    }
   } else if (effectivePackSize && (effectivePackSize !== std.packSize || isSC)) {
     if (tixInput) tixInput.value = effectivePackSize;
     if (valInput) valInput.value = `$${(effectivePackSize * initialPrice).toFixed(2)}`;
@@ -12276,6 +12713,7 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
   const tixRequiredSetup = Boolean(
     (!scCorrDetails && !scRefDetails && !matchedGame && !(activatingSlot && activatingSlot.gameName)) ||
     (isSC && effectivePackSize === null) ||
+    (isSC && Boolean(setTicketDetailsModal?.dataset?.scPackPromptPending)) ||
     !String(nameInput?.value || initialName || '').trim() ||
     cleanGameTitle(nameInput?.value || initialName || '') === 'Scratch-Off Game'
   );
@@ -12333,6 +12771,12 @@ export function saveTicketDetailsToInStock() {
   const customPrice = parseFloat(priceInput?.value);
   const chosenPrice = (!isNaN(customPrice) && customPrice > 0) ? customPrice : (pillPrice || 1);
 
+  const pendingScPrompt = setTicketDetailsModal?.dataset?.scPackPromptPending;
+  if (isSC && (pendingScPrompt === 'confirm' || pendingScPrompt === 'conflict')) {
+    sfx.alert?.();
+    showToast('Please confirm the tickets per pack (Yes / Use saved / Change) first.', 'error');
+    return;
+  }
   const std = getStandardPackDetails(chosenPrice);
   const rawTixVal = tixInput?.value?.trim();
   const parsedTixCount = rawTixVal ? parseInt(rawTixVal, 10) : NaN;
@@ -12460,27 +12904,9 @@ export function saveTicketDetailsToInStock() {
 
   // 3. Register custom game definition separately per state (GA customGames / SC customGames + per-pack corrections)
   if (resolvedJurisdiction === 'SC') {
-    if (gameNumber && !findScelGame(gameNumber)) {
-      if (!Array.isArray(state.customGames)) state.customGames = [];
-      const existingCustomIdx = state.customGames.findIndex(cg =>
-        parseStrictJurisdictionCode(cg?.jurisdiction) === 'SC' &&
-        (cg.barcodePrefix === gameNumber || cg.gameNumber === gameNumber)
-      );
-      const scCustomGame = {
-        id: existingCustomIdx >= 0 ? state.customGames[existingCustomIdx].id : ('cg_sc_' + Date.now()),
-        name: cleanName,
-        price: chosenPrice,
-        packSize: chosenPackSize,
-        bookValue: chosenPrice * chosenPackSize,
-        jurisdiction: 'SC',
-        barcodePrefix: gameNumber,
-        gameNumber
-      };
-      if (existingCustomIdx >= 0) {
-        state.customGames[existingCustomIdx] = scCustomGame;
-      } else {
-        state.customGames.push(scCustomGame);
-      }
+    const catScEntry = gameNumber ? findScelGame(gameNumber) : null;
+    if (gameNumber && (!catScEntry || catScEntry.packSize == null || Number(catScEntry.packSize) !== Number(chosenPackSize))) {
+      upsertScCustomGamePackSize(gameNumber, cleanName, chosenPrice, chosenPackSize);
     }
     if (pendingScDetailsBaseline && pendingScDetailsBaseline.packSize != null) {
       persistManualScPackCorrection({
@@ -12587,15 +13013,30 @@ export function confirmEndShiftActivation() {
   const pillPrice = activePill ? parseFloat(activePill.getAttribute('data-price')) : Number(targetSlot.price || 1);
   const customPrice = parseFloat(priceInput?.value);
   const chosenPrice = (!isNaN(customPrice) && customPrice > 0) ? customPrice : (pillPrice || Number(targetSlot.price) || 1);
-  const std = getStandardPackDetails(chosenPrice);
-  const rawTixVal = tixInput?.value?.trim();
-  const hasExplicitPackSize = Boolean(rawTixVal && !isNaN(parseInt(rawTixVal, 10)) && parseInt(rawTixVal, 10) > 0);
-  const chosenPackSize = hasExplicitPackSize ? parseInt(rawTixVal, 10) : (Number(targetSlot.packSize) || std.packSize || 100);
-  const chosenName = cleanGameTitle(nameInput?.value?.trim() || pendingChosenName || targetSlot.gameName || 'Scratch-Off Game');
-
   const activeEng = ensureActiveStoreEngine();
   if (!activeEng) return false;
   const actJur = activeEng.jurisdiction;
+  const pendingActPrompt = setTicketDetailsModal?.dataset?.scPackPromptPending;
+  if (actJur === 'SC' && (pendingActPrompt === 'confirm' || pendingActPrompt === 'conflict')) {
+    sfx.alert?.();
+    showToast('Please confirm the tickets per pack (Yes / Use saved / Change) first.', 'error');
+    return false;
+  }
+
+  const std = getStandardPackDetails(chosenPrice);
+  const rawTixVal = tixInput?.value?.trim();
+  const hasExplicitPackSize = Boolean(rawTixVal && !isNaN(parseInt(rawTixVal, 10)) && parseInt(rawTixVal, 10) > 0);
+  const chosenPackSize = hasExplicitPackSize
+    ? parseInt(rawTixVal, 10)
+    : (actJur === 'SC' ? (Number(targetSlot.packSize) > 0 ? Number(targetSlot.packSize) : null) : (Number(targetSlot.packSize) || std.packSize || 100));
+  if (actJur === 'SC' && (!chosenPackSize || isNaN(chosenPackSize) || chosenPackSize < 1)) {
+    sfx.alert?.();
+    showToast('Tickets per pack is required. Check the ticket count on the back of the pack.', 'error');
+    tixInput?.focus();
+    return false;
+  }
+  const chosenName = cleanGameTitle(nameInput?.value?.trim() || pendingChosenName || targetSlot.gameName || 'Scratch-Off Game');
+
   const parsed = barcode ? parseScAwareStoreBarcode(barcode, actJur) : null;
   const realPackNumber = (actJur === 'GA' ? recoverSevenDigitPackFromSlot(targetSlot, state.customGames, actJur) : '')
     || extractStorePackNumber(parsed, barcode, String(targetSlot.packNumber || ''), actJur, getCurrentStoreId(), getStoresList())
@@ -12644,21 +13085,28 @@ export function confirmEndShiftActivation() {
     targetSlot.packStartTicket = fallbackOpen;
   }
 
-  if (actJur === 'SC' && pendingScDetailsBaseline) {
-    persistManualScPackCorrection({
-      baseline: pendingScDetailsBaseline,
-      corrected: {
-        gameNumber: targetSlot.barcodePrefix || pendingScDetailsBaseline.gameNumber || '',
-        packNumber: realPackNumber || pendingScDetailsBaseline.packNumber || '',
-        checkDigit: targetSlot.checkDigit || '',
-        gameName: chosenName,
-        price: chosenPrice,
-        packSize: chosenPackSize
-      },
-      originalIdentity: pendingScDetailsBaseline.originalIdentity || resolveRecordOriginalScIdentity(targetSlot, parsed),
-      originalBarcode: pendingScDetailsBaseline.originalBarcode || barcode
-    });
-    pendingScDetailsBaseline = null;
+  if (actJur === 'SC') {
+    const scGamePrefix = targetSlot.barcodePrefix || parsed?.gameNumber || pendingScDetailsBaseline?.gameNumber || '';
+    const catActSc = scGamePrefix ? findScelGame(scGamePrefix) : null;
+    if (scGamePrefix && (!catActSc || catActSc.packSize == null || Number(catActSc.packSize) !== Number(chosenPackSize))) {
+      upsertScCustomGamePackSize(scGamePrefix, chosenName, chosenPrice, chosenPackSize);
+    }
+    if (pendingScDetailsBaseline) {
+      persistManualScPackCorrection({
+        baseline: pendingScDetailsBaseline,
+        corrected: {
+          gameNumber: scGamePrefix,
+          packNumber: realPackNumber || pendingScDetailsBaseline.packNumber || '',
+          checkDigit: targetSlot.checkDigit || '',
+          gameName: chosenName,
+          price: chosenPrice,
+          packSize: chosenPackSize
+        },
+        originalIdentity: pendingScDetailsBaseline.originalIdentity || resolveRecordOriginalScIdentity(targetSlot, parsed),
+        originalBarcode: pendingScDetailsBaseline.originalBarcode || barcode
+      });
+      pendingScDetailsBaseline = null;
+    }
   } else if (actJur !== 'SC' && chosenName) {
     if (!Array.isArray(state.customGames)) state.customGames = [];
     const prefix = targetSlot.barcodePrefix || parsed?.gameNumber || '';
@@ -12939,7 +13387,8 @@ export function showSetBoxSuccessState(boxNum, mode, chosenName, chosenPrice, ol
   const gPrice = chosenPrice || pendingChosenPrice || parseFloat(setBoxModal?.dataset.gamePrice) || 10;
 
   if (textNew) {
-    textNew.textContent = `$${gPrice} ${gName} is now in box ${boxNum}, starting at ticket 000.`;
+    const openStr = String(getStoreFirstTicketNum()).padStart(3, '0');
+    textNew.textContent = `$${gPrice} ${gName} is now in box ${boxNum}, starting at ticket ${openStr}.`;
   }
 
   const oldSlot = oldSlotInfo || (mode !== 'new' ? pendingConflictResolution?.existingSlot : null);
@@ -13220,6 +13669,9 @@ function resolveSetBoxPackContext() {
     ? parsed.gameNumber
     : (pendingSetBoxGame ? pendingSetBoxGame.barcodePrefix : (state.tempPendingScan?.gameId || null));
 
+  const ctx = getStoreEngineCtx();
+  const firstTkt = getStateFirstTicketNumber({ jurisdiction: resolvedJur }, ctx);
+  const lastTkt = firstTkt + chosenPackSize - 1;
   const rawScannedAttr = setBoxModal?.dataset.scannedTicket;
   const dsScanned = (rawScannedAttr !== undefined && rawScannedAttr !== '') ? parseInt(rawScannedAttr, 10) : NaN;
   const openTicketRowEl = document.getElementById('setBoxOpenTicketRow');
@@ -13229,24 +13681,25 @@ function resolveSetBoxPackContext() {
   let startPos = !isNaN(dsScanned) ? dsScanned : null;
   if (pendingSoldOutRecovery && typeof (pendingSoldOutRecovery.correctedPosition ?? pendingSoldOutRecovery.scannedPosition) === 'number') {
     startPos = Number(pendingSoldOutRecovery.correctedPosition ?? pendingSoldOutRecovery.scannedPosition);
-  } else if (!isNaN(visibleOpenNum) && visibleOpenNum >= 0 && visibleOpenNum <= chosenPackSize) {
+  } else if (!isNaN(visibleOpenNum) && visibleOpenNum >= firstTkt && visibleOpenNum <= lastTkt) {
     startPos = visibleOpenNum;
   } else if (startPos === null && parsed && parsed.ticketNumber !== null && parsed.ticketNumber !== undefined) {
     startPos = Number(parsed.ticketNumber);
   } else if (startPos === null && state.tempPendingScan?.currentTicket !== undefined) {
-    startPos = Number(state.tempPendingScan.currentTicket) || 0;
+    startPos = Number(state.tempPendingScan.currentTicket) || firstTkt;
   } else if (startPos === null) {
-    startPos = getStoreFirstTicketNum();
+    startPos = firstTkt;
   }
+  if (startPos < firstTkt && isCountUpOnly({ jurisdiction: resolvedJur }, ctx)) startPos = firstTkt;
   if (startPos < 0) startPos = 0;
 
   const isCd = setBoxModal?.dataset.isCountdown === 'true'
     ? true
     : (setBoxModal?.dataset.isCountdown === 'false' ? false : undefined);
-  const ctx = getStoreEngineCtx();
+  const terminalClose = firstTkt + chosenPackSize;
   const tickets = calculateSlotSoldTickets({
     startTicket: startPos,
-    currentTicket: chosenPackSize,
+    currentTicket: terminalClose,
     packSize: chosenPackSize,
     status: 'SOLD_OUT',
     isSoldOut: true,
@@ -13310,6 +13763,13 @@ function commitFullBookSale() {
     if (setBoxModal && setBoxModal.open) setBoxModal.close();
     if (setTicketDetailsModal && setTicketDetailsModal.open) setTicketDetailsModal.close();
     if (!hadOpenSetBox) resetFullBookSaleConfirmState();
+    return;
+  }
+  const dupSoldOutForFbs = findPackAlreadySoldOutElsewhere(saleRef, { checkSameBoxThisShift: true });
+  if (dupSoldOutForFbs) {
+    sfx.alert?.();
+    showToast(`⚠️ Pack #${formatDisplayPackNumber(info.cleanPack)} is already sold out.`, 'error');
+    resetFullBookSaleConfirmState();
     return;
   }
 
@@ -13410,7 +13870,7 @@ function commitFullBookSale() {
     ...(typeof info.isCd === 'boolean' ? { isCountdown: info.isCd } : {}),
     packSize: info.packSize,
     startTicket: info.startPos,
-    closeTicket: info.packSize,
+    closeTicket: getStateFirstTicketNumber({ jurisdiction: info.resolvedJur }, getStoreEngineCtx()) + info.packSize,
     ticketsSold: info.tickets,
     salesAmount: info.amount,
     isSoldOut: true,
@@ -13635,7 +14095,8 @@ function openSetBoxModal(barcode) {
   if (s2Pack) s2Pack.textContent = `Game ${gameNum} · Pack ${packDisplay}`;
   const s2Count = document.getElementById('step2TicketsCountDisplay');
   const parsedTixPos = (parsed?.ticketNumber !== null && parsed?.ticketNumber !== undefined) ? Number(parsed.ticketNumber) : null;
-  const startTixStr = parsed?.ticketString || (parsedTixPos !== null ? String(parsedTixPos).padStart(3, '0') : '000');
+  const defaultFirstStr = String(getStoreFirstTicketNum()).padStart(3, '0');
+  const startTixStr = parsed?.ticketString || (parsedTixPos !== null ? String(parsedTixPos).padStart(3, '0') : defaultFirstStr);
   if (setBoxModal) {
     setBoxModal.dataset.scannedTicket = parsedTixPos !== null ? String(parsedTixPos) : '';
   }
@@ -13729,9 +14190,10 @@ function openSetBoxModal(barcode) {
       setBoxModal.dataset.isCountdown = explicitCd === true ? 'true' : (explicitCd === false ? 'false' : '');
     }
 
+    const firstEdgeNum = getStoreFirstTicketNum();
     const isRollEdgeKnown = Boolean(
       tixPos !== null && (
-        (tixPos === 0 && !isBookCountdown) ||
+        (tixPos === firstEdgeNum && !isBookCountdown) ||
         (isBookCountdown && tixPos >= pSize - 1)
       )
     );
@@ -14425,7 +14887,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     const earlyRef = buildPackIdentityRef(parsedEarly || restorePack, targetPack, earlyGameNum, earlyJur);
     const existingActiveBox = findConflictingSlotsForPack(earlyRef, {
       excludeBoxNumber: boxNum,
-      includePending: false,
+      includePending: true,
       includeSoldOut: false
     })[0] || null;
 
@@ -14527,33 +14989,41 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     }
 
     const cleanDigits = barcode.replace(/[^0-9]/g, '');
+    const setBoxFirstTkt = getStateFirstTicketNumber({ jurisdiction: earlyJur }, getStoreEngineCtx());
+    const setBoxLastTkt = setBoxFirstTkt + packSize - 1;
     let ticketNum = null;
 
-    if (parsed && parsed.ticketNumber !== null && parsed.ticketNumber <= packSize) {
-      ticketNum = parsed.ticketNumber;
+    if (parsed && parsed.ticketNumber !== null && parsed.ticketNumber !== undefined) {
+      const sbRange = validateCounterTicketRange(parsed.ticketNumber, packSize, { jurisdiction: earlyJur });
+      if (!sbRange.ok) {
+        sfx.alert?.();
+        showToast(`⚠️ ${sbRange.message}`, 'error');
+        return false;
+      }
+      ticketNum = Number(parsed.ticketNumber);
     } else if (barcode.includes('-')) {
       const parts = barcode.split('-');
       const lastPart = parts[parts.length - 1].replace(/[^0-9]/g, '');
       if (lastPart) {
         const parsedPart = parseInt(lastPart, 10);
-        if (parsedPart <= packSize) ticketNum = parsedPart;
+        if (parsedPart >= setBoxFirstTkt && parsedPart <= setBoxLastTkt) ticketNum = parsedPart;
       }
     } else if (cleanDigits.length >= 13) {
       const candidate = parseInt(cleanDigits.slice(10, 13), 10);
-      if (!isNaN(candidate) && candidate <= packSize) {
+      if (!isNaN(candidate) && candidate >= setBoxFirstTkt && candidate <= setBoxLastTkt) {
         ticketNum = candidate;
       }
     } else if (cleanDigits.length >= 10) {
       const candidate = parseInt(cleanDigits.slice(-3), 10);
-      if (!isNaN(candidate) && candidate <= packSize) {
+      if (!isNaN(candidate) && candidate >= setBoxFirstTkt && candidate <= setBoxLastTkt) {
         ticketNum = candidate;
       }
     }
 
-    // If ticket barcode was scanned, use its ticket number; if pack barcode (no ticket number), start at packSize - 1
-    let validTicketNum = (ticketNum !== null && !isNaN(ticketNum) && ticketNum >= 0 && ticketNum <= packSize)
+    // If ticket barcode was scanned, use its ticket number; if pack barcode (no ticket number), start at first ticket for count-up states
+    let validTicketNum = (ticketNum !== null && !isNaN(ticketNum) && ticketNum >= setBoxFirstTkt && ticketNum <= setBoxLastTkt)
       ? ticketNum
-      : Math.max(0, packSize - 1);
+      : (isActiveStoreCountUpOnly() ? setBoxFirstTkt : Math.max(0, packSize - 1));
 
     const realPackNumber = extractAuthoritativePackNumber(parsed, barcode, resolveFallbackPackFromBarcode(barcode, earlyJur) || barcode);
 
@@ -14567,12 +15037,17 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     // Duplicate active assignment prevention (Section 7 & 9.13) before any slot mutation
     const duplicateActive = findConflictingSlotsForPack(setBoxRef, {
       excludeBoxNumber: boxNum,
-      includePending: false,
+      includePending: true,
       includeSoldOut: false
     })[0] || null;
     if (duplicateActive) {
       sfx.alert();
       showToast(`⚠️ Pack #${formatDisplayPackNumber(realPackNumber)} is already active in Box #${duplicateActive.boxNumber}. Duplicate active assignment prevented.`, 'error');
+      return false;
+    }
+    if (!restorePack && findPackAlreadySoldOutElsewhere(setBoxRef, { excludeBoxNumber: boxNum, checkSameBoxThisShift: true })) {
+      sfx.alert();
+      showToast(`⚠️ Pack #${formatDisplayPackNumber(realPackNumber)} is already sold out.`, 'error');
       return false;
     }
 
@@ -14644,6 +15119,14 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
     // Restore sold-out pack vs brand new activation
     if (restorePack) {
+      const firstRecNum = getStoreFirstTicketNum({ jurisdiction: activeEng.jurisdiction });
+      // Use corrected position from recovery if available, else scanned ticket number, else prior closing position
+      const restoredPos = (pendingSoldOutRecovery && pendingSoldOutRecovery.correctedPosition !== undefined)
+        ? pendingSoldOutRecovery.correctedPosition
+        : ((ticketNum !== null && ticketNum >= firstRecNum && ticketNum < firstRecNum + packSize)
+          ? ticketNum
+          : ((restorePack.closeTicket !== undefined && restorePack.closeTicket !== null && restorePack.closeTicket < firstRecNum + packSize) ? restorePack.closeTicket : firstRecNum));
+
       slot.status = 'ACTIVE';
       slot.gameId = restorePack.gameId || (detectedGame ? detectedGame.id : (matchedCustomGame ? matchedCustomGame.id : 'g101'));
       slot.gameName = finalName;
@@ -14657,16 +15140,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       // Store barcodePrefix for cross-game verification
       slot.barcodePrefix = restorePack.barcodePrefix || (parsed && parsed.gameNumber) || (matchedCustomGame && matchedCustomGame.barcodePrefix ? matchedCustomGame.barcodePrefix : (game && game.barcodePrefix ? game.barcodePrefix : ''));
 
-      // Use corrected position from recovery if available, else ticket number, else closing position
-      const restoredPos = (pendingSoldOutRecovery && pendingSoldOutRecovery.correctedPosition !== undefined)
-        ? pendingSoldOutRecovery.correctedPosition
-        : ((validTicketNum > 0)
-          ? validTicketNum
-          : ((restorePack.closeTicket !== undefined && restorePack.closeTicket !== null && restorePack.closeTicket < packSize) ? restorePack.closeTicket : 0));
-
       slot.startTicket = restoredPos;
       slot.currentTicket = restoredPos;
-      slot.packStartTicket = restorePack.packStartTicket !== undefined ? restorePack.packStartTicket : 0;
+      slot.packStartTicket = restorePack.packStartTicket !== undefined ? restorePack.packStartTicket : firstRecNum;
+      slot.recoveredFromSoldOut = true;
 
       // Preserve historical pack cumulative sold progress across shifts without duplicating or resetting
       const priorCumulative = (restorePack.packCumulativeSold !== undefined && restorePack.packCumulativeSold !== null)
@@ -14698,6 +15175,35 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
       showToast(`✓ Restored Pack #${formatDisplayPackNumber(slot.packNumber)} into Box #${boxNum} (${finalName}, $${finalPrice}) at Ticket #${String(restoredPos).padStart(2, '0')}!`, 'success');
     } else {
+      const rawChosenOpen = explicitOpen !== null
+        ? explicitOpen
+        : (state.shiftStatus === 'SCANNING_END_SHIFT' && stagedOpeningPos !== null
+          ? stagedOpeningPos
+          : ((state.shiftStatus === 'SCANNING_END_SHIFT' || (safeOpeningPos !== null && safeOpeningPos === closingPos)) && safeOpeningPos !== null
+            ? safeOpeningPos
+            : ((validTicketNum !== null && !isNaN(validTicketNum)) ? validTicketNum : safeOpeningPos)));
+      const chosenStart = resolveCountUpPackStartTicket(rawChosenOpen, {
+        record: matchingSafeItem || { jurisdiction: resJur },
+        allowExplicitZero: Boolean(
+          explicitOpen === 0 ||
+          (parsed && parsed.ticketNumber === 0) ||
+          matchingSafeItem?.ticketPositionSource === 'SCANNED_000' ||
+          window.__activatingEndShiftSlot?.startTicket === 0
+        )
+      });
+      const initCurrentPos = (validTicketNum !== null && !isNaN(validTicketNum)) ? validTicketNum : chosenStart;
+      if (isActiveStoreCountUpOnly() && state.shiftStatus === 'SCANNING_END_SHIFT' && initCurrentPos < chosenStart) {
+        sfx.alert?.();
+        const tStr = String(initCurrentPos).padStart(3, '0');
+        const sStr = String(chosenStart).padStart(3, '0');
+        showToast(`⚠️ Ticket #${tStr} is before this box's start #${sStr}. Scan the top ticket again.`, 'error');
+        if (openInputEl) {
+          openInputEl.style.borderColor = '#ef4444';
+          openInputEl.focus();
+        }
+        return false;
+      }
+
       // If the slot had an existing pack that was different from realPackNumber, record its sales and clear old flags!
       if (slot.packNumber && !isSamePhysicalPackInStore(slot, setBoxRef, setBoxJur)) {
         preservePriorPackBeforeReplacement(slot);
@@ -14730,27 +15236,11 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       slot.packCombined = (resJur === 'SC' && slot.checkDigit) ? `${slot.basePackNumber}-${slot.checkDigit}` : realPackNumber;
       // Store barcodePrefix for cross-game verification during scanning
       slot.barcodePrefix = (parsed && parsed.gameNumber) ? parsed.gameNumber : (matchedCustomGame && matchedCustomGame.barcodePrefix ? matchedCustomGame.barcodePrefix : (game && game.barcodePrefix ? game.barcodePrefix : ''));
-      const rawChosenOpen = explicitOpen !== null
-        ? explicitOpen
-        : (state.shiftStatus === 'SCANNING_END_SHIFT' && stagedOpeningPos !== null
-          ? stagedOpeningPos
-          : ((state.shiftStatus === 'SCANNING_END_SHIFT' || (safeOpeningPos !== null && safeOpeningPos === closingPos)) && safeOpeningPos !== null
-            ? safeOpeningPos
-            : ((validTicketNum !== null && !isNaN(validTicketNum)) ? validTicketNum : safeOpeningPos)));
-      const chosenStart = resolveCountUpPackStartTicket(rawChosenOpen, {
-        record: matchingSafeItem || slot,
-        allowExplicitZero: Boolean(
-          explicitOpen === 0 ||
-          (parsed && parsed.ticketNumber === 0) ||
-          matchingSafeItem?.ticketPositionSource === 'SCANNED_000' ||
-          window.__activatingEndShiftSlot?.startTicket === 0
-        )
-      });
-      const initCurrentPos = (validTicketNum !== null && !isNaN(validTicketNum)) ? validTicketNum : chosenStart;
 
       slot.isSoldOut = false;
       slot.declaredOutThere = false;
       delete slot.endShiftResolution;
+      delete slot.recoveredFromSoldOut;
       slot.startTicket = chosenStart;
       slot.currentTicket = initCurrentPos;
       slot.packStartTicket = chosenStart;
@@ -15303,6 +15793,43 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     btnTicketDetailsNext?.addEventListener('click', handleTicketDetailsNextClick);
     document.getElementById('btnTicketDetailsAddStock')?.addEventListener('click', handleTicketDetailsAddStockClick);
 
+    document.getElementById('btnScPackPromptYes')?.addEventListener('click', () => {
+      const dlg = document.getElementById('setTicketDetailsModal');
+      const sizeStr = dlg?.dataset?.scBracketPackSize || '';
+      applyScTicketDetailsPackSizeChoice(sizeStr, { saveGame: true });
+    });
+    document.getElementById('btnScPackPromptSaved')?.addEventListener('click', () => {
+      const dlg = document.getElementById('setTicketDetailsModal');
+      const sizeStr = dlg?.dataset?.scSavedPackSize || '';
+      applyScTicketDetailsPackSizeChoice(sizeStr, { saveGame: false });
+    });
+    document.getElementById('btnScPackPromptChange')?.addEventListener('click', () => {
+      const dlg = document.getElementById('setTicketDetailsModal');
+      const promptBox = document.getElementById('scPackSizePromptBox');
+      const tixEl = document.getElementById('setBoxPackTicketsInput');
+      const valEl = document.getElementById('setBoxPackValueInput');
+      const hintEl = document.getElementById('setTicketPackHint');
+      if (promptBox) promptBox.style.display = 'none';
+      if (dlg) {
+        dlg.dataset.scPackPromptPending = 'change';
+        dlg.dataset.requiresManualSetup = 'true';
+        dlg.dataset.userModified = 'true';
+      }
+      pendingChosenPackSize = null;
+      pendingChosenPackValue = null;
+      if (tixEl) {
+        tixEl.value = '';
+        tixEl.dataset.userEdited = '';
+        tixEl.focus();
+      }
+      if (valEl) valEl.value = '';
+      if (hintEl) hintEl.textContent = 'Check the ticket count on the back of the pack';
+    });
+    document.getElementById('btnScConflictKeepSaved')?.addEventListener('click', () => resolveScPackConflictModalChoice('saved'));
+    document.getElementById('btnScConflictUseBracket')?.addEventListener('click', () => resolveScPackConflictModalChoice('bracket'));
+    document.getElementById('btnScConflictCancel')?.addEventListener('click', () => resolveScPackConflictModalChoice('cancel'));
+    document.getElementById('closeScPackConflictBtn')?.addEventListener('click', () => resolveScPackConflictModalChoice('cancel'));
+
     // Step 2: Set Box - Not in box (one-tap Full Book Sale with double-tap guard); cancelSetBoxAndSaveToInventory kept in file for future reuse
     document.getElementById('btnSetBoxFullBookSale')?.addEventListener('click', (e) => {
       e.preventDefault();
@@ -15679,6 +16206,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const tix = parseInt(rawStr, 10) || 0;
       const currentPrice = Math.max(1, parseFloat(document.getElementById('setBoxPriceInput')?.value) || pendingChosenPrice || 1);
       packTixInput.dataset.userEdited = rawStr && tix > 0 ? '1' : '';
+      if (setTicketDetailsModal && setTicketDetailsModal.dataset.scPackPromptPending === 'change' && tix > 0) {
+        setTicketDetailsModal.dataset.scPackPromptPending = '';
+        const gNameNow = cleanGameTitle(document.getElementById('setBoxGameNameInput')?.value?.trim() || setTicketDetailsModal.dataset.scDefaultName || '');
+        if (gNameNow && gNameNow !== 'Scratch-Off Game') {
+          setTicketDetailsModal.dataset.requiresManualSetup = 'false';
+        }
+      }
       if (packValInput && tix > 0) {
         const calculatedVal = Math.round(tix * currentPrice);
         packValInput.value = `$${calculatedVal.toFixed(2)}`;
@@ -16584,7 +17118,6 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
   const SCAN_POPUP_DIALOG_IDS = [
     'setTicketDetailsModal',
     'setBoxModal',
-    'scTicketChoiceModal',
     'activationModal',
     'ticketNotInInventoryModal',
     'updateSoldOutTicketModal',
@@ -16601,11 +17134,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     'invFixCountModal',
     'bookActivationKeypadModal',
     'managerApprovalModal',
-    'changeTicketValueModal'
+    'changeTicketValueModal',
+    'scPackSizeConflictModal',
+    'largeJumpConfirmModal'
   ];
 
   function checkAndRecordGlobalScanDuplicate(rawBarcode, opts = {}) {
-    if (opts?.replayingHeld || opts?.fromChoiceResolution || opts?.fromContextResolution || opts?.skipDuplicateGuard) return false;
+    if (opts?.replayingHeld || opts?.fromChoiceResolution || opts?.fromContextResolution || opts?.fromPackSizeResolution || opts?.skipDuplicateGuard) return false;
     const norm = String(rawBarcode || '').trim();
     if (!norm) return false;
     const now = Date.now();
@@ -16700,7 +17235,6 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
   function getOpenPopupScanPolicy(rawBarcode = '', parsedPreview = null) {
     const parsedBox = rawBarcode ? parseBoxBarcode(rawBarcode) : null;
 
-    if (document.getElementById('scTicketChoiceModal')?.open) return { kind: 'DECISION', modalId: 'scTicketChoiceModal' };
     if (document.getElementById('ticketNotInInventoryModal')?.open) return { kind: 'DECISION', modalId: 'ticketNotInInventoryModal' };
     if (document.getElementById('updateSoldOutTicketModal')?.open) return { kind: 'DECISION', modalId: 'updateSoldOutTicketModal' };
     if (document.getElementById('boxOccupiedConflictModal')?.open) return { kind: 'DECISION', modalId: 'boxOccupiedConflictModal' };
@@ -16714,6 +17248,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     if (document.getElementById('bookActivationKeypadModal')?.open) return { kind: 'DECISION', modalId: 'bookActivationKeypadModal' };
     if (document.getElementById('managerApprovalModal')?.open) return { kind: 'DECISION', modalId: 'managerApprovalModal' };
     if (document.getElementById('changeTicketValueModal')?.open) return { kind: 'DECISION', modalId: 'changeTicketValueModal' };
+    if (document.getElementById('scPackSizeConflictModal')?.open) return { kind: 'DECISION', modalId: 'scPackSizeConflictModal' };
+    if (document.getElementById('largeJumpConfirmModal')?.open) return { kind: 'DECISION', modalId: 'largeJumpConfirmModal' };
 
     if (boxAdjustModal?.open) {
       const tabBoxRemove = document.getElementById('tabBoxRemove');
@@ -17040,17 +17576,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     }
 
     if (activeEng.jurisdiction === 'SC' && !parsedBoxEarly && !isUrl && parsedPreview?.isLayoutAmbiguous) {
-      const ctxResolution = resolveScAmbiguousScanWithBoxContext(parsedPreview, state, rawBarcode);
-      if (ctxResolution?.resolved && ctxResolution.resolvedBarcode) {
-        processScannedBarcode(ctxResolution.resolvedBarcode, { ...opts, fromContextResolution: true });
-        return;
-      }
-      const filteredPreview = (ctxResolution && Array.isArray(ctxResolution.candidates) && ctxResolution.candidates.length >= 2)
-        ? { ...parsedPreview, ticketCandidates: ctxResolution.candidates }
-        : parsedPreview;
-      maybeOpenScTicketChoiceModal(rawBarcode, filteredPreview, (resolvedBarcode) => {
-        processScannedBarcode(resolvedBarcode, { fromChoiceResolution: true });
-      });
+      processScannedBarcode(resolveScContinuousWithoutPopup(rawBarcode, parsedPreview, state), { ...opts, fromChoiceResolution: true });
       return;
     }
 
@@ -17203,7 +17729,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         return;
       }
       const isUncatFourSegGA = activeEng.jurisdiction === 'GA' && /^\d{4}[-_/\s.:]+\d{6}[-_/\s.:]+\d[-_/\s.:]+\d{3}/.test(String(rawBarcode || '').trim())
-        && !(isScelGameNumber(String(rawBarcode).trim().slice(0, 4)) && !findStoreLotteryGame(String(rawBarcode).trim().slice(0, 4), state.customGames, 'GA', getCurrentStoreId(), getStoresList()));
+        && !(isLegacyScelGameNumber(String(rawBarcode).trim().slice(0, 4)) && !findStoreLotteryGame(String(rawBarcode).trim().slice(0, 4), state.customGames, 'GA', getCurrentStoreId(), getStoresList()));
       if ((!parsed || !parsed.isValid || parsed.isRetailProduct || parsed.isNonLotteryBarcode) && !isUncatFourSegGA) {
         sfx.alert();
         showToast(`❌ [${rawBarcode}] is not a valid lottery ticket.`, 'error');
@@ -17319,6 +17845,16 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         if (esTargetRef) {
           warnIfUnrecoverableLegacyPack(state.slots, esTargetRef, 'End Shift');
         }
+        if (esTargetRef && findPackAlreadySoldOutElsewhere(esTargetRef, { checkSameBoxThisShift: true })) {
+          const soldMatchRec = findPackAlreadySoldOutElsewhere(esTargetRef, { checkSameBoxThisShift: true });
+          const dispSoldPack = formatDisplayPackNumber(soldMatchRec?.record?.packNumber || esTargetPack);
+          showCounterGuardRailError(
+            'ALREADY SOLD OUT',
+            `Pack #${dispSoldPack} was already sold out.`,
+            `⚠️ Pack #${dispSoldPack} is already sold out.`
+          );
+          return;
+        }
         // If scanned barcode does not match ANY active dispenser box:
         // In Get Report phase, ask which box to put it in first!
         // Once confirmed in Set Box modal, it stages on that chosen box with the "ACTIVATE" button.
@@ -17339,13 +17875,18 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         if (!getCounterScanRejection(parsedTicket, rawBarcode, { allowUncataloguedScSetup: esJur === 'SC' })) {
           const inStock = findInStockPack(parsedTicket, rawBarcode);
           if (inStock && inStock.item) {
+            if (maybePromptScBracketMismatch(inStock.item, parsedTicket, rawBarcode, opts)) return;
             openSetBoxForInStockPack(inStock.item, parsedTicket, rawBarcode);
             return;
           }
           const scCorrEs = esJur === 'SC' ? parsedTicket?.scPackCorrection : null;
           const scRefEs = (esJur === 'SC' && !scCorrEs) ? parsedTicket?.scPackReference : null;
           const matchedGame = findStoreLotteryGame(parsedTicket.gameNumber || rawBarcode, state.customGames, esJur, getCurrentStoreId(), getStoresList());
-          if (parsedTicket.jurisdiction === 'SC' && !matchedGame && !scCorrEs && !scRefEs) {
+          if (parsedTicket.jurisdiction === 'SC' && (!matchedGame || !matchedGame.packSize) && !scCorrEs && !scRefEs) {
+            openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
+            return;
+          }
+          if (esJur === 'SC' && matchedGame && Number(matchedGame.packSize) > 0 && Number(parsedTicket?.bracketPackSize) > 0 && Number(parsedTicket.bracketPackSize) !== Number(matchedGame.packSize)) {
             openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
             return;
           }
@@ -17418,14 +17959,83 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         return;
       }
 
+      if (esJur === 'SC' && !opts?.fromPackSizeResolution && maybePromptScBracketMismatch(targetSlot, parsedTicket, rawBarcode, opts)) {
+        return;
+      }
+
+      // Guard rails before recording End Shift scan
+      if (!parsedBoxNum) {
+        if (!parsedTicket || !parsedTicket.isValid || parsedTicket.ticketNumber === null || parsedTicket.ticketNumber === undefined || Number.isNaN(Number(parsedTicket.ticketNumber))) {
+          showCounterGuardRailError(
+            'INCOMPLETE TICKET SCAN',
+            'Incomplete or unclear ticket scan — no sale was saved. Scan the full ticket barcode again.'
+          );
+          return;
+        }
+        const dupEsSoldOut = esTargetRef
+          ? findPackAlreadySoldOutElsewhere(esTargetRef, { excludeBoxNumber: targetSlot.boxNumber, allowRecoveredSlot: targetSlot })
+          : null;
+        if (dupEsSoldOut) {
+          showCounterGuardRailError(
+            'ALREADY SOLD OUT',
+            `Pack #${formatDisplayPackNumber(targetSlot.packNumber)} was already sold out in Box #${dupEsSoldOut.record?.boxNumber || targetSlot.boxNumber}. No duplicate sale saved.`
+          );
+          return;
+        }
+        const { packSize: esPackSize, firstTicket: esFirst, countUpOnly: esCountUp } = getPackTicketBounds(targetSlot);
+        const esTktNum = Number(parsedTicket.ticketNumber);
+        const esRange = validateCounterTicketRange(esTktNum, esPackSize, targetSlot);
+        if (!esRange.ok) {
+          showCounterGuardRailError('TICKET OUT OF RANGE', esRange.message);
+          return;
+        }
+        const esStart = (targetSlot.startTicket !== undefined && targetSlot.startTicket !== null)
+          ? Number(targetSlot.startTicket)
+          : esFirst;
+        if (esCountUp && esTktNum < esStart) {
+          const tStr = String(esTktNum).padStart(3, '0');
+          const sStr = String(esStart).padStart(3, '0');
+          showCounterGuardRailError(
+            'TICKET BEFORE START',
+            `Ticket #${tStr} is before this box's start #${sStr}. Scan the top ticket again.`
+          );
+          return;
+        }
+        const projectedEsSold = calculateSlotSoldTickets(
+          {
+            ...targetSlot,
+            currentTicket: esTktNum,
+            status: 'ACTIVE',
+            isSoldOut: false,
+            ...(esCountUp ? { isCountdown: false } : {})
+          },
+          esTktNum,
+          parsedTicket?.securityCode || null,
+          getStoreEngineCtx()
+        );
+        const esRem = validateRemainingTicketsForShift(targetSlot, projectedEsSold, esPackSize);
+        if (!esRem.ok) {
+          showCounterGuardRailError('EXCEEDS REMAINING PACK', esRem.message);
+          return;
+        }
+        const sameScannedPos = Boolean(targetSlot.scannedInEndShift && Number(targetSlot.currentTicket) === esTktNum);
+        if (!opts?.fromLargeJumpConfirm && !sameScannedPos && projectedEsSold > (esPackSize / 2)) {
+          openLargeJumpConfirmModal({
+            title: `Large Jump on Box #${targetSlot.boxNumber} · ${cleanGameTitle(targetSlot.gameName)}`,
+            message: `This scan records ${projectedEsSold} tickets sold in one shift (#${String(esStart).padStart(3, '0')} to #${String(esTktNum).padStart(3, '0')}, more than half of this ${esPackSize}-ticket pack). Confirm this count?`,
+            onConfirm: () => processScannedBarcode(rawBarcode, { ...opts, fromLargeJumpConfirm: true, skipDuplicateGuard: true })
+          });
+          return;
+        }
+      }
+
       // Box was found. Check if it was ALREADY verified in this End Shift session
       if (targetSlot.scannedInEndShift) {
         let ticketUpdated = false;
         const prevTicket = targetSlot.currentTicket;
         if (parsedTicket && parsedTicket.ticketNumber !== null) {
-          const std = getStandardPackDetails(targetSlot.price || 2);
-          const packSize = targetSlot.packSize || std.packSize;
-          if (parsedTicket.ticketNumber >= 0 && parsedTicket.ticketNumber <= packSize) {
+          const { packSize, firstTicket, lastTicket } = getPackTicketBounds(targetSlot);
+          if (parsedTicket.ticketNumber >= firstTicket && parsedTicket.ticketNumber <= lastTicket) {
             if (targetSlot.currentTicket !== parsedTicket.ticketNumber) {
               targetSlot.currentTicket = parsedTicket.ticketNumber;
               ticketUpdated = true;
@@ -17751,6 +18361,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       }
 
       if (activeSlotToSell) {
+        if (activeEng.jurisdiction === 'SC' && !opts?.fromPackSizeResolution && maybePromptScBracketMismatch(activeSlotToSell, parsedTicket, rawBarcode, opts)) {
+          return;
+        }
         const now = Date.now();
         // Hardware double-scan debounce (ignore exact duplicate within 400ms - scanner noise)
         if (lastScannedRawBarcode === rawBarcode && (now - lastScannedBarcodeTime) < 400) {
@@ -17762,11 +18375,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         lastScannedRawBarcode = rawBarcode;
         lastScannedBarcodeTime = now;
 
-        const std = getStandardPackDetails(activeSlotToSell.price || 2);
-        const packSize = activeSlotToSell.packSize || std.packSize;
+        const { packSize, firstTicket } = getPackTicketBounds(activeSlotToSell);
 
         // Check if slot is already sold out (reached end of pack)
-        if (activeSlotToSell.status === 'SOLD_OUT' || (activeSlotToSell.currentTicket !== undefined && activeSlotToSell.currentTicket >= packSize)) {
+        if (activeSlotToSell.status === 'SOLD_OUT' || (activeSlotToSell.currentTicket !== undefined && activeSlotToSell.currentTicket >= firstTicket + packSize)) {
           sfx.alert();
           if (lastScanReadoutContainer) lastScanReadoutContainer.classList.add('alert-yellow');
           if (scanActionTitle) scanActionTitle.textContent = `BOX #${activeSlotToSell.boxNumber} IS SOLD OUT`;
@@ -17786,14 +18398,19 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         const padLen = (activeSlotToSell.packSize || 100) >= 100 ? 3 : 2;
         const tixNum = (parsedTicket && parsedTicket.ticketNumber !== null && parsedTicket.ticketNumber !== undefined)
           ? parsedTicket.ticketNumber
-          : (activeSlotToSell.startTicket || 0);
+          : (activeSlotToSell.startTicket ?? firstTicket);
 
-        // Check if this individual ticket was already sold (Section 6B / 9.14)
+        // Check ticket range and if this individual ticket was already sold (Section 6B / 9.14)
         if (parsedTicket && parsedTicket.ticketNumber !== null && parsedTicket.ticketNumber !== undefined) {
+          const normalRange = validateCounterTicketRange(parsedTicket.ticketNumber, packSize, activeSlotToSell);
+          if (!normalRange.ok) {
+            showCounterGuardRailError('TICKET OUT OF RANGE', normalRange.message);
+            return;
+          }
           const tNum = parsedTicket.ticketNumber;
           const openingPos = (activeSlotToSell.startTicket !== undefined && activeSlotToSell.startTicket !== null)
             ? Number(activeSlotToSell.startTicket)
-            : 0;
+            : firstTicket;
           const currentPos = (activeSlotToSell.currentTicket !== undefined && activeSlotToSell.currentTicket !== null)
             ? Number(activeSlotToSell.currentTicket)
             : openingPos;
@@ -18010,6 +18627,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       // When scanned again, open the Set in Box screen (#setBoxModal)!
       const inStock = findInStockPack(parsedTicket, rawBarcode);
       if (inStock && inStock.item) {
+        if (activeEng.jurisdiction === 'SC' && !opts?.fromPackSizeResolution && maybePromptScBracketMismatch(inStock.item, parsedTicket, rawBarcode, opts)) {
+          return;
+        }
         openSetBoxForInStockPack(inStock.item, parsedTicket, rawBarcode);
         return;
       }
@@ -18872,7 +19492,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             reportType: 'SHIFT_REPORT',
             reportDate: new Date().toISOString(),
             shiftNumber: state.shiftNumber || 1,
-            targetEmail
+            targetEmail,
+            reportSummary: buildEmailReportSummary('SHIFT_REPORT')
           })
         }).catch(() => { });
         showToast(targetEmail ? `✓ Shift report sent to ${targetEmail}!` : 'Shift report ready (configure report email in Settings).', targetEmail ? 'success' : 'info');
@@ -18983,7 +19604,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         return;
       }
       if (parsed?.isLayoutAmbiguous) {
-        maybeOpenScTicketChoiceModal(raw, parsed, (resolved) => handleUpdatingInventoryScan(resolved));
+        handleUpdatingInventoryScan(resolveScContinuousWithoutPopup(raw, parsed));
         return;
       }
       if (parsed?.isUncatalogued && !scCorrInv && !scRefInv) {
@@ -19052,7 +19673,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
       const jur = activeEng.jurisdiction;
       const matchedGame = findStoreLotteryGame(gameNumber || raw, state.customGames, jur, getCurrentStoreId(), getStoresList());
-      if (jur === 'GA' && !matchedGame && isScelGameNumber(gameNumber)) {
+      if (jur === 'GA' && !matchedGame && isLegacyScelGameNumber(gameNumber)) {
         sfx.alert();
         showToast(`⚠️ South Carolina game #${gameNumber} cannot be scanned in a Georgia store.`, 'error');
         return;
@@ -22422,7 +23043,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     setActiveNav(null);
 
     const shiftNum = state.shiftNumber || 1;
-    const nextShiftNum = shiftNum + 1;
+    const nextShiftNum = resolveNextShiftNumber(state);
     const cashier = state.cashierName || '—';
     const register = state.registerName || 'Register 1';
 
@@ -22482,7 +23103,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
     const hintText = document.getElementById('sshBottomHintText');
     const confirmBtn = document.getElementById('btnConfirmStartShiftHandover');
-    const nextShiftNum = (state.shiftNumber || 1) + 1;
+    const nextShiftNum = resolveNextShiftNumber(state);
     if (selectedHandoverCashier) {
       if (hintText) hintText.textContent = `Ready to start Shift #${nextShiftNum} with ${selectedHandoverCashier}`;
       if (confirmBtn) confirmBtn.disabled = false;
@@ -22520,7 +23141,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     document.querySelectorAll('.toast-alert, .toast').forEach(t => t.remove());
 
     const shiftNum = state.shiftNumber || 1;
-    const nextShiftNum = shiftNum + 1;
+    const nextShiftNum = resolveNextShiftNumber(state);
     const storeName = state.storeName || '';
     const register = state.registerName || 'Register 1';
     const dayDateStr = new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -23125,7 +23746,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
   // Historical shift viewer (distinct name avoids shadowing top-level Settlement openShiftReportModal)
   function openHistoricalShiftReportModal(shiftIdOrNum) {
     const { shifts } = getHistoryScreenData(state);
-    const target = shifts.find(s => s.id === shiftIdOrNum || s.shift === shiftIdOrNum || String(s.shiftNumber) === String(shiftIdOrNum)) || shifts[0];
+    const target = shifts.find(s => s.id === shiftIdOrNum)
+      || shifts.find(s => s.shift === shiftIdOrNum || String(s.shiftNumber) === String(shiftIdOrNum))
+      || shifts[0];
     if (!target) return;
 
     const modal = document.getElementById('modalShiftReportViewer');
@@ -23586,6 +24209,29 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         return;
       }
 
+      if (newStatus === 'ACTIVE' && newBoxNumber && newBoxNumber >= 1 && newBoxNumber <= 100) {
+        const editJur = ensureActiveStoreEngine({ silent: true })?.jurisdiction || state.lotteryJurisdiction || 'GA';
+        const editRef = buildPackIdentityRef({ jurisdiction: editJur, barcodePrefix: newGameNumber }, newPackNumber, newGameNumber, editJur);
+        const dupBoxSlot = findConflictingSlotsForPack(editRef, { excludeBoxNumber: newBoxNumber, includePending: true, includeSoldOut: false })[0] || null;
+        if (dupBoxSlot) {
+          alert(`Pack #${formatDisplayPackNumber(newPackNumber)} is already assigned to Box #${dupBoxSlot.boxNumber}.`);
+          return;
+        }
+        const dupSoldOutEdit = findPackAlreadySoldOutElsewhere(editRef, { excludeBoxNumber: newBoxNumber });
+        if (dupSoldOutEdit) {
+          alert(`Pack #${formatDisplayPackNumber(newPackNumber)} is already sold out today.`);
+          return;
+        }
+        const editPosNum = parseInt(newPos, 10);
+        if (!isNaN(editPosNum)) {
+          const editRange = validateCounterTicketRange(editPosNum, newPackSize, { jurisdiction: editJur, packSize: newPackSize, price: newPrice });
+          if (!editRange.ok) {
+            alert(editRange.message);
+            return;
+          }
+        }
+      }
+
       // Initialize state.inStockInventory if not yet populated
       if (!state.inStockInventory || !Array.isArray(state.inStockInventory)) {
         state.inStockInventory = [];
@@ -23675,8 +24321,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             targetSlot.price = newPrice;
             targetSlot.packSize = newPackSize;
             targetSlot.status = 'ACTIVE';
-            targetSlot.currentTicket = parseInt(newPos, 10) || 0;
-            targetSlot.startTicket = parseInt(newPos, 10) || 0;
+            const resolvedEditPos = resolveCountUpPackStartTicket(parseInt(newPos, 10), { record: targetSlot });
+            targetSlot.currentTicket = resolvedEditPos;
+            targetSlot.startTicket = resolvedEditPos;
           }
         }
       }
@@ -25146,7 +25793,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
               storeName: state.storeName || '',
               reportType: 'DAY_REPORT',
               reportDate: new Date().toISOString(),
-              targetEmail
+              targetEmail,
+              reportSummary: buildEmailReportSummary('DAY_REPORT')
             })
           }).catch(() => { });
           showToast(`✓ Day Report email queued to ${targetEmail}`, 'success');
@@ -25185,7 +25833,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           storeName: state.storeName || '',
           reportType: 'DAY_REPORT',
           reportDate: new Date().toISOString(),
-          targetEmail: recipient
+          targetEmail: recipient,
+          reportSummary: buildEmailReportSummary('DAY_REPORT')
         })
       }).catch(() => { });
       showToast(`✓ Sending Day Report to ${recipient}...`, 'info');
@@ -25347,7 +25996,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       return;
     }
     if (parsed && parsed.isLayoutAmbiguous) {
-      maybeOpenScTicketChoiceModal(barcode, parsed, (resolved) => addScannedTicketToInventory(resolved));
+      addScannedTicketToInventory(resolveScContinuousWithoutPopup(barcode, parsed));
       return;
     }
     if (parsed && parsed.isUncatalogued && activeEng.jurisdiction === 'SC' && !parsed.scPackCorrection && !parsed.scPackReference && !parsed.isRetailProduct && !parsed.isLotteryUPC && !parsed.isGameProductUpc) {
@@ -25707,17 +26356,19 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     }
 
     const newPos = parseInt(rawVal, 10);
-    if (newPos < 0) {
-      showToast('⚠️ Ticket number must be 0 or higher.', 'warning');
+    const std = getStandardPackDetails(slot.price || 1);
+    const packSize = slot.packSize || std.packSize || 100;
+    const invRange = validateCounterTicketRange(newPos, packSize, slot);
+    if (!invRange.ok) {
+      showToast(`⚠️ ${invRange.message}`, 'error');
+      sfx.alert?.();
       input?.focus();
       return;
     }
-
-    const std = getStandardPackDetails(slot.price || 1);
-    const packSize = slot.packSize || std.packSize || 100;
-
-    if (newPos >= packSize) {
-      showToast(`⚠️ Invalid Position! A $${slot.price || 1} pack only has ${packSize} tickets (#00 to #${String(packSize - 1).padStart(2, '0')}). Max value is ${packSize - 1}.`, 'error');
+    const projInvSold = calculateSlotSoldTickets({ ...slot, currentTicket: newPos, status: 'ACTIVE', isSoldOut: false }, newPos, null, getStoreEngineCtx());
+    const invRem = validateRemainingTicketsForShift(slot, projInvSold, packSize);
+    if (!invRem.ok) {
+      showToast(`⚠️ ${invRem.message}`, 'error');
       sfx.alert?.();
       input?.focus();
       return;
@@ -25992,7 +26643,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         storeName: state.storeName || '',
         reportType: 'DAILY_REPORT',
         reportDate: currentDailyReportDate || new Date().toISOString(),
-        targetEmail
+        targetEmail,
+        reportSummary: buildEmailReportSummary('DAILY_REPORT', currentDailyReportDate)
       })
     }).catch(() => { });
     setTimeout(() => {
@@ -27213,8 +27865,27 @@ window.previewEndShiftSlotSoldOut = previewEndShiftSlotSoldOut;
 window.markEndShiftSlotSoldOut = markEndShiftSlotSoldOut;
 window.openEndShiftBoxReviewModal = openEndShiftBoxReviewModal;
 
+function scheduleMidnightShiftRefresh() {
+  if (typeof window === 'undefined') return;
+  const now = new Date();
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 250);
+  const delayMs = Math.max(1000, nextMidnight.getTime() - now.getTime());
+  setTimeout(() => {
+    try {
+      renderHeaderAndMetrics();
+      if (state.shiftStatus === 'SHIFT_ENDED') {
+        const nextNum = resolveNextShiftNumber(state);
+        const btnNext = document.getElementById('scBtnStartNextLabel');
+        if (btnNext) btnNext.textContent = `Start Shift #${nextNum}`;
+      }
+    } catch (_) { }
+    scheduleMidnightShiftRefresh();
+  }, delayMs);
+}
+
 // Launch application
 initPOS();
+scheduleMidnightShiftRefresh();
 
 // Test hooks on window in DEV mode only (Phase 2 stability verification)
 if (import.meta.env?.DEV) {

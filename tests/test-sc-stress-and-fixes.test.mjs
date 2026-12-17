@@ -216,17 +216,17 @@ check(
 );
 
 // Uncatalogued SC metadata extracted without crashing or inventing price/packSize
-const uncatMeta = adaptScelToLotteryBarcode('1700-047212-9-000');
+const uncatMeta = adaptScelToLotteryBarcode('1799-047212-9-000');
 check(
   uncatMeta?.isValid === false &&
   uncatMeta.isUncatalogued === true &&
-  uncatMeta.gameNumber === '1700' &&
+  uncatMeta.gameNumber === '1799' &&
   uncatMeta.basePackNumber === '047212' &&
   uncatMeta.packNumber === '047212' &&
   uncatMeta.ticketNumber === 0 &&
   uncatMeta.price === null &&
   uncatMeta.packSize === null,
-  `Uncatalogued SC 1700-047212-9-000 keeps parser contract (isValid=false, isUncatalogued=true) while exposing pack/ticket metadata`
+  `Uncatalogued SC 1799-047212-9-000 keeps parser contract (isValid=false, isUncatalogued=true) while exposing pack/ticket metadata`
 );
 
 // ----------------------------------------------------------------------------
@@ -536,15 +536,14 @@ try {
   await send('Runtime.enable');
 
   // Sign in via real /signin form (no ?bypass_login=1)
-  for (let i = 0; i < 20; i++) {
-    const ready = await evalJs(`Boolean(document.querySelector('input[type="text"], input[name="username"], #signin-username'))`);
+  for (let i = 0; i < 40; i++) {
+    const ready = await evalJs(`Boolean(document.querySelector('#signin-identifier, #signin-username, input[name="identifier"], input[type="email"], input[type="text"]'))`);
     if (ready) break;
     await sleep(250);
   }
   await evalJs(`(() => {
-    const inputs = Array.from(document.querySelectorAll('input'));
-    const u = inputs.find(i => i.type === 'text' || i.type === 'email');
-    const p = inputs.find(i => i.type === 'password');
+    const u = document.querySelector('#signin-identifier, #signin-username, input[name="identifier"], input[type="email"], input[type="text"]');
+    const p = document.querySelector('#signin-password, input[type="password"]');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(u, 'sc_e2e_owner');
     u.dispatchEvent(new Event('input', { bubbles: true }));
@@ -561,8 +560,8 @@ try {
   const posJur = await evalJs(`window.getState?.()?.lotteryJurisdiction`);
   check(posJur === 'SC', `Logged into POS via /signin with jurisdiction=SC (got ${posJur})`);
 
-  // E2E Bug 1: Unknown SC game 1700-047212-9-000 opens New Ticket modal (not blocked!)
-  await evalJs(`window.processScannedBarcode('1700-047212-9-000')`);
+  // E2E Bug 1: Unknown SC game 1799-047212-9-000 opens New Ticket modal (not blocked!)
+  await evalJs(`window.processScannedBarcode('1799-047212-9-000')`);
   await sleep(350);
   const modalAfterUnknown = await evalJs(`(() => {
     const dlg = document.getElementById('setTicketDetailsModal');
@@ -578,10 +577,10 @@ try {
       hintText: document.getElementById('setTicketPackHint')?.textContent?.trim() || ''
     };
   })()`);
-  check(modalAfterUnknown?.open === true, `Unknown SC game 1700-047212-9-000 opens New Ticket popup (open=${modalAfterUnknown?.open})`);
+  check(modalAfterUnknown?.open === true, `Unknown SC game 1799-047212-9-000 opens New Ticket popup (open=${modalAfterUnknown?.open})`);
   check(
-    modalAfterUnknown?.gameNum === '1700' && modalAfterUnknown?.packNum?.includes('047212'),
-    `New Ticket popup shows read-only Game 1700 & Pack 047212 (${JSON.stringify(modalAfterUnknown)})`
+    modalAfterUnknown?.gameNum === '1799' && modalAfterUnknown?.packNum?.includes('047212'),
+    `New Ticket popup shows read-only Game 1799 & Pack 047212 (${JSON.stringify(modalAfterUnknown)})`
   );
   check(
     modalAfterUnknown?.tixValAfter5 === '' && modalAfterUnknown?.tixReq === true,
@@ -594,7 +593,7 @@ try {
 
   // Try clicking Add to In-Stock with missing tickets per pack -> must stay open (refused)
   const blockedWithoutTix = await evalJs(`(() => {
-    document.getElementById('setBoxGameNameInput').value = 'CAROLINA MYSTERY 1700';
+    document.getElementById('setBoxGameNameInput').value = 'CAROLINA MYSTERY 1799';
     document.getElementById('btnTicketDetailsNext')?.click();
     return { open: Boolean(document.getElementById('setTicketDetailsModal')?.open) };
   })()`);
@@ -609,7 +608,7 @@ try {
     const st = window.getState();
     return {
       open: Boolean(document.getElementById('setTicketDetailsModal')?.open),
-      customSc: (st.customGames || []).find(g => g.barcodePrefix === '1700' || g.gameNumber === '1700') || null,
+      customSc: (st.customGames || []).find(g => g.barcodePrefix === '1799' || g.gameNumber === '1799') || null,
       inStockCount: (st.inStockInventory || []).length
     };
   })()`);
@@ -620,11 +619,11 @@ try {
     afterSaveCustom?.customSc?.packSize === 100 &&
     afterSaveCustom?.customSc?.price === 5 &&
     afterSaveCustom?.inStockCount >= 1,
-    `Custom SC game 1700 saved with jurisdiction=SC, price=5, packSize=100 (${JSON.stringify(afterSaveCustom?.customSc)})`
+    `Custom SC game 1799 saved with jurisdiction=SC, price=5, packSize=100 (${JSON.stringify(afterSaveCustom?.customSc)})`
   );
 
-  // Rescan 1700-047212-9-000 -> puts In-Stock pack into Box #1!
-  await evalJs(`window.processScannedBarcode('1700-047212-9-000')`);
+  // Rescan 1799-047212-9-000 -> puts In-Stock pack into Box #1!
+  await evalJs(`window.processScannedBarcode('1799-047212-9-000')`);
   await sleep(300);
   const boxAssigned = await evalJs(`(() => {
     const boxDlg = document.getElementById('setBoxModal');
@@ -639,54 +638,39 @@ try {
   await sleep(300);
   check(
     boxAssigned?.status === 'ACTIVE' && boxAssigned?.packNumber === '047212' && boxAssigned?.packSize === 100 && boxAssigned?.price === 5,
-    `Rescanring 1700-047212-9-000 assigns Pack 047212 into Box #1 (${JSON.stringify(boxAssigned)})`
+    `Rescanning 1799-047212-9-000 assigns Pack 047212 into Box #1 (${JSON.stringify(boxAssigned)})`
   );
 
-  // E2E Bug 2: Ambiguous barcode popup "Which ticket number is on the ticket? #015 / #101"
+  // E2E Bug 2: Continuous SC barcodes resolve directly without opening #scTicketChoiceModal
   await evalJs(`window.processScannedBarcode('17050029211015')`);
-  await sleep(300);
-  const choice1705 = await evalJs(`(() => {
-    const bodyText = document.body.innerText || '';
-    const btns = Array.from(document.querySelectorAll('#scTicketChoiceButtons button, [data-sc-ticket-choice]'));
-    const labels = btns.map(b => b.textContent.trim());
-    const btn015 = btns.find(b => b.textContent.includes('015'));
-    if (btn015) btn015.click();
-    return { hasPrompt: bodyText.includes('Which ticket number is on the ticket'), labels, picked: Boolean(btn015) };
-  })()`);
-  await sleep(300);
-  const afterPick015 = await evalJs(`(() => {
+  await sleep(250);
+  const direct1705 = await evalJs(`(() => {
     const dlg = document.getElementById('setTicketDetailsModal');
     const wasOpen = Boolean(dlg?.open);
     const firstTix = document.getElementById('setTicketMetaFirstTicket')?.textContent?.trim() || '';
+    const hasChoiceModal = Boolean(document.getElementById('scTicketChoiceModal'));
     if (dlg?.open) document.getElementById('btnCancelTicketDetails')?.click();
-    return { open: wasOpen, firstTix };
+    return { hasChoiceModal, open: wasOpen, firstTix };
   })()`);
   check(
-    choice1705?.hasPrompt && choice1705?.picked && afterPick015?.open && afterPick015?.firstTix?.startsWith('015'),
-    `Ambiguous 17050029211015 opens #015/#101 popup and uses chosen #015 (${JSON.stringify({ choice1705, afterPick015 })})`
+    !direct1705.hasChoiceModal && direct1705.open && direct1705.firstTix.startsWith('101'),
+    `Continuous 17050029211015 resolves directly without choice popup to #101 (${JSON.stringify(direct1705)})`
   );
 
-  // Also verify 16760000000297 (#029 / #297) popup
+  // Also verify 16760000000297 resolves directly to #297 without choice popup
   await evalJs(`window.processScannedBarcode('16760000000297')`);
-  await sleep(300);
-  const choice1676 = await evalJs(`(() => {
-    const btns = Array.from(document.querySelectorAll('#scTicketChoiceButtons button, [data-sc-ticket-choice]'));
-    const labels = btns.map(b => b.textContent.trim());
-    const btn297 = btns.find(b => b.textContent.includes('297'));
-    if (btn297) btn297.click();
-    return { labels, picked: Boolean(btn297) };
-  })()`);
   await sleep(250);
-  const afterPick297 = await evalJs(`(() => {
+  const direct1676 = await evalJs(`(() => {
     const dlg = document.getElementById('setTicketDetailsModal');
     const wasOpen = Boolean(dlg?.open);
     const firstTix = document.getElementById('setTicketMetaFirstTicket')?.textContent?.trim() || '';
+    const hasChoiceModal = Boolean(document.getElementById('scTicketChoiceModal'));
     if (dlg?.open) document.getElementById('btnCancelTicketDetails')?.click();
-    return { open: wasOpen, firstTix };
+    return { hasChoiceModal, open: wasOpen, firstTix };
   })()`);
   check(
-    choice1676?.picked && choice1676.labels.includes('#029') && choice1676.labels.includes('#297') && afterPick297?.open && afterPick297?.firstTix?.startsWith('297'),
-    `Ambiguous 16760000000297 opens #029/#297 popup and uses chosen #297 (${JSON.stringify({ choice1676, afterPick297 })})`
+    !direct1676.hasChoiceModal && direct1676.open && direct1676.firstTix.startsWith('297'),
+    `Continuous 16760000000297 resolves directly without choice popup to #297 (${JSON.stringify(direct1676)})`
   );
 
   // E2E Bug 3: Update Inventory honors scPackCorrections on addScannedTicketToInventory
@@ -879,13 +863,14 @@ try {
   }))()`);
   check(!ctxRule1Res.choiceOpen && ctxRule1Res.curr === 65 && ctxRule1Res.checkDigit === '5', `Rule 1 resolves 17050029210065 in Box #2 (curr=50) without popup -> #065, preserves checkDigit='5' (got ${JSON.stringify(ctxRule1Res)})`);
 
-  // E2E Test B: Rule 2 resolves via dashed-verified check digit -> NO popup
+  // E2E Test B: Rule 2 resolves via dashed-verified check digit -> NO choice popup (large-jump guard rail confirms 91/150 jump)
   await evalJs(`(() => {
     const st = window.getState();
     const s2 = st.slots.find(s => Number(s.boxNumber) === 2);
     s2.currentTicket = 10;
     s2.scannedInEndShift = false;
     window.processScannedBarcode('17050029211015'); // A=015(chk1) & B=101(chk5), both >=10 & <150; verifiedCheck='5' -> Rule 2 picks #101!
+    if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
   })()`);
   await sleep(250);
   const ctxRule2Res = await evalJs(`(() => ({
@@ -894,7 +879,7 @@ try {
   }))()`);
   check(!ctxRule2Res.choiceOpen && ctxRule2Res.curr === 101, `Rule 2 resolves 17050029211015 in Box #2 (curr=10, dashed check='5') without popup -> #101 (got ${JSON.stringify(ctxRule2Res)})`);
 
-  // E2E Test C: Continuous (unverified check digit) pack where both fit -> MUST show #scTicketChoiceModal
+  // E2E Test C: Unverified continuous pack 17050029211015 resolves directly without #scTicketChoiceModal -> #101
   await sleep(1100);
   await evalJs(`(() => {
     const st = window.getState();
@@ -908,18 +893,14 @@ try {
     });
     delete s3.scCheckDigitVerified;
     window.processScannedBarcode('17050029211015');
+    if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
   })()`);
   await sleep(250);
-  const stillAmbigPopup = await evalJs(`(() => {
-    const dlg = document.getElementById('scTicketChoiceModal');
-    const wasOpen = Boolean(dlg?.open);
-    const btn015 = dlg?.querySelector('[data-sc-ticket-choice="015"]');
-    if (btn015) btn015.click();
-    return { wasOpen, had015: Boolean(btn015) };
-  })()`);
-  await sleep(200);
-  const afterStillAmbigCurr = await evalJs(`(window.getState().slots || []).find(s => Number(s.boxNumber) === 3)?.currentTicket`);
-  check(stillAmbigPopup.wasOpen && stillAmbigPopup.had015 && afterStillAmbigCurr === 15, `Unverified continuous pack 17050029211015 (curr=1) still opens #scTicketChoiceModal and resolves chosen #015 (${JSON.stringify({ stillAmbigPopup, afterStillAmbigCurr })})`);
+  const directBox3 = await evalJs(`({
+    hasChoiceModal: Boolean(document.getElementById('scTicketChoiceModal')),
+    curr: (window.getState().slots || []).find(s => Number(s.boxNumber) === 3)?.currentTicket
+  })`);
+  check(!directBox3.hasChoiceModal && directBox3.curr === 101, `Unverified continuous pack 17050029211015 (curr=1) resolves directly without choice popup to #101 (${JSON.stringify(directBox3)})`);
 
   // E2E Test D: Real #1713 (non-formula check digit '5') accepted in box & resolved cleanly
   await evalJs(`(() => {
@@ -934,6 +915,7 @@ try {
     });
     // Scan Layout B continuous #002 (wait: 025 >= 10 while 002 < 10 -> Rule 1 resolves Layout B / A; use dashed non-formula '5' -> #020 AND Layout B ambiguous at curr=0 -> Layout B preserves checkDigit '5'!)
     window.processScannedBarcode('1713-027002-5-020');
+    if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
   })()`);
   await sleep(200);
   const res1713Dash = await evalJs(`(() => {
@@ -948,6 +930,7 @@ try {
     // With Layout B unresolved continuous where Layout B is resolved to #025 on an unverified pack, test Rule 1 on #1713:
     s4.checkDigit = '0'; s4.scCheckDigitVerified = false;
     window.processScannedBarcode('17130270020025'); // A=025 (>=22) vs B=002 (<22)
+    if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
   })()`);
   await sleep(200);
   const res1713 = await evalJs(`(() => {
@@ -973,7 +956,7 @@ try {
     }
   })()`);
 
-  // E2E Flow: Sell / Sold Out / End Shift / Get Report / Day Report on Box #1 (custom game 1700, 100/pack, $5)
+  // E2E Flow: Sell / Sold Out / End Shift / Get Report / Day Report on Box #1 (custom game 1799, 100/pack, $5)
   const reportTotals = await evalJs(`(async () => {
     // 1. Sell 1 ticket via quick-sell button on Box #1 (#000 -> #001)
     document.querySelector('.box-card[data-box="1"]')?.click();
@@ -987,7 +970,7 @@ try {
     // 2. End Shift mode -> scan ticket #010 (10 sold = $50), then mark Box #1 Sold Out from End Shift Review modal (100 sold = $500) -> Get Report -> Day Report
     document.getElementById('mainShiftActionBtn')?.click();
     await new Promise(r => setTimeout(r, 200));
-    window.processScannedBarcode('1700-047212-9-010');
+    window.processScannedBarcode('1799-047212-9-010');
     await new Promise(r => setTimeout(r, 200));
     const scanned10Sold = (window.getState().slots || []).find(s => Number(s.boxNumber) === 1)?.ticketsSold ?? null;
     // Open Box #1 in End Shift review modal and click Sold Out (#btnEsrMarkSoldOut) or Adjust (#btnMarkPackSoldOut)

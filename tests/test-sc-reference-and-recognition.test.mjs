@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs, { mkdtempSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   SCEL_GAMES,
   SC_PACK_REFERENCES,
@@ -225,7 +227,7 @@ test('5. Precedence order: Manual Correction > Verified Reference > Catalog; tic
   // Sibling pack 1684-370910 stays strictly unaffected by manual edit or report reference
   const sibling = scanInStore(`1684-370910-${computeScCheckDigit('370910')}-002`, st, 'store_anish');
   assert.strictEqual(sibling.isValid, true);
-  assert.strictEqual(sibling.gameName, 'HIT $500');
+  assert.strictEqual(sibling.gameName, 'Hit $500');
   assert.strictEqual(sibling.packSize, 30);
   assert.strictEqual(sibling.hasSavedScPackCorrection, undefined);
   assert.strictEqual(sibling.hasVerifiedScPackReference, undefined);
@@ -310,40 +312,157 @@ async function waitForHttp(url, timeoutMs = 15000) {
   return false;
 }
 
+const REPO_ROOT = resolve(import.meta.dirname, '..');
+const REAL_SERVER_DATA = resolve(REPO_ROOT, 'server_data');
+
+function getFreePort() {
+  return new Promise((resolvePort, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolvePort(port));
+    });
+  });
+}
+
+function makePbkdf2Hash(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.pbkdf2Sync(String(password), salt, 600000, 32, 'sha256').toString('hex');
+  return `pbkdf2$sha256$600000$${salt}$${hash}`;
+}
+
 async function runBrowserE2E() {
-  console.log('--- Part B: Isolated Chrome CDP End-to-End POS Verification ---');
+  console.log('--- Part B: Isolated Chrome CDP End-to-End POS Verification (Real /signin) ---');
   const browserExe = await findBrowserExe();
   if (!browserExe) throw new Error('Chrome/Edge executable not found');
 
-  const API_PORT = 3099;
-  const VITE_PORT = 5199;
-  const CDP_PORT = 9903;
-  const POS_URL = `http://127.0.0.1:${VITE_PORT}/app/?bypass_login=1`;
+  const API_PORT = await getFreePort();
+  const VITE_PORT = await getFreePort();
+  const CDP_PORT = await getFreePort();
+  const API_URL = `http://127.0.0.1:${API_PORT}`;
+  const BASE_URL = `http://127.0.0.1:${VITE_PORT}`;
+  const SIGNIN_URL = `${BASE_URL}/signin`;
 
   const tempDataDir = mkdtempSync(join(tmpdir(), 'lotto-sc-ref-data-'));
   const chromeProfileDir = mkdtempSync(join(tmpdir(), 'lotto-sc-ref-chrome-'));
+  if (resolve(tempDataDir).toLowerCase().startsWith(REAL_SERVER_DATA.toLowerCase())) {
+    throw new Error('SAFETY ABORT: tempDataDir points into real server_data!');
+  }
+
+  const scPass = `ScRef_${crypto.randomBytes(6).toString('hex')}!9`;
   fs.writeFileSync(join(tempDataDir, 'admin_state.json'), JSON.stringify({
     admins: [],
-    stores: [ANISH_STORE, AMIGO_STORE],
-    catalog: []
+    stores: [
+      {
+        storeId: 'store_anish',
+        storeName: 'ANISH STORE',
+        ownerUsername: 'anish_ref_owner',
+        ownerEmail: 'anish_ref@example.com',
+        retailerNumber: 'SC-REF-001',
+        address: '100 Main St, Columbia, SC 29201',
+        phone: '(803) 555-0101',
+        totalBoxes: 65,
+        subscriptionStatus: 'ACTIVE',
+        documentStatus: 'APPROVED',
+        retailerAuthStatus: 'VALID',
+        softwareAccessStatus: 'ACTIVE',
+        authorizationStatus: 'APPROVED',
+        operationalStatus: 'ACTIVE',
+        lotteryJurisdiction: 'SC',
+        lotteryState: 'SC'
+      },
+      {
+        storeId: 'store_amigo',
+        storeName: 'AMIGO FOOD MART',
+        ownerUsername: 'amigo_ref_owner',
+        ownerEmail: 'amigo_ref@example.com',
+        totalBoxes: 65,
+        subscriptionStatus: 'ACTIVE',
+        retailerAuthStatus: 'VALID',
+        softwareAccessStatus: 'ACTIVE',
+        lotteryJurisdiction: 'GA',
+        lotteryState: 'GA'
+      }
+    ],
+    storeUsers: [{
+      id: 'usr_anish_ref_owner',
+      storeId: 'store_anish',
+      username: 'anish_ref_owner',
+      email: 'anish_ref@example.com',
+      normalizedEmail: 'anish_ref@example.com',
+      fullName: 'SC Ref Owner',
+      role: 'Owner',
+      accountStatus: 'APPROVED',
+      isActive: true,
+      passwordHash: makePbkdf2Hash(scPass)
+    }],
+    catalog: [],
+    approvedTickets: [],
+    ticketRequests: [],
+    allocations: [],
+    auditLogs: [],
+    feedback: [],
+    pendingSignups: [],
+    paymentTransactions: [],
+    lotteryStates: [
+      { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', isActive: true },
+      { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', isActive: true }
+    ]
+  }, null, 2));
+
+  fs.writeFileSync(join(tempDataDir, 'pos_state_store_anish.json'), JSON.stringify({
+    storeId: 'store_anish',
+    storeName: 'ANISH STORE',
+    storeAddress: '100 Main St, Columbia, SC 29201',
+    retailerNumber: 'SC-REF-001',
+    totalSlots: 65,
+    lotteryJurisdiction: 'SC',
+    lotteryState: 'SC',
+    shiftNumber: 1,
+    shiftStatus: 'IN_PROGRESS',
+    shiftStartedAt: new Date().toISOString(),
+    cashierName: 'SC Ref Owner',
+    settings: { storeName: 'ANISH STORE', storeAddress: '100 Main St, Columbia, SC 29201', cashierName: 'SC Ref Owner', reportEmail: 'anish_ref@example.com' },
+    slots: Array.from({ length: 65 }, (_, i) => ({
+      boxNumber: i + 1, gameName: '', price: 1, packNumber: '', startTicket: 0, currentTicket: 0, ticketsSold: 0, status: 'EMPTY'
+    })),
+    inStockInventory: [],
+    inventory: [],
+    shiftHistory: [],
+    dayReports: [],
+    partialTakeOuts: [],
+    soldOutThisShift: [],
+    customGames: [],
+    scPackCorrections: {},
+    serverRevision: 1
   }, null, 2));
 
   const backend = spawn(process.execPath, ['server.js'], {
+    cwd: REPO_ROOT,
     env: {
       ...process.env,
+      NO_SERVER_LISTEN: 'false',
       PORT: String(API_PORT),
       DATA_DIR: tempDataDir,
       IS_TEST_BACKEND: 'true',
+      ALLOW_JSON_ONLY_STORAGE: 'true',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '59999',
+      MYSQL_URL: 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test',
+      DATABASE_URL: 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test',
       DB_NAME: 'jackpotlo_test',
       NODE_ENV: 'test'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', String(VITE_PORT), '--strictPort'], {
+    cwd: REPO_ROOT,
     env: {
       ...process.env,
       VITE_PORT: String(VITE_PORT),
-      VITE_API_TARGET: `http://127.0.0.1:${API_PORT}`
+      VITE_API_TARGET: API_URL
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -351,8 +470,8 @@ async function runBrowserE2E() {
   let chrome = null;
   let ws = null;
   try {
-    assert.strictEqual(await waitForHttp(`http://127.0.0.1:${API_PORT}/api/health`), true, 'Isolated API server started');
-    assert.strictEqual(await waitForHttp(POS_URL, 20000), true, 'Isolated Vite server started');
+    assert.strictEqual(await waitForHttp(`${API_URL}/api/health`), true, 'Isolated API server started');
+    assert.strictEqual(await waitForHttp(SIGNIN_URL, 20000), true, 'Isolated Vite /signin server started');
 
     chrome = spawn(browserExe, [
       `--remote-debugging-port=${CDP_PORT}`,
@@ -362,7 +481,7 @@ async function runBrowserE2E() {
       '--no-first-run',
       '--no-default-browser-check',
       '--window-size=1366,900',
-      POS_URL
+      SIGNIN_URL
     ], { stdio: 'ignore' });
 
     let pageTarget = null;
@@ -400,26 +519,36 @@ async function runBrowserE2E() {
       }
       return res?.result?.value;
     };
-    const waitForApp = async () => {
+    const waitForSignin = async () => {
       for (let i = 0; i < 60; i++) {
         try {
-          if (await evalJs(`typeof window.processScannedBarcode === 'function' && Boolean(window.state)`)) return true;
+          if (await evalJs(`Boolean(document.querySelector('#signin-identifier, #signin-username, input[name="identifier"], input[type="email"], input[type="text"]'))`)) return true;
         } catch {}
         await sleep(250);
       }
       return false;
     };
-    assert.strictEqual(await waitForApp(), true);
-
+    const waitForApp = async () => {
+      for (let i = 0; i < 60; i++) {
+        try {
+          if (await evalJs(`typeof window.processScannedBarcode === 'function' && Boolean(window.state) && window.state.storeId === 'store_anish'`)) return true;
+        } catch {}
+        await sleep(250);
+      }
+      return false;
+    };
+    assert.strictEqual(await waitForSignin(), true, 'Real /signin form rendered');
     await evalJs(`(() => {
-      localStorage.setItem('lotto_stores_list', JSON.stringify(${JSON.stringify([ANISH_STORE, AMIGO_STORE])}));
-      localStorage.setItem('lotto_current_store_id', 'store_anish');
-      localStorage.removeItem('lotto_track_pos_data_v3_store_anish');
-      localStorage.removeItem('lotto_track_pos_data_v3_store_amigo');
+      const u = document.querySelector('#signin-identifier, #signin-username, input[name="identifier"], input[type="email"], input[type="text"]');
+      const p = document.querySelector('#signin-password, input[type="password"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(u, 'anish_ref_owner');
+      u.dispatchEvent(new Event('input', { bubbles: true }));
+      setter.call(p, ${JSON.stringify(scPass)});
+      p.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('button[type="submit"]').click();
     })()`);
-    await send('Page.navigate', { url: POS_URL });
-    await sleep(300);
-    assert.strictEqual(await waitForApp(), true);
+    assert.strictEqual(await waitForApp(), true, 'Logged into SC POS via real /signin');
 
     // Browser Test 1: Scan report pack 1684-370909-1-000 -> auto-populates HIT $500, $10 price, 30 tix, preserves packCost=300 separately, writes NO manual correction
     const bt1 = await evalJs(`(() => {

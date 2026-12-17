@@ -38,7 +38,7 @@ it('1.1: Parses standard printed SCEL ticket 1705-002921-5-069 in SC jurisdictio
   assert.strictEqual(res.isValid, true);
   assert.strictEqual(res.jurisdiction, 'SC');
   assert.strictEqual(res.gameNumber, '1705');
-  assert.strictEqual(res.gameName, 'LIGHT UP THE SEASON');
+  assert.strictEqual(res.gameName, 'Light Up the Season');
   assert.strictEqual(res.checkCode, '5');
   assert.strictEqual(res.isPackBarcode, false);
 });
@@ -135,8 +135,8 @@ it('5.1: Rejects uncataloged game 9999-002921-5-069 in SC jurisdiction', () => {
   assert.ok(res.error.includes('Unknown SCEL game'));
 });
 
-it('5.2: Rejects Georgia game (1648) in SC jurisdiction without falling back to GA', () => {
-  const res = parseLotteryBarcode('1648-018378-8-000', [], 'SC');
+it('5.2: Rejects Georgia game (1910) in SC jurisdiction without falling back to GA', () => {
+  const res = parseLotteryBarcode('1910-0016624-001', [], 'SC');
   assert.ok(res);
   assert.strictEqual(res.isValid, false);
   assert.strictEqual(res.jurisdiction, 'SC');
@@ -246,11 +246,11 @@ it('9.1: SC store with continuous barcode 17050029215069 parses via SC parser (n
   assert.ok(res);
   assert.strictEqual(res.isValid, true);
   assert.strictEqual(res.jurisdiction, 'SC');
-  assert.strictEqual(res.gameName, 'LIGHT UP THE SEASON');
+  assert.strictEqual(res.gameName, 'Light Up the Season');
 });
 
 it('9.2: SC store scanning GA game NEVER falls back to GA parser', () => {
-  const res = parseLotteryBarcode('16480183788000', [], 'SC');
+  const res = parseLotteryBarcode('19100016624001', [], 'SC');
   assert.strictEqual(res.isValid, false);
   assert.strictEqual(res.jurisdiction, 'SC');
 });

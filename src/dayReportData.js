@@ -19,6 +19,7 @@ import {
   getStandardPackDetails,
   computeBoxSubtotals,
   getStoresList,
+  getStateFirstTicketNumber,
   isCountUpOnly,
   isSlotCountdownDisplay
 } from './data.js';
@@ -160,6 +161,14 @@ export function formatReportGameName(name) {
   const raw = s.toUpperCase();
   if (raw.length >= 14) return raw.substring(0, 14);
   return raw.padEnd(14, '.');
+}
+
+function compareShiftsChronologically(a, b) {
+  const startDiff = new Date(a?.startedAt || a?.endedAt || 0) - new Date(b?.startedAt || b?.endedAt || 0);
+  if (startDiff !== 0) return startDiff;
+  const endDiff = new Date(a?.endedAt || a?.startedAt || 0) - new Date(b?.endedAt || b?.startedAt || 0);
+  if (endDiff !== 0) return endDiff;
+  return (Number(a?.shiftNumber) || 0) - (Number(b?.shiftNumber) || 0);
 }
 
 /**
@@ -609,7 +618,10 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
     ? String(input.field).toLowerCase()
     : 'close';
   const hasMultiTickets = input.newOpen !== undefined || input.newClose !== undefined || input.newSold !== undefined;
-  const rawVal = input.value !== undefined && input.value !== null ? Number(input.value) : Number(input.newClose);
+  const fieldRawVal = input.value !== undefined && input.value !== null && input.value !== ''
+    ? input.value
+    : (field === 'sold' ? input.newSold : (field === 'open' ? input.newOpen : input.newClose));
+  const rawVal = (fieldRawVal !== undefined && fieldRawVal !== null && fieldRawVal !== '') ? Number(fieldRawVal) : NaN;
   if (!hasMultiTickets && (!Number.isFinite(rawVal) || rawVal < 0)) {
     return { success: false, code: 'INVALID_VALUE', message: 'Enter a valid non-negative ticket number or count.' };
   }
@@ -636,6 +648,9 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
   let newClose = curClose;
   let newSold = curSold;
 
+  const stateFirst = getStateFirstTicketNumber(targetLine, corrCtx);
+  const lastTicket = stateFirst + packSize - 1;
+  const maxAllowedSold = isCd ? (curOpen + 1) : Math.max(0, lastTicket - curOpen + 1);
   if (hasMultiTickets && (input.newOpen !== undefined || input.newClose !== undefined)) {
     const parsedOpen = input.newOpen !== undefined && input.newOpen !== null && input.newOpen !== '' ? Number(input.newOpen) : curOpen;
     const parsedClose = input.newClose !== undefined && input.newClose !== null && input.newClose !== '' ? Number(input.newClose) : curClose;
@@ -648,8 +663,12 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
     newOpen = Math.round(parsedOpen);
     if (field === 'sold' && input.newSold !== undefined && input.newSold !== null && input.newSold !== '') {
       const parsedSold = Number(input.newSold);
+      const maxFromOpen = isCd ? (newOpen + 1) : Math.max(0, lastTicket - newOpen + 1);
       if (!Number.isFinite(parsedSold) || parsedSold < 0 || parsedSold > packSize) {
         return { success: false, code: 'INVALID_VALUE', message: `Tickets sold must be between 0 and ${packSize}.` };
+      }
+      if (parsedSold > maxFromOpen) {
+        return { success: false, code: 'EXCEEDS_REMAINING', message: `Only ${maxFromOpen} tickets were left in this pack from #${String(newOpen).padStart(3, '0')}.` };
       }
       newSold = Math.round(parsedSold);
       newClose = isCd ? Math.max(0, newOpen - newSold) : Math.min(packSize, newOpen + newSold);
@@ -667,8 +686,8 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
       }, null, null, corrCtx);
     }
   } else if (field === 'open') {
-    if (rawVal > packSize) {
-      return { success: false, code: 'INVALID_VALUE', message: `Opening position cannot exceed pack size (${packSize}).` };
+    if (!Number.isFinite(rawVal) || rawVal < 0 || rawVal > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Opening position must be between 0 and ${packSize}.` };
     }
     newOpen = Math.round(rawVal);
     newSold = calculateSlotSoldTickets({
@@ -682,14 +701,17 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
       isReturned: Boolean(targetLine.isReturned)
     }, null, null, corrCtx);
   } else if (field === 'sold') {
-    if (rawVal > packSize) {
-      return { success: false, code: 'INVALID_VALUE', message: `Tickets sold cannot exceed pack size (${packSize}).` };
+    if (!Number.isFinite(rawVal) || rawVal < 0 || rawVal > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Tickets sold must be between 0 and ${packSize}.` };
+    }
+    if (rawVal > maxAllowedSold) {
+      return { success: false, code: 'EXCEEDS_REMAINING', message: `Only ${maxAllowedSold} tickets were left in this pack from #${String(curOpen).padStart(3, '0')}.` };
     }
     newSold = Math.round(rawVal);
     newClose = isCd ? Math.max(0, curOpen - newSold) : Math.min(packSize, curOpen + newSold);
   } else {
-    if (rawVal > packSize) {
-      return { success: false, code: 'INVALID_VALUE', message: `Closing position cannot exceed pack size (${packSize}).` };
+    if (!Number.isFinite(rawVal) || rawVal < 0 || rawVal > packSize) {
+      return { success: false, code: 'INVALID_VALUE', message: `Closing position must be between 0 and ${packSize}.` };
     }
     newClose = Math.round(rawVal);
     newSold = calculateSlotSoldTickets({
@@ -763,7 +785,7 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
     );
     if (liveSlot && !liveSlot.isSoldOut) {
       liveSlot.currentTicket = newClose;
-      const recomputedSlotSold = calculateSlotSoldTickets(liveSlot);
+      const recomputedSlotSold = calculateSlotSoldTickets(liveSlot, null, null, corrCtx);
       if (liveSlot.packCumulativeSold !== undefined && liveSlot.packCumulativeSold !== null) {
         liveSlot.packCumulativeSold = (Number(liveSlot.packCumulativeSoldBase) || 0) + recomputedSlotSold;
       }
@@ -953,7 +975,7 @@ function buildReportFinancialSummary({
   const scratchProfit = calculateScratchProfit(totalInstantSales, effJur);
 
   const activeValue = (activeSlots || []).reduce((acc, s) => {
-    const rem = calculateSlotRemainingTickets(s);
+    const rem = calculateSlotRemainingTickets(s, null, effEng);
     return acc + (rem * (Number(s?.price) || 0));
   }, 0);
   const endingCount = (activeSlots || []).length;
@@ -1075,30 +1097,43 @@ function computeSameDaySoldOutLifecycle(record, shiftsList, boxNum, state, engin
           ? firstSlot.startTicket > record.startTicket
           : false)));
   const packSize = Number(resolvePackSizeForRecord(record, state?.customGames, jur) || 100);
+  const shiftsArr = Array.isArray(shiftsList) ? shiftsList : [];
+  const recStart = Number(record.startTicket ?? 0);
+  // Find earliest active segment belonging to this continuous sellout/return run (never crossing an earlier return/sellout boundary)
+  let recordShiftIdx = shiftsArr.findIndex(h =>
+    (h?.soldOutSnapshot || []).some(so =>
+      samePackPred(so) &&
+      Number(so.startTicket ?? 0) === recStart &&
+      Boolean(so.isReturned) === Boolean(record.isReturned)
+    )
+  );
+  if (recordShiftIdx < 0) recordShiftIdx = shiftsArr.length;
   let priorSoldSamePack = 0;
-  for (const h of (shiftsList || [])) {
-    if ((h.soldOutSnapshot || []).some(samePackPred)) break;
-    const prevActive = (h.slotsSnapshot || []).find(s => samePackPred(s) && isBoxActive(s));
+  let earliestRunSlot = firstSlot;
+  for (let i = recordShiftIdx - 1; i >= 0; i--) {
+    const h = shiftsArr[i];
+    if ((h?.soldOutSnapshot || []).some(samePackPred)) break;
+    const prevActive = (h?.slotsSnapshot || []).find(s => samePackPred(s) && isBoxActive(s));
     if (!prevActive) continue;
     const prevStart = Number(prevActive.startTicket ?? 0);
-    const spStart = Number(record.startTicket ?? 0);
-    const progressed = resolvedCountdown ? (prevStart > spStart) : (prevStart < spStart);
+    const progressed = resolvedCountdown ? (prevStart > recStart) : (prevStart < recStart);
     if (progressed) {
-      const pSold = calculateReportSlotSoldTickets(prevActive);
+      const pSold = calculateReportSlotSoldTickets(prevActive, lifeCtx);
       if (pSold > 0) priorSoldSamePack += pSold;
+      earliestRunSlot = prevActive;
     }
   }
-  const baseSoldRaw = (record.ticketsSold !== undefined && record.ticketsSold !== null && !isStaleCountdownTerminalSoldOutRecord(record))
+  const baseSoldRaw = (record.ticketsSold !== undefined && record.ticketsSold !== null && !isStaleCountdownTerminalSoldOutRecord(record, lifeCtx))
     ? Number(record.ticketsSold)
-    : calculateSoldOutRecordTickets({ ...record, isCountdown: resolvedCountdown });
+    : calculateSoldOutRecordTickets({ ...record, isCountdown: resolvedCountdown }, lifeCtx);
   const totalPackSold = record.isReturned
     ? baseSoldRaw + priorSoldSamePack
     : Math.min(packSize, baseSoldRaw + priorSoldSamePack);
   const price = Number(record.price) || 1;
   const sTotal = totalPackSold * price;
-  const openPos = (priorSoldSamePack > 0 && firstSlot && typeof firstSlot.startTicket === 'number')
-    ? firstSlot.startTicket
-    : (record.startTicket || 0);
+  const openPos = (priorSoldSamePack > 0 && earliestRunSlot && typeof earliestRunSlot.startTicket === 'number')
+    ? earliestRunSlot.startTicket
+    : (record.startTicket !== undefined ? record.startTicket : getStateFirstTicketNumber(record, lifeCtx));
   const closePos = (record.closeTicket !== undefined && record.closeTicket !== null)
     ? record.closeTicket
     : (record.currentTicket !== undefined && record.currentTicket !== null
@@ -1232,11 +1267,39 @@ export function getScreenDayReportData(state, options = {}) {
       };
       const preSold = Number(targetRow.ticketsSold ?? targetRow.sold ?? 0);
       const preAmt = Number(targetRow.amount ?? targetRow.total ?? 0);
-      const newOpenStr = String(corr.newOpen ?? corr.newValue?.open ?? targetRow.open).padStart(3, '0');
-      const newCloseStr = String(corr.newClose ?? corr.newValue?.close ?? targetRow.close).padStart(3, '0');
-      const newSold = Number(corr.newSold ?? corr.newValue?.sold ?? preSold);
+      const curRowClose = Number(targetRow.closingPosition ?? targetRow.close ?? 0);
+      const curRowOpen = Number(targetRow.openingPosition ?? targetRow.open ?? 0);
+      const hasSubsequentProgressAfterCarry = Boolean(
+        corr.carriesForward &&
+        corr.field === 'close' &&
+        !targetRow.isSoldOut &&
+        !targetRow.isReturned &&
+        Number.isFinite(curRowClose) &&
+        curRowClose !== Number(corr.newClose) &&
+        curRowClose !== Number(corr.oldClose) &&
+        (!isSlotCountdownDisplay(targetRow, engCtx) ? curRowClose > Number(corr.newClose) : curRowClose < Number(corr.newClose))
+      );
+      const effOpenNum = corr.newOpen !== undefined && corr.newOpen !== null
+        ? Number(corr.newOpen)
+        : (corr.newValue?.open !== undefined ? Number(corr.newValue.open) : curRowOpen);
+      const newOpenStr = String(effOpenNum).padStart(3, '0');
+      const effCloseNum = hasSubsequentProgressAfterCarry
+        ? curRowClose
+        : Number(corr.newClose ?? corr.newValue?.close ?? curRowClose);
+      const newCloseStr = String(effCloseNum).padStart(3, '0');
+      const newSold = hasSubsequentProgressAfterCarry
+        ? calculateSlotSoldTickets({
+          packSize: Number(targetRow.packSize || 100),
+          price: Number(targetRow.price || 1),
+          startTicket: effOpenNum,
+          currentTicket: curRowClose,
+          isCountdown: Boolean(targetRow.isCountdown)
+        }, null, null, engCtx)
+        : Number(corr.newSold ?? corr.newValue?.sold ?? preSold);
       const nextPrice = corr.newPrice !== undefined ? Number(corr.newPrice) : (corr.price !== undefined ? Number(corr.price) : (Number(targetRow.price) || 1));
-      const newAmt = Number(corr.newAmount ?? corr.newValue?.amount ?? (newSold * nextPrice));
+      const newAmt = hasSubsequentProgressAfterCarry
+        ? Number((newSold * nextPrice).toFixed(2))
+        : Number(corr.newAmount ?? corr.newValue?.amount ?? (newSold * nextPrice));
       const nextPack = String(corr.newPackNumber || corr.packNumber || targetRow.packNumber || targetRow.pack || '').trim();
       const nextGameNum = corr.newGameNumber !== undefined ? String(corr.newGameNumber) : (corr.gameNumber !== undefined ? String(corr.gameNumber) : targetRow.gameNumber);
       const nextGameName = String(corr.newGameName || corr.gameName || targetRow.gameName || targetRow.game || '').trim();
@@ -1444,7 +1507,7 @@ function computeScreenDayReportData(state, options = {}) {
   if (!isTargetToday) {
     const shiftsOnDate = (Array.isArray(state?.shiftHistory) ? state.shiftHistory : [])
       .filter(h => isSameBusinessDay(h.endedAt || h.startedAt || h.date, targetDate))
-      .sort((a, b) => new Date(a.startedAt || a.endedAt || 0) - new Date(b.startedAt || b.endedAt || 0));
+      .sort(compareShiftsChronologically);
 
     if (shiftsOnDate.length > 0) {
       const earliestShift = shiftsOnDate[0];
@@ -1614,7 +1677,7 @@ function computeScreenDayReportData(state, options = {}) {
             startTicket: openTix,
             currentTicket: closeTix,
             packSize: resolvePackSizeForRecord({ ...lastSlot, packSize: lastSlot.packSize || firstSlot?.packSize }, state?.customGames, histJur)
-          });
+          }, null, null, histEng);
           const price = Number(lastSlot.price) || 1;
           const rowTotal = sold * price;
 
@@ -1856,7 +1919,7 @@ function computeScreenDayReportData(state, options = {}) {
   // Find all past shifts that completed today
   const todayPastShifts = (state?.shiftHistory || [])
     .filter(h => isToday(h.endedAt || h.startedAt))
-    .sort((a, b) => new Date(a.startedAt || a.endedAt || 0) - new Date(b.startedAt || b.endedAt || 0));
+    .sort(compareShiftsChronologically);
 
   const reportEng = resolveStateEngineCtx(state);
   const reportJur = reportEng.ok ? reportEng.jurisdiction : null;
@@ -1986,7 +2049,7 @@ function computeScreenDayReportData(state, options = {}) {
 
     // 3. Include the currently active pack in this box (if any)
     if (isBoxActive(slot)) {
-      const stateFirstTicket = reportEng?.firstTicketNumber ?? state?.stateConfig?.firstTicketNumber ?? 0;
+      const stateFirstTicket = getStateFirstTicketNumber(slot, { ...reportEng, stateConfig: state?.stateConfig });
       const openTix = aggregateDay
         ? getDayOpenTicket(slot)
         : (typeof slot.startTicket === 'number' ? slot.startTicket : stateFirstTicket);
@@ -2015,7 +2078,7 @@ function computeScreenDayReportData(state, options = {}) {
         currentTicket: closeTix,
         ...(aggregateDay && openTix !== slot.startTicket ? { packCumulativeSoldBase: 0 } : {}),
         packSize: resolvePackSizeForRecord({ ...slot, stateConfig: slot.stateConfig || reportEng?.stateConfig || state?.stateConfig }, state?.customGames, reportJur)
-      });
+      }, null, null, reportEng);
       const price = Number(slot.price) || 1;
       const rowTotal = sold * price;
 

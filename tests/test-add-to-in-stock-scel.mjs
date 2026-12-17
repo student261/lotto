@@ -64,12 +64,12 @@ console.log('====================================================\n');
 // -------------------------------------------------------------
 console.log('--- Group 1: SCEL Game Catalog (1684 & 1705) ---');
 
-runTest('1.1: SCEL Game 1684 ("HIT $500", $10, jurisdiction "SCEL") is present in SCEL_GAMES', () => {
+runTest('1.1: SCEL Game 1684 ("Hit $500", $10, jurisdiction "SCEL") is present in SCEL_GAMES', () => {
   const g1684 = findScelGame('1684');
   assert.ok(g1684, 'Game 1684 must exist in SCEL_GAMES');
   assert.strictEqual(g1684.gameNumber, '1684');
   assert.strictEqual(g1684.barcodePrefix, '1684');
-  assert.strictEqual(g1684.name, 'HIT $500');
+  assert.strictEqual(g1684.name, 'Hit $500');
   assert.strictEqual(g1684.price, 10);
   assert.strictEqual(g1684.jurisdiction, 'SCEL');
 });
@@ -83,7 +83,7 @@ runTest('1.2: Pack size of Game 1684 is verified as 30 ($10 game, countdown (025
 runTest('1.3: SCEL Game 1705 remains intact in SCEL_GAMES with packSize 150', () => {
   const g1705 = findScelGame('1705');
   assert.ok(g1705, 'Game 1705 must exist in SCEL_GAMES');
-  assert.strictEqual(g1705.name, 'LIGHT UP THE SEASON');
+  assert.strictEqual(g1705.name, 'Light Up the Season');
   assert.strictEqual(g1705.price, 2);
   assert.strictEqual(g1705.packSize, 150);
   assert.strictEqual(g1705.bookValue, 300);
@@ -118,7 +118,7 @@ runTest('2.1: 4-part ticket 1684-345553-4-004 (025) parses correctly with checkD
   assert.strictEqual(adapted.displayBarcode, '1684-345553-4-004 (025)');
   assert.strictEqual(adapted.price, 10);
   assert.strictEqual(adapted.packSize, 30);
-  assert.strictEqual(adapted.gameName, 'HIT $500');
+  assert.strictEqual(adapted.gameName, 'Hit $500');
 });
 
 runTest('2.1b: Erroneous 3-part format 1684-345553-004 (295) is now rejected', () => {
@@ -332,7 +332,7 @@ runTest('4.5: Functional: addScannedTicketToInventory populates correct Game nam
 
   assert.strictEqual(testState.inStockInventory.length, 1);
   const item = testState.inStockInventory[0];
-  assert.strictEqual(item.gameName, 'HIT $500');
+  assert.strictEqual(item.gameName, 'Hit $500');
   assert.strictEqual(item.gameNumber, 'Game 1684');
   assert.strictEqual(item.packNumber, '345553');
   assert.strictEqual(item.price, 10);
@@ -398,7 +398,7 @@ runTest('4.6: Functional: addScannedTicketToInventory populates Game 1705 with c
 
   assert.strictEqual(testState.inStockInventory.length, 1);
   const item = testState.inStockInventory[0];
-  assert.strictEqual(item.gameName, 'LIGHT UP THE SEASON');
+  assert.strictEqual(item.gameName, 'Light Up the Season');
   assert.strictEqual(item.gameNumber, 'Game 1705');
   assert.strictEqual(item.packNumber, '002921', 'Preserves leading zeros');
   assert.strictEqual(item.price, 2);
@@ -526,28 +526,28 @@ runTest('Test 18: Physical SCEL Barcode Scans in Add-to-Inventory Flow', () => {
 
   // 1. SC Game 1714 delimited
   simAddScannedTicketToInventory('1714-045114-6-002 (027)');
-  assert.strictEqual(testState.inStockInventory[0].gameName, '25 TIMES LUCKY');
+  assert.strictEqual(testState.inStockInventory[0].gameName, '25 Times Lucky');
   assert.strictEqual(testState.inStockInventory[0].price, 20);
   assert.strictEqual(testState.inStockInventory[0].packSizeNum, 30);
   assert.strictEqual(testState.inStockInventory[0].displayBarcode, '1714-045114-6-002 (027)');
 
   // 2. SC Game 1714 continuous 14-digit
   simAddScannedTicketToInventory('17140451146002');
-  assert.strictEqual(testState.inStockInventory[0].gameName, '25 TIMES LUCKY');
+  assert.strictEqual(testState.inStockInventory[0].gameName, '25 Times Lucky');
   assert.strictEqual(testState.inStockInventory[0].price, 20);
   assert.strictEqual(testState.inStockInventory[0].packSizeNum, 30);
   assert.strictEqual(testState.inStockInventory[0].displayBarcode, '1714-045114-6-002 (027)');
 
   // 3. SC Game 1684 delimited
   simAddScannedTicketToInventory('1684-345553-4-004 (025)');
-  assert.strictEqual(testState.inStockInventory[0].gameName, 'HIT $500');
+  assert.strictEqual(testState.inStockInventory[0].gameName, 'Hit $500');
   assert.strictEqual(testState.inStockInventory[0].price, 10);
   assert.strictEqual(testState.inStockInventory[0].packSizeNum, 30);
   assert.strictEqual(testState.inStockInventory[0].displayBarcode, '1684-345553-4-004 (025)');
 
   // 4. SC Game 1684 continuous 14-digit
   simAddScannedTicketToInventory('16843455534004');
-  assert.strictEqual(testState.inStockInventory[0].gameName, 'HIT $500');
+  assert.strictEqual(testState.inStockInventory[0].gameName, 'Hit $500');
   assert.strictEqual(testState.inStockInventory[0].price, 10);
   assert.strictEqual(testState.inStockInventory[0].packSizeNum, 30);
   assert.strictEqual(testState.inStockInventory[0].displayBarcode, '1684-345553-4-004 (025)');

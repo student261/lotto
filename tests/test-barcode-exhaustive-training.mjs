@@ -12,7 +12,7 @@ import {
   formatDisplayPackNumber,
   findGaCatalogGame
 } from '../src/data.js';
-import { SCEL_GAMES, computeScCheckDigit, findScelGame } from '../src/scel.js';
+import { SCEL_GAMES, SC_CSV_ADDED_NUMBERS, computeScCheckDigit, findScelGame } from '../src/scel.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const REAL_SERVER_DATA = resolve(REPO_ROOT, 'server_data');
@@ -73,24 +73,46 @@ function runExhaustiveUnitTraining() {
   for (const game of SCEL_GAMES) {
     const g = game.gameNumber;
     const ps = game.packSize;
+    const effectivePs = ps || 60;
+    const scTestCustomGames = ps == null
+      ? [{ id: game.id, gameNumber: g, barcodePrefix: g, name: game.name, price: game.price, packSize: effectivePs, jurisdiction: 'SC' }]
+      : [];
     const gaShared = Boolean(findGaCatalogGame(g, []));
-    const ticketIndices = Array.from(new Set([0, 1, Math.floor(ps / 2), ps - 2, ps - 1]));
+    const csvAdded = SC_CSV_ADDED_NUMBERS.has(g);
+    const ticketIndices = Array.from(new Set([0, 1, Math.floor(effectivePs / 2), effectivePs - 2, effectivePs - 1]));
+
+    // Verify unconfirmed (packSize: null) SC game parses explicit bracket (RRR) and exposes bracketPackSize cleanly
+    if (ps == null) {
+      const samplePack = samplePacks[parseInt(g, 10) % samplePacks.length];
+      const sampleChk = checkMap[samplePack];
+      const rNull = parseLotteryBarcode(`${g}-${samplePack}-${sampleChk}-000(059)`, [], 'SC');
+      check(
+        rNull?.isValid === true &&
+        rNull?.jurisdiction === 'SC' &&
+        rNull?.gameNumber === g &&
+        rNull?.gameName === game.name &&
+        rNull?.price === game.price &&
+        rNull?.packSize === null &&
+        rNull?.bracketPackSize === 60,
+        `[SC] unconfirmed packSize game=${g} explicit bracket -> packSize=null bracketPackSize=60`
+      );
+    }
 
     for (let idx = 0; idx < ticketIndices.length; idx++) {
       const tix = ticketIndices[idx];
       const tixStr = String(tix).padStart(3, '0');
-      const secStr = String(ps - 1 - tix).padStart(3, '0');
+      const secStr = String(effectivePs - 1 - tix).padStart(3, '0');
       const pack = samplePacks[(parseInt(g, 10) + idx) % samplePacks.length];
       const chk = checkMap[pack];
       const expectedDisp = `${g}-${pack}-${chk}-${tixStr} (${secStr})`;
 
-      const symB = (tixStr[0] === chk && parseInt(`${tixStr.slice(1)}${chk}`, 10) < ps);
-      const symA = (chk === '0' && tix >= 100 && tixStr[2] === chk && Math.floor(tix / 10) < Math.min(150, ps));
+      const symB = (tixStr[0] === chk && parseInt(`${tixStr.slice(1)}${chk}`, 10) < effectivePs);
+      const symA = (chk === '0' && tix >= 100 && tixStr[2] === chk && Math.floor(tix / 10) < Math.min(150, effectivePs));
       const altTixB = parseInt(`${tixStr.slice(1)}${chk}`, 10);
-      const dualValidB = altTixB < ps && altTixB !== tix;
+      const dualValidB = altTixB < effectivePs && altTixB !== tix;
       const dualValidBCands = [`#${String(altTixB).padStart(3, '0')}`, `#${tixStr}`];
       const altTixA = parseInt(`${chk}${tixStr.slice(0, 2)}`, 10);
-      const dualValidA = altTixA < ps && altTixA !== tix;
+      const dualValidA = altTixA < effectivePs && altTixA !== tix;
       const dualValidACands = [`#${tixStr}`, `#${String(altTixA).padStart(3, '0')}`];
 
       const unambiguousFormats = [
@@ -145,11 +167,13 @@ function runExhaustiveUnitTraining() {
         ] : [])
       ];
 
-      const storeModes = gaShared ? ['SC'] : ['SC', 'GA', 'AUTO'];
+      const storeModes = (gaShared || csvAdded) ? ['SC'] : ['SC', 'GA', 'AUTO'];
       for (const f of unambiguousFormats) {
         const expDisplayForFormat = f.endsWith(`[${secStr}]`) ? `${g}-${pack}-${chk}-${tixStr} [${secStr}]` : expectedDisp;
         for (const mode of storeModes) {
-          const r = parseLotteryBarcode(f, [], mode);
+          const customForMode = (mode === 'SC' || !csvAdded) ? scTestCustomGames : [];
+          const expectedPsForMode = (customForMode.length > 0 || ps != null) ? effectivePs : null;
+          const r = parseLotteryBarcode(f, customForMode, mode);
           check(
             r?.isValid === true &&
             r?.jurisdiction === 'SC' &&
@@ -162,15 +186,16 @@ function runExhaustiveUnitTraining() {
             r?.securityCode === secStr &&
             r?.displayBarcode === expDisplayForFormat &&
             r?.price === game.price &&
-            r?.packSize === ps,
-            `[${mode}] game=${g} raw="${f}" -> "${r?.displayBarcode}" expected "${expDisplayForFormat}"`
+            r?.packSize === expectedPsForMode,
+            `[${mode}] game=${g} raw="${f}" -> "${r?.displayBarcode}" expected "${expDisplayForFormat}" (ps=${r?.packSize})`
           );
         }
       }
 
       for (const [f, expCands] of dualValidContinuousChecks) {
         for (const mode of storeModes) {
-          const r = parseLotteryBarcode(f, [], mode);
+          const customForMode = (mode === 'SC' || !csvAdded) ? scTestCustomGames : [];
+          const r = parseLotteryBarcode(f, customForMode, mode);
           const labels = (r?.ticketCandidates || []).map(c => `#${c.ticketString}`);
           check(
             r?.isValid === false &&
@@ -187,9 +212,9 @@ function runExhaustiveUnitTraining() {
         const altTrailer = String((parseInt(chk, 10) + 3) % 10);
         if (tixStr[0] !== chk) {
           const bVar = `${g}${pack}${tixStr}${altTrailer}`;
-          const rVar = parseLotteryBarcode(bVar, [], 'SC');
+          const rVar = parseLotteryBarcode(bVar, scTestCustomGames, 'SC');
           const altTrailerTixA = parseInt(`${tixStr.slice(1)}${altTrailer}`, 10);
-          if (altTrailerTixA < ps && altTrailerTixA !== tix) {
+          if (altTrailerTixA < effectivePs && altTrailerTixA !== tix) {
             const varLabels = (rVar?.ticketCandidates || []).map(c => `#${c.ticketString}`);
             const expA = `#${String(altTrailerTixA).padStart(3, '0')}`;
             check(
@@ -212,8 +237,8 @@ function runExhaustiveUnitTraining() {
     }
 
     // Out-of-roll ticket number strictly rejected in SC
-    const badTix = String(ps).padStart(3, '0');
-    const badRes = parseLotteryBarcode(`${g}-047212-${computeScCheckDigit('047212')}-${badTix}(000)`, [], 'SC');
+    const badTix = String(effectivePs).padStart(3, '0');
+    const badRes = parseLotteryBarcode(`${g}-047212-${computeScCheckDigit('047212')}-${badTix}`, scTestCustomGames, 'SC');
     check(badRes?.isValid === false, `SC game ${g} rejects out-of-range ticket #${badTix}`);
   }
 
@@ -222,7 +247,7 @@ function runExhaustiveUnitTraining() {
   console.log('--- PART 2: Uncataloged, Check=0, GA/SC Format Helpers & Negative Boundaries ---');
 
   // Ensure uncataloged continuous SC scan returns structured rejection cleanly (never TypeError)
-  for (const uncat of ['99990029215069', '9999-002921-5-069', '17990472129000', '16480183780290']) {
+  for (const uncat of ['99990029215069', '9999-002921-5-069', '17990472129000', '19100183780290']) {
     const r = parseLotteryBarcode(uncat, [], 'SC');
     check(r && r.isValid === false && r.isUncatalogued === true && r.basePackNumber, `Uncataloged SC "${uncat}" safely rejected without crash (pack=${r?.basePackNumber})`);
   }
@@ -461,20 +486,12 @@ async function runLiveScannerAndWorkflowTraining() {
       document.getElementById('barcodeInput')?.focus();
     })()`);
 
-    // 2a. HID scan ambiguous AIM ]I016180472120009 prompts #009 / #000 -> picking #000 opens Add New Book with exact SC 1618 details
+    // 2a. HID scan continuous AIM ]I016180472120009 opens Add New Book directly (zero #scTicketChoiceModal) with exact SC 1618 #000 details
     await hidScan(']I016180472120009');
     await dispatchKey('Enter', 'Enter', 13);
-    await sleep(150);
-    const ambAimChoice = await evalJs(`(() => {
-      const dlg = document.getElementById('scTicketChoiceModal');
-      const openBeforeClick = Boolean(dlg?.open || dlg?.hasAttribute('open'));
-      const btns = Array.from(document.querySelectorAll('#scTicketChoiceButtons button')).map(b => b.textContent.trim());
-      const pick000 = Array.from(document.querySelectorAll('#scTicketChoiceButtons button')).find(b => b.textContent.includes('#000'));
-      pick000?.click();
-      return { open: openBeforeClick, btns, picked: Boolean(pick000) };
-    })()`);
-    check(ambAimChoice.open && ambAimChoice.picked && ambAimChoice.btns.includes('#009') && ambAimChoice.btns.includes('#000'), `Ambiguous ]I016180472120009 prompted #009/#000 (got ${JSON.stringify(ambAimChoice)})`);
-    await sleep(120);
+    await sleep(180);
+    const noChoiceDlg = await evalJs(`Boolean(document.getElementById('scTicketChoiceModal'))`);
+    check(!noChoiceDlg, 'SC ticket choice modal removed from DOM cleanly');
     const hidAimInv = await evalJs(`(() => {
       const m = document.getElementById('receiveBookModernModal');
       const res = {
@@ -491,7 +508,7 @@ async function runLiveScannerAndWorkflowTraining() {
     })()`);
     check(
       hidAimInv.open && hidAimInv.code === '1618-047212-9-000 (059)' && hidAimInv.gid === '1618' &&
-      hidAimInv.pack === '047212' && hidAimInv.pos === '000' && hidAimInv.name === 'IN THE GREEN' && hidAimInv.price === '5',
+      hidAimInv.pack === '047212' && hidAimInv.pos === '000' && hidAimInv.name === 'In the Green' && hidAimInv.price === '5',
       `HID AIM ]I016180472120009 opened Add New Book accurately (got ${JSON.stringify(hidAimInv)})`
     );
 
@@ -564,7 +581,7 @@ async function runLiveScannerAndWorkflowTraining() {
     })()`);
     check(
       hidGs.open && hidGs.bar === `1695-112233-${chk1695}-045 (254)` &&
-      hidGs.tix === '300' && hidGs.name === 'Triple Red 777' &&
+      hidGs.tix === '300' && hidGs.name === 'Triple Red 777 ($1)' &&
       hidGs.packMeta === `112233 (Check: ${chk1695})` && hidGs.firstTix === '045',
       `HID ]C1+GS SC 1695 parsed 045 (254) / 300 tickets / $1 (got ${JSON.stringify(hidGs)})`
     );

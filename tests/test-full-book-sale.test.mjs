@@ -576,8 +576,8 @@ async function runTests() {
       recModalInfo.wasOpen &&
       recFullBookPreview.setBoxOpen &&
       recFullBookPreview.fbsTitle === 'Not in box' &&
-      recFullBookPreview.fbsSub === '11 tickets · $55',
-      `GA Sold-Out Recovery opens #setBoxModal with "Not in box" / "11 tickets · $55" (got ${JSON.stringify(recFullBookPreview)})`,
+      recFullBookPreview.fbsSub === '10 tickets · $50',
+      `GA Sold-Out Recovery opens #setBoxModal with "Not in box" / "10 tickets · $50" (got ${JSON.stringify(recFullBookPreview)})`,
       JSON.stringify({ recModalInfo, recFullBookPreview })
     );
 
@@ -604,14 +604,14 @@ async function runTests() {
     check(
       !recOneTapRes.modalOpen &&
       recOneTapRes.matchCount === 1 &&
-      recOneTapRes.rec?.ticketsSold === 11 &&
-      recOneTapRes.rec?.salesAmount === 55 &&
+      recOneTapRes.rec?.ticketsSold === 10 &&
+      recOneTapRes.rec?.salesAmount === 50 &&
       recOneTapRes.rec?.boxNumber === null &&
       recOneTapRes.rec?.isSoldOut === true &&
-      recOneTapRes.lastToast === 'Pack sold: 11 tickets · $55 (Undo available)' &&
+      recOneTapRes.lastToast === 'Pack sold: 10 tickets · $50 (Undo available)' &&
       !recOneTapRes.activeBoxHit &&
       !recOneTapRes.inStockHit,
-      'GA Sold-Out Recovery one-tap (even with fast second click) records 11 tickets / $55 ONCE with exact toast',
+      'GA Sold-Out Recovery one-tap (even with fast second click) records 10 tickets / $50 ONCE with exact toast',
       JSON.stringify(recOneTapRes)
     );
 
@@ -748,12 +748,12 @@ async function runTests() {
     const sc = await connectCdpPage(cdpScPort);
     await signInStore(sc.evalJs, 'sc_fbs_owner', scPass, 'SC');
 
-    // Scan new SC 300-ticket $1 game (#1676 $1 CASHWORD, pack 210001, ticket 001 -> In-Stock -> Set Box)
-    await sc.evalJs(`window.processScannedBarcode('1676-210001-0-001')`);
+    // Scan new SC 300-ticket $1 game (#1685 Hit $50, pack 210001, ticket 000 -> In-Stock -> Set Box)
+    await sc.evalJs(`window.processScannedBarcode('1685-210001-0-000')`);
     await sleep(250);
     await sc.evalJs(`document.getElementById('btnTicketDetailsNext')?.click()`);
     await sleep(250);
-    await sc.evalJs(`window.processScannedBarcode('1676-210001-0-001')`);
+    await sc.evalJs(`window.processScannedBarcode('1685-210001-0-000')`);
     await sleep(250);
 
     const scUi = await sc.evalJs(`({
@@ -827,10 +827,10 @@ async function runTests() {
     check(
       !scRecRes.modalOpen &&
       scRecRes.matchCount === 1 &&
-      scRecRes.ticketsSold === 6 &&
-      scRecRes.salesAmount === 60 &&
-      scRecRes.lastToast === 'Pack sold: 6 tickets · $60 (Undo available)',
-      'SC Sold-Out Recovery one-tap (even with fast second click) records 6 tickets / $60 ONCE with exact toast',
+      scRecRes.ticketsSold === 5 &&
+      scRecRes.salesAmount === 50 &&
+      scRecRes.lastToast === 'Pack sold: 5 tickets · $50 (Undo available)',
+      'SC Sold-Out Recovery one-tap (even with fast second click) records 5 tickets / $50 ONCE with exact toast',
       JSON.stringify(scRecRes)
     );
     await sc.evalJs(`document.getElementById('undoActionBtn')?.click()`);
@@ -841,7 +841,7 @@ async function runTests() {
     // Now test End Shift path directly -> scan SC 210001 -> One-tap Full Book Sale -> Get Report -> Day Report!
     await sc.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
     await sleep(200);
-    await sc.evalJs(`window.processScannedBarcode('1676-210001-0-001')`);
+    await sc.evalJs(`window.processScannedBarcode('1685-210001-0-000')`);
     await sleep(250);
     await sc.evalJs(`document.getElementById('btnSetBoxFullBookSale')?.click()`);
     await sleep(250);

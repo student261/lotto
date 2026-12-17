@@ -486,8 +486,8 @@ async function runChromeE2E() {
       })()`);
 
       assert.equal(sellBRes.b1Sold, 2, `${jur} Pack B counts 2 tickets sold (got ${sellBRes.b1Sold})`);
-      // Under owner count-up rule (GA/SC packs open at 001 unless explicit SCANNED_000), In-Stock assignment opens at ticket 1
-      assert.equal(sellBRes.b1Start, 1, `${jur} Pack B opens at 001 (1)`);
+      // Under owner count-up rule (000-based for GA/SC), In-Stock assignment opens at ticket 000
+      assert.equal(sellBRes.b1Start, 0, `${jur} Pack B opens at 000 (0)`);
       assert.equal(sellBRes.soLen, 1);
       assert.equal(sellBRes.so0Amt, 300);
 
@@ -631,8 +631,8 @@ async function runChromeE2E() {
       chkA: '0',
       packB: '0037511',
       chkB: '1',
-      barcodeBReceive: '1917-0037511-001',
-      barcodeBEndShift: '1917-0037511-003',
+      barcodeBReceive: '1917-0037511-000',
+      barcodeBEndShift: '1917-0037511-002',
       isCd: false
     });
 
@@ -647,8 +647,8 @@ async function runChromeE2E() {
       chkA: '4',
       packB: '149583',
       chkB: '6',
-      barcodeBReceive: '1689-149583-6-001',
-      barcodeBEndShift: '1689-149583-6-003',
+      barcodeBReceive: '1689-149583-6-000',
+      barcodeBEndShift: '1689-149583-6-002',
       isCd: false
     });
   } finally {

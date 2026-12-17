@@ -140,6 +140,60 @@ test('2.3: Georgia engine resolves overlapping game #1691 cleanly to GA catalog 
   assert.strictEqual(parsed.packNumber, '0041234');
 });
 
+test('2.4: Georgia behavior on all 18 SC CSV-added numbers (7 shared SAMPLE_GAMES + 11 others + GA customGames) is unchanged', () => {
+  const shared7 = [
+    ['1648', 'EPIC RICHES', 10, 30],
+    ['1658', 'PLAYERS CLUB', 10, 30],
+    ['1660', '$100 $200 OR $300', 10, 30],
+    ['1669', 'WINNING SPREE', 10, 30],
+    ['1672', 'TREASURE HUNT', 3, 100],
+    ['1680', 'TENFOLD LUCKY', 10, 30],
+    ['1692', 'ULTIMATE MILLIONS', 20, 30]
+  ];
+  const scAdded11 = ['1578', '1613', '1626', '1666', '1667', '1668', '1681', '1694', '1700', '1716', '1722'];
+
+  for (const [num, gaName, gaPrice, gaPackSize] of shared7) {
+    const gFound = findStoreLotteryGame(num, [], 'GA', 'store_amigo');
+    assert.strictEqual(gFound?.name, gaName, `GA catalog ${num} must stay ${gaName}`);
+    assert.strictEqual(gFound?.price, gaPrice);
+    assert.strictEqual(gFound?.packSize, gaPackSize);
+    const parsedDash = parseStoreLotteryBarcode(`${num}-0012345-005`, [], 'GA', 'store_amigo');
+    assert.strictEqual(parsedDash.isValid, true);
+    assert.strictEqual(parsedDash.jurisdiction, 'GA');
+    assert.strictEqual(parsedDash.isCollision, false);
+    assert.strictEqual(parsedDash.gameName, gaName);
+    assert.strictEqual(parsedDash.price, gaPrice);
+    assert.strictEqual(parsedDash.packSize, gaPackSize);
+    assert.strictEqual(parsedDash.packNumber, '0012345');
+
+    const gaCustom = [{ id: `cg_${num}`, gameNumber: num, barcodePrefix: num, name: `CUSTOM GA ${num}`, price: 5, packSize: 60, jurisdiction: 'GA' }];
+    const parsedCustom = parseStoreLotteryBarcode(`${num}-0012345-005`, gaCustom, 'GA', 'store_amigo');
+    assert.strictEqual(parsedCustom.isValid, true);
+    assert.strictEqual(parsedCustom.jurisdiction, 'GA');
+    assert.strictEqual(parsedCustom.gameName, `CUSTOM GA ${num}`);
+    assert.strictEqual(parsedCustom.price, 5);
+    assert.strictEqual(parsedCustom.packSize, 60);
+  }
+
+  for (const num of scAdded11) {
+    assert.strictEqual(findStoreLotteryGame(num, [], 'GA', 'store_amigo'), null, `SC-added ${num} must NOT pollute GA catalog`);
+    const parsedCont = parseStoreLotteryBarcode(`${num}0012345005`, [], 'GA', 'store_amigo');
+    assert.strictEqual(parsedCont.isValid, true);
+    assert.strictEqual(parsedCont.jurisdiction, 'GA');
+    assert.strictEqual(parsedCont.isCollision, false);
+    assert.strictEqual(parsedCont.game, null);
+    assert.strictEqual(parsedCont.packNumber, '0012345');
+
+    const gaCustom = [{ id: `cg_${num}`, gameNumber: num, barcodePrefix: num, name: `CUSTOM GA ${num}`, price: 7, packSize: 50, jurisdiction: 'GA' }];
+    const parsedCustom = parseStoreLotteryBarcode(`${num}-0012345-005`, gaCustom, 'GA', 'store_amigo');
+    assert.strictEqual(parsedCustom.isValid, true);
+    assert.strictEqual(parsedCustom.jurisdiction, 'GA');
+    assert.strictEqual(parsedCustom.gameName, `CUSTOM GA ${num}`);
+    assert.strictEqual(parsedCustom.price, 7);
+    assert.strictEqual(parsedCustom.packSize, 50);
+  }
+});
+
 console.log('\n=== GROUP 3: SOUTH CAROLINA ENGINE ISOLATION (ANISH) ===');
 
 test('3.1: South Carolina engine parses SCEL printed tickets with 6-digit book + check digit', () => {
@@ -161,7 +215,7 @@ test('3.1: South Carolina engine parses SCEL printed tickets with 6-digit book +
 test('3.2: South Carolina engine strictly rejects GA-only games, GA 7-digit tickets, and GA UPC', () => {
   const gaInputs = [
     '1917-0037510-023',
-    '16480183788000',
+    '1910-0016624-001',
     '19100016624001',
     '738562019081'
   ];
@@ -170,7 +224,7 @@ test('3.2: South Carolina engine strictly rejects GA-only games, GA 7-digit tick
     assert.strictEqual(res.isValid, false, `Expected SC engine to reject GA barcode ${code}`);
   }
   assert.strictEqual(findStoreLotteryGame('1917', [], 'SC', 'store_anish'), null);
-  assert.strictEqual(findStoreLotteryGame('1648', [], 'SC', 'store_anish'), null);
+  assert.strictEqual(findStoreLotteryGame('1910', [], 'SC', 'store_anish'), null);
   assert.strictEqual(findStoreLotteryGame('1705', [], 'SC', 'store_anish')?.gameNumber, '1705');
 });
 

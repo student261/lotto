@@ -4,6 +4,7 @@ import { syncPOSStateToDB, clearPOSStateOnDB, getDeviceId } from './dbSync.js';
 const STORAGE_KEY = 'lotto_track_pos_data_v3';
 
 import {
+  DEFAULT_FIRST_TICKET_NUMBER,
   normalizeLotteryJurisdiction,
   resolveJurisdictionUpdate,
   AUTHORITATIVE_STORE_JURISDICTIONS,
@@ -12,6 +13,7 @@ import {
   adaptScelToLotteryBarcode,
   findScelGame,
   isScelGameNumber,
+  isLegacyScelGameNumber,
   computeScCheckDigit,
   SCEL_GAMES,
   findSouthCarolinaCatalogGame,
@@ -26,6 +28,7 @@ import {
   disambiguateContinuousLayout
 } from './scel.js';
 export {
+  DEFAULT_FIRST_TICKET_NUMBER,
   normalizeLotteryJurisdiction,
   resolveJurisdictionUpdate,
   AUTHORITATIVE_STORE_JURISDICTIONS,
@@ -33,6 +36,7 @@ export {
   resolveStrictStoreJurisdiction,
   adaptScelToLotteryBarcode,
   isScelGameNumber,
+  isLegacyScelGameNumber,
   computeScCheckDigit,
   findSouthCarolinaCatalogGame,
   parseSouthCarolinaLotteryBarcode,
@@ -226,7 +230,7 @@ function buildWrongJurisdictionReject(raw, expectedJur, detectedJur, gameNumber 
 export function findGeorgiaCatalogGameStrict(gameNumber, customGames = []) {
   if (!gameNumber) return null;
   const gStr = String(gameNumber).trim();
-  const scNum = isScelGameNumber(gStr);
+  const scNum = isLegacyScelGameNumber(gStr);
   const custom = (customGames || []).find(g => {
     if (!g) return false;
     const j = parseStrictJurisdictionCode(g.jurisdiction);
@@ -248,7 +252,7 @@ function isExplicitScOnlyGameForGa(gameNumber, customGames = []) {
   if (!gameNumber) return false;
   const gStr = String(gameNumber).trim();
   if (findGeorgiaCatalogGameStrict(gStr, customGames)) return false;
-  return SCEL_ONLY_GAME_NUMBERS.has(gStr) || Boolean(findScCatalogGame(gStr, customGames)) || isScelGameNumber(gStr);
+  return SCEL_ONLY_GAME_NUMBERS.has(gStr) || Boolean(findScCatalogGame(gStr, customGames, { includeCsvAdded: false })) || isLegacyScelGameNumber(gStr);
 }
 
 export function findGaCatalogGame(gameNumber, customGames = []) {
@@ -285,7 +289,7 @@ export function findGeorgiaCatalogGameByName(gameName, customGames = []) {
   return matches.length > 0 ? matches[0] : null;
 }
 
-export function findScCatalogGame(gameNumber, customGames = []) {
+export function findScCatalogGame(gameNumber, customGames = [], options = {}) {
   if (!gameNumber) return null;
   const gStr = String(gameNumber).trim();
   const custom = (customGames || []).find(g => {
@@ -293,7 +297,7 @@ export function findScCatalogGame(gameNumber, customGames = []) {
     if (!isScCustom) return false;
     return g.barcodePrefix === gStr || g.gameNumber === gStr || String(g.id || '').replace(/[^0-9]/g, '') === gStr;
   });
-  return custom || findScelGame(gStr) || null;
+  return custom || findScelGame(gStr, { includeCsvAdded: options?.includeCsvAdded !== false }) || null;
 }
 
 export function resolveBarcodeJurisdiction({
@@ -356,13 +360,13 @@ export function resolveBarcodeJurisdiction({
   }
 
   const gaGame = findGaCatalogGame(gameNumber, customGames);
-  const scGame = findScCatalogGame(gameNumber, customGames);
+  const scGame = findScCatalogGame(gameNumber, customGames, { includeCsvAdded: isAutoJur || targetJur === 'SC' || isUpcSc });
   const hasGA = Boolean(gaGame);
   const hasSC = Boolean(scGame);
   const isConflict = Boolean(
     hasGA && hasSC && (
       Number(gaGame.price) !== Number(scGame.price) ||
-      Number(gaGame.packSize) !== Number(scGame.packSize)
+      (gaGame.packSize != null && scGame.packSize != null && Number(gaGame.packSize) !== Number(scGame.packSize))
     )
   );
   const savedJur = basePackNumber ? getSavedPackJurisdiction(basePackNumber, gameNumber) : null;
@@ -638,7 +642,7 @@ export function isCountUpOnly(recordOrContext = null, stateOrCtx = null) {
   return false;
 }
 
-/** First ticket number for a new pack in the store's state (1 for count-up GA/SC/ASC, 0 for DESC unless configured). */
+/** First ticket number for a new pack in the store's state (DEFAULT_FIRST_TICKET_NUMBER for count-up GA/SC/ASC, 0 for DESC unless configured). */
 export function getStateFirstTicketNumber(recordOrContext = null, stateOrCtx = null) {
   const countUp = isCountUpOnly(recordOrContext, stateOrCtx);
   const candidates = [
@@ -650,9 +654,9 @@ export function getStateFirstTicketNumber(recordOrContext = null, stateOrCtx = n
   for (const v of candidates) {
     if (v === undefined || v === null || v === '') continue;
     const n = Number(v);
-    if (Number.isFinite(n) && (!countUp || n >= 1)) return n;
+    if (Number.isFinite(n) && n >= 0) return n;
   }
-  return countUp ? 1 : 0;
+  return countUp ? DEFAULT_FIRST_TICKET_NUMBER : 0;
 }
 
 export function isSlotCountdownDisplay(slot = null, stateOrCtx = null) {
@@ -775,9 +779,11 @@ export function calculateExpectedDrawerCash({
 
 export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecurityCode = null, stateOrCtx = null) {
   if (!slot || slot.carriedOverSoldOut) return 0;
+  const forceCountUp = isCountUpOnly(slot, stateOrCtx);
+  const stateFirst = getStateFirstTicketNumber(slot, stateOrCtx);
   const start = (slot.startTicket !== undefined && slot.startTicket !== null)
     ? Number(slot.startTicket)
-    : ((slot.openTicket !== undefined && slot.openTicket !== null) ? Number(slot.openTicket) : 0);
+    : ((slot.openTicket !== undefined && slot.openTicket !== null) ? Number(slot.openTicket) : stateFirst);
   const rawCurr = (closingTicket !== null && closingTicket !== undefined)
     ? closingTicket
     : ((slot.currentTicket !== undefined && slot.currentTicket !== null) ? slot.currentTicket : slot.closeTicket);
@@ -785,7 +791,7 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
 
   const packSize = Number(resolvePackSizeForRecord(slot) || 100);
   const isSoldOutFlag = Boolean(slot.status === 'SOLD_OUT' || slot.isSoldOut);
-  const forceCountUp = isCountUpOnly(slot, stateOrCtx);
+  const lastTicket = stateFirst + packSize - 1;
   const hasExplicitPriorBase = slot.packCumulativeSoldBase !== undefined && slot.packCumulativeSoldBase !== null && Number(slot.packCumulativeSoldBase) > 0;
   // Recover prior-shift carryover when packCumulativeSoldBase is omitted (e.g. persisted rows with packStartTicket).
   const inferredPriorBase = (!hasExplicitPriorBase && slot.packStartTicket !== undefined && slot.packStartTicket !== null && Number.isFinite(Number(slot.packStartTicket)) && Number(slot.packStartTicket) < start && !isCountdownPack(slot, null, null, null, stateOrCtx))
@@ -799,11 +805,6 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
   };
   const isPartial = Boolean(slot.isReturned || slot.isPartialTakeOut || slot.isDiscontinued || slot.isDamaged);
   const hasTerminalClose = rawCurr !== null && rawCurr !== undefined && rawCurr !== '' && Number.isFinite(current) && current >= packSize;
-  // Terminal SOLD_OUT rule (GA & SC): inclusive count through packSize only when explicitly SOLD_OUT at >= packSize.
-  if (isSoldOutFlag && !isPartial && packSize > 0 && hasTerminalClose) {
-    if (start >= packSize) return 0;
-    return capSoldOutToRemainingPack(Math.min(packSize, Math.max(0, packSize - start + 1)));
-  }
 
   // Infer pack direction cleanly for untyped multi-shift slots using saved packStartTicket / priorSoldBase
   const dirStr = typeof slot.numberingDirection === 'string' ? slot.numberingDirection.trim().toUpperCase() : '';
@@ -815,7 +816,7 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
   if (resolvedCountdown === null && isSoldOutFlag && !forceCountUp) {
     if (priorSoldBase > 0 && start > 0) {
       const remPhysical = Math.max(0, packSize - priorSoldBase);
-      const countUpRem = Math.max(0, packSize - start);
+      const countUpRem = Math.max(0, lastTicket - start + 1);
       const countDownRem = Math.min(packSize, start + 1);
       if (countUpRem === remPhysical && countDownRem !== remPhysical) resolvedCountdown = false;
       else if (countDownRem === remPhysical && countUpRem !== remPhysical) resolvedCountdown = true;
@@ -824,10 +825,23 @@ export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecu
     }
   }
 
-  // Explicit ASCENDING direction (0 -> 24 = 24, 0 -> 29 = 29 on 30-pack, SOLD_OUT = packSize - start)
+  // Terminal SOLD_OUT rule: count-up uses per-state firstTicketNumber (lastTicket = stateFirst + packSize - 1); DESC keeps inclusive packSize marker.
+  if (isSoldOutFlag && !isPartial && packSize > 0 && hasTerminalClose) {
+    if (resolvedCountdown === true) {
+      if (start >= packSize) return 0;
+      return capSoldOutToRemainingPack(Math.min(packSize, Math.max(0, packSize - start + 1)));
+    }
+    if (start > lastTicket) return 0;
+    return capSoldOutToRemainingPack(Math.min(packSize, Math.max(0, lastTicket - start + 1)));
+  }
+
+  // Explicit ASCENDING direction: normal = current - start; SOLD_OUT = packSize - start (for 0) or lastTicket - start + 1
   if (resolvedCountdown === false) {
     if (isSoldOutFlag) {
-      if (current >= packSize) return capSoldOutToRemainingPack(Math.max(0, packSize - start));
+      if (current >= packSize) {
+        if (start > lastTicket) return 0;
+        return capSoldOutToRemainingPack(Math.min(packSize, Math.max(0, lastTicket - start + 1)));
+      }
       return capSoldOutToRemainingPack(Math.max(0, current - start));
     }
     if (current > start) return Math.max(0, current - start);
@@ -926,9 +940,10 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null, stateOr
   if (!slot) return 0;
   if (slot.status === 'SOLD_OUT' || slot.isSoldOut) return 0;
   const packSize = Number(resolvePackSizeForRecord(slot) || 100);
+  const stateFirst = getStateFirstTicketNumber(slot, stateOrCtx);
   const start = (slot.startTicket !== undefined && slot.startTicket !== null)
     ? Number(slot.startTicket)
-    : ((slot.openTicket !== undefined && slot.openTicket !== null) ? Number(slot.openTicket) : 0);
+    : ((slot.openTicket !== undefined && slot.openTicket !== null) ? Number(slot.openTicket) : stateFirst);
   const current = (slot.currentTicket !== undefined && slot.currentTicket !== null)
     ? Number(slot.currentTicket)
     : ((slot.closeTicket !== undefined && slot.closeTicket !== null) ? Number(slot.closeTicket) : start);
@@ -942,7 +957,8 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null, stateOr
     }
     return Math.max(0, Math.min(packSize, current + 1));
   }
-  return Math.max(0, packSize - current);
+  const lastTicket = stateFirst + packSize - 1;
+  return Math.max(0, Math.min(packSize, (lastTicket - current) + 1));
 }
 
 export function isStaleCountdownTerminalSoldOutRecord(rec, stateOrCtx = null) {
@@ -1018,7 +1034,7 @@ export function computeReportBoxSoldCount(boxOrSlot, stateOrCtx = null) {
   if (!isStaleTerminal && !isNaN(explicitSold) && explicitSold > 0) return explicitSold;
   if (!isNaN(explicitSold) && explicitSold === 0 && isUnscannedZero) return 0;
   if (isStaleTerminal || boxOrSlot.isSoldOut || boxOrSlot.isReturned) {
-    return calculateSoldOutRecordTickets(boxOrSlot);
+    return calculateSoldOutRecordTickets(boxOrSlot, stateOrCtx);
   }
   const start = boxOrSlot.startTicket !== undefined ? parseSafe(boxOrSlot.startTicket, 0) : parseSafe(boxOrSlot.open, 0);
   const current = boxOrSlot.currentTicket !== undefined
@@ -1033,23 +1049,23 @@ export function computeReportBoxSoldCount(boxOrSlot, stateOrCtx = null) {
   }, null, null, stateOrCtx);
 }
 
-export function calculateSoldOutRecordSalesAmount(so) {
+export function calculateSoldOutRecordSalesAmount(so, stateOrCtx = null) {
   if (!so) return 0;
-  const sold = calculateSoldOutRecordTickets(so);
-  if (so.salesAmount !== undefined && so.salesAmount !== null && !isStaleCountdownTerminalSoldOutRecord(so)) {
+  const sold = calculateSoldOutRecordTickets(so, stateOrCtx);
+  if (so.salesAmount !== undefined && so.salesAmount !== null && !isStaleCountdownTerminalSoldOutRecord(so, stateOrCtx)) {
     return Number(so.salesAmount) || 0;
   }
   return sold * (Number(so.price) || 0);
 }
 
-export function calculateReportSlotSoldTickets(slot) {
+export function calculateReportSlotSoldTickets(slot, stateOrCtx = null) {
   if (!slot) return 0;
-  if (isStaleCountdownTerminalSoldOutRecord(slot)) {
-    return calculateSlotSoldTickets(slot);
+  if (isStaleCountdownTerminalSoldOutRecord(slot, stateOrCtx)) {
+    return calculateSlotSoldTickets(slot, null, null, stateOrCtx);
   }
   return (slot.ticketsSold !== undefined && slot.ticketsSold !== null)
     ? Number(slot.ticketsSold)
-    : calculateSlotSoldTickets(slot);
+    : calculateSlotSoldTickets(slot, null, null, stateOrCtx);
 }
 
 export function resolveHistoricalShiftTotals(h) {
@@ -1057,8 +1073,8 @@ export function resolveHistoricalShiftTotals(h) {
   const rawTickets = Number(h.totalTicketsSold !== undefined ? h.totalTicketsSold : (h.tickets || 0));
   const rawSales = Number(h.totalSalesRevenue !== undefined ? h.totalSalesRevenue : (h.sales !== undefined ? h.sales : (h.totalSalesAmount || 0)));
   if (h.isCurrentClosedShift) return { tickets: rawTickets, sales: rawSales };
-  const hasStale = (Array.isArray(h.soldOutSnapshot) && h.soldOutSnapshot.some(isStaleCountdownTerminalSoldOutRecord))
-    || (Array.isArray(h.slotsSnapshot) && h.slotsSnapshot.some(isStaleCountdownTerminalSoldOutRecord));
+  const hasStale = (Array.isArray(h.soldOutSnapshot) && h.soldOutSnapshot.some(so => isStaleCountdownTerminalSoldOutRecord(so, h)))
+    || (Array.isArray(h.slotsSnapshot) && h.slotsSnapshot.some(s => isStaleCountdownTerminalSoldOutRecord(s, h)));
   if (!hasStale) return { tickets: rawTickets, sales: rawSales };
   let oldStaleTickets = 0;
   let oldStaleSales = 0;
@@ -1066,21 +1082,21 @@ export function resolveHistoricalShiftTotals(h) {
   let newStaleSales = 0;
   const seen = new Set();
   for (const so of (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : [])) {
-    if (!isStaleCountdownTerminalSoldOutRecord(so)) continue;
+    if (!isStaleCountdownTerminalSoldOutRecord(so, h)) continue;
     seen.add(`${so.boxNumber || ''}:${so.packNumber || ''}`);
     const oldT = Number((so.ticketsSold !== undefined && so.ticketsSold !== null) ? so.ticketsSold : so.sold) || 0;
     const oldA = (so.salesAmount !== undefined && so.salesAmount !== null) ? Number(so.salesAmount) : (oldT * (Number(so.price) || 0));
     oldStaleTickets += oldT;
     oldStaleSales += oldA;
-    newStaleTickets += calculateSoldOutRecordTickets(so);
-    newStaleSales += calculateSoldOutRecordSalesAmount(so);
+    newStaleTickets += calculateSoldOutRecordTickets(so, h);
+    newStaleSales += calculateSoldOutRecordSalesAmount(so, h);
   }
   for (const s of (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : [])) {
-    if (!isStaleCountdownTerminalSoldOutRecord(s)) continue;
+    if (!isStaleCountdownTerminalSoldOutRecord(s, h)) continue;
     if (seen.has(`${s.boxNumber || ''}:${s.packNumber || ''}`)) continue;
     const oldT = Number((s.ticketsSold !== undefined && s.ticketsSold !== null) ? s.ticketsSold : s.sold) || 0;
     const oldA = oldT * (Number(s.price) || 0);
-    const newT = calculateSlotSoldTickets(s);
+    const newT = calculateSlotSoldTickets(s, null, null, h);
     oldStaleTickets += oldT;
     oldStaleSales += oldA;
     newStaleTickets += newT;
@@ -1121,8 +1137,9 @@ export function toTitleCaseGameName(name) {
 export function isKnownGamePrefix(prefix, customGames = [], jurisdiction = null) {
   if (!prefix) return false;
   const pStr = String(prefix).trim();
+  const jurStr = (jurisdiction !== null && jurisdiction !== undefined) ? String(jurisdiction).trim().toUpperCase() : '';
   const isGA = findGeorgiaCatalogGameStrict(pStr, customGames);
-  const isSC = findScCatalogGame(pStr, customGames);
+  const isSC = findScCatalogGame(pStr, customGames, { includeCsvAdded: jurStr === 'SC' || jurStr === 'AUTO' });
   if (jurisdiction !== null && jurisdiction !== undefined && String(jurisdiction).trim() !== '') {
     const cleanJur = parseStrictJurisdictionCode(jurisdiction);
     if (cleanJur === 'SC') return Boolean(isSC);
@@ -1154,7 +1171,7 @@ export function computeLotterySeriesCode(gamePrefixOrNumber, ticketNumber, custo
       ? findScCatalogGame(pStr, customGames)
       : (cleanJur === 'GA'
         ? findGeorgiaCatalogGameStrict(pStr, customGames)
-        : (findGaCatalogGame(pStr, customGames) || findScCatalogGame(pStr, customGames)));
+        : (findGaCatalogGame(pStr, customGames) || findScCatalogGame(pStr, customGames, { includeCsvAdded: false })));
     if (matched && matched.packSize) {
       packSize = matched.packSize;
     } else if (matched && matched.price) {
@@ -1221,11 +1238,11 @@ function enrichAndNormalizeParsed(r, customGames = [], targetJur = 'GA', options
   const gaGame = strictGa
     ? findGeorgiaCatalogGameStrict(r.gameNumber, customGames)
     : findGaCatalogGame(r.gameNumber, customGames);
-  const scGame = strictGa ? null : findScCatalogGame(r.gameNumber, customGames);
+  const scGame = strictGa ? null : findScCatalogGame(r.gameNumber, customGames, { includeCsvAdded: targetJur === 'AUTO' || targetJur === 'SC' });
   const hasConflict = Boolean(
-    !strictGa && gaGame && scGame && (
+    targetJur === 'AUTO' && !strictGa && gaGame && scGame && (
       Number(gaGame.price) !== Number(scGame.price) ||
-      Number(gaGame.packSize) !== Number(scGame.packSize)
+      (gaGame.packSize != null && scGame.packSize != null && Number(gaGame.packSize) !== Number(scGame.packSize))
     )
   );
   const enriched = {
@@ -3610,6 +3627,49 @@ export function resetToDefaults() {
   });
   saveState(seeded, 'store_amigo');
   return seeded;
+}
+
+/** Local calendar date key (YYYY-MM-DD), rolling over cleanly at 12:00 AM midnight. */
+export function getLocalBusinessDateKey(dateLike = new Date()) {
+  const d = dateLike instanceof Date ? dateLike : new Date(dateLike);
+  if (isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/** Resolve next shift number, resetting back to 1 after 12:00 AM on a new local calendar day. */
+export function resolveNextShiftNumber(currentState, now = new Date()) {
+  const todayKey = getLocalBusinessDateKey(now);
+  if (!todayKey || !currentState) return 1;
+
+  const history = Array.isArray(currentState.shiftHistory) ? currentState.shiftHistory : [];
+  let maxTodayShift = 0;
+  let hasAnyHistoryTs = false;
+  for (const h of history) {
+    if (!h) continue;
+    const refTs = h.startedAt || h.endedAt;
+    if (!refTs) continue;
+    hasAnyHistoryTs = true;
+    if (getLocalBusinessDateKey(refTs) === todayKey) {
+      const n = Number(h.shiftNumber) || 0;
+      if (n > maxTodayShift) maxTodayShift = n;
+    }
+  }
+
+  const curRefTs = currentState.shiftStartedAt || currentState.shiftEndedAt || currentState.lastSavedAt || currentState.updatedAt;
+  if (curRefTs) {
+    if (getLocalBusinessDateKey(curRefTs) === todayKey) {
+      const curNum = Number(currentState.shiftNumber) || 1;
+      if (curNum > maxTodayShift) maxTodayShift = curNum;
+    }
+    return maxTodayShift > 0 ? (maxTodayShift + 1) : 1;
+  }
+
+  if (hasAnyHistoryTs && maxTodayShift === 0) return 1;
+  const fallbackCur = Number(currentState.shiftNumber) || 0;
+  return Math.max(maxTodayShift, fallbackCur) + 1;
 }
 
 export function resetToCleanState(existingState = null, options = { syncToServer: true }) {

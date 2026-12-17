@@ -87,22 +87,22 @@ test('1.4: Games 1665 & 1683 in GA store preserve GA $20 / 15 tickets (not SC $1
   assert.strictEqual(res1683.packSize, 15);
 });
 
-test('1.5: Game 1691, 1665, 1683 in SC store resolve SC catalog values', () => {
+test('1.5: Game 1691, 1665, 1683 in SC store resolve CSV SC catalog values (repriced -> packSize null until confirmed)', () => {
   const c = computeScCheckDigit('012345');
   const sc1691 = parseLotteryBarcode(`1691-012345-${c}-010`, [], 'SC');
   assert.strictEqual(sc1691.jurisdiction, 'SC');
-  assert.strictEqual(sc1691.price, 5);
-  assert.strictEqual(sc1691.packSize, 60);
+  assert.strictEqual(sc1691.price, 10);
+  assert.strictEqual(sc1691.packSize, null);
 
   const sc1665 = parseLotteryBarcode(`1665-012345-${c}-005`, [], 'SC');
   assert.strictEqual(sc1665.jurisdiction, 'SC');
-  assert.strictEqual(sc1665.price, 10);
-  assert.strictEqual(sc1665.packSize, 30);
+  assert.strictEqual(sc1665.price, 20);
+  assert.strictEqual(sc1665.packSize, null);
 
   const sc1683 = parseLotteryBarcode(`1683-012345-${c}-005`, [], 'SC');
   assert.strictEqual(sc1683.jurisdiction, 'SC');
-  assert.strictEqual(sc1683.price, 10);
-  assert.strictEqual(sc1683.packSize, 30);
+  assert.strictEqual(sc1683.price, 20);
+  assert.strictEqual(sc1683.packSize, null);
 });
 
 test('1.6: 14-digit/15-digit overlap barcode does NOT throw ReferenceError on undeclared isGA', () => {
@@ -114,7 +114,7 @@ test('1.6: 14-digit/15-digit overlap barcode does NOT throw ReferenceError on un
   assert.strictEqual(res14.gameNumber, '1691');
 });
 
-test('1.7: Game 1688 in GA store uses GA Lucky 7s ($5/60) and in SC uses SC The Price Is Right ($10/30)', () => {
+test('1.7: Game 1688 in GA store uses GA Lucky 7s ($5/60) and in SC uses SC THE PRICE IS RIGHT™ ($5, repriced -> packSize null)', () => {
   const resGa = parseLotteryBarcode('16887770010010', [], 'GA');
   assert.strictEqual(resGa.jurisdiction, 'GA');
   assert.strictEqual(resGa.price, 5);
@@ -123,8 +123,9 @@ test('1.7: Game 1688 in GA store uses GA Lucky 7s ($5/60) and in SC uses SC The 
   const c = computeScCheckDigit('777001');
   const resSc = parseLotteryBarcode(`1688-777001-${c}-010`, [], 'SC');
   assert.strictEqual(resSc.jurisdiction, 'SC');
-  assert.strictEqual(resSc.price, 10);
-  assert.strictEqual(resSc.packSize, 30);
+  assert.strictEqual(resSc.gameName, 'THE PRICE IS RIGHT™');
+  assert.strictEqual(resSc.price, 5);
+  assert.strictEqual(resSc.packSize, null);
 });
 
 test('1.8: Genuine ambiguity when jurisdiction is null/AUTO and conflicting catalog entries match check digit', () => {
@@ -310,8 +311,8 @@ test('2.5: Countdown sold, remaining & full-pack sell-out edge cases', () => {
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 144, packSize: 150, isCountdown: true }), 5);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 150, currentTicket: 145, packSize: 150 }), 5);
   assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 149, packSize: 150 }), 0);
-  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 150, packSize: 150, status: 'SOLD_OUT' }), 150);
-  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 150, packSize: 150, status: 'SOLD_OUT' }), 2);
+  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 0, currentTicket: 150, packSize: 150, status: 'SOLD_OUT', isCountdown: true }), 150);
+  assert.strictEqual(calculateSlotSoldTickets({ startTicket: 149, currentTicket: 150, packSize: 150, status: 'SOLD_OUT', isCountdown: true }), 2);
   assert.strictEqual(calculateSoldOutRecordTickets({ startTicket: 0, closeTicket: 150, packSize: 150, price: 2 }), 150);
   assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 0, currentTicket: 145, packSize: 150, price: 2 }), 146);
   assert.strictEqual(calculateSlotRemainingTickets({ startTicket: 149, currentTicket: 140, packSize: 150, price: 2 }), 141);

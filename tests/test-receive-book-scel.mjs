@@ -51,8 +51,7 @@ const mainJsSource = fs.readFileSync(MAIN_JS_PATH, 'utf8');
 
 runTest('1.1: findScelGame is imported from ./scel.js in src/main.js', () => {
   assert(
-    mainJsSource.includes("import { findScelGame } from './scel.js';") ||
-    mainJsSource.includes('import { findScelGame } from "./scel.js";'),
+    /\bimport\s*\{[^}]*\bfindScelGame\b[^}]*\}\s*from\s*['"]\.\/scel\.js['"]/.test(mainJsSource),
     'src/main.js must import findScelGame from ./scel.js'
   );
 });
@@ -135,13 +134,13 @@ runTest('2.3: Check digit 5 is not confused with the ticket number', () => {
 runTest('2.4: Game 1705 automatically populates name, price, and catalogue pack size', () => {
   const scGame = findScelGame('1705');
   assert(scGame, 'Game 1705 must exist in SCEL catalogue');
-  assert.strictEqual(scGame.name, 'LIGHT UP THE SEASON');
+  assert.strictEqual(scGame.name, 'Light Up the Season');
   assert.strictEqual(scGame.price, 2);
   assert.strictEqual(scGame.packSize, 150);
   assert.strictEqual(scGame.bookValue, 300);
 
   const parsed = parseLotteryBarcode('1705-002921-5-069', [], 'SC');
-  assert.strictEqual(parsed.gameName, 'LIGHT UP THE SEASON');
+  assert.strictEqual(parsed.gameName, 'Light Up the Season');
   assert.strictEqual(parsed.price, 2);
   assert.strictEqual(parsed.packSize, 150);
 });
@@ -278,7 +277,7 @@ runTest('4.1: Simulated rbFillFromBarcode populates SCEL fields accurately', () 
   assert.strictEqual(rbState.gid, '1705');
   assert.strictEqual(rbState.pack, '002921');
   assert.strictEqual(rbState.pos, '069');
-  assert.strictEqual(rbState.name, 'LIGHT UP THE SEASON');
+  assert.strictEqual(rbState.name, 'Light Up the Season');
   assert.strictEqual(rbState.price, '2');
   assert.strictEqual(rbState.focus, 'pos');
 });

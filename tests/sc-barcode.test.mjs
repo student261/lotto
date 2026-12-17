@@ -43,11 +43,11 @@ console.log('====================================================\n');
 // ----------------------------------------------------------------------------
 console.log('--- Group 1: SCEL Isolated Game Catalog ---');
 
-test('SCEL_GAMES catalog contains Game 1705 (LIGHT UP THE SEASON)', () => {
+test('SCEL_GAMES catalog contains Game 1705 (Light Up the Season)', () => {
   const g = findScelGame('1705');
   assert.ok(g, 'Game 1705 must exist in SCEL_GAMES');
   assert.equal(g.gameNumber, '1705');
-  assert.equal(g.name, 'LIGHT UP THE SEASON');
+  assert.equal(g.name, 'Light Up the Season');
   assert.equal(g.price, 2);
   assert.equal(g.packSize, 150);
   assert.equal(g.bookValue, 300);
@@ -88,7 +88,7 @@ test('Parses exact printed ticket number "1705-002921-5-069"', () => {
   assert.equal(res.packId, 'SC-1705-002921', 'Pack ID must use SCEL namespace');
   assert.equal(res.ticketId, 'SC-1705-002921-069', 'Ticket ID must use SCEL namespace');
   assert.equal(res.displayString, '1705-002921-5-069');
-  assert.ok(res.game && res.game.name === 'LIGHT UP THE SEASON');
+  assert.ok(res.game && res.game.name === 'Light Up the Season');
 });
 
 test('Preserves leading zeros on 6-digit pack number (never strips to 2921)', () => {

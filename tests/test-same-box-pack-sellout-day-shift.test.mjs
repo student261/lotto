@@ -97,14 +97,14 @@ function runUnitAndAggregationSuite() {
     'Ascending carryover 85->100 w/ packCumulativeSoldBase=85 must count 15'
   );
   assert.equal(
-    calculateSlotSoldTickets({ packSize: 100, price: 10, packStartTicket: 1, startTicket: 86, currentTicket: 100, status: 'SOLD_OUT', isSoldOut: true, isCountdown: false }),
+    calculateSlotSoldTickets({ packSize: 100, price: 10, stateConfig: { code: 'GA', numberingDirection: 'ASC', firstTicketNumber: 1 }, packStartTicket: 1, startTicket: 86, currentTicket: 100, status: 'SOLD_OUT', isSoldOut: true, isCountdown: false }),
     15,
-    '1-indexed carryover (after 85 -> open 86, close 100) must count 15'
+    'Explicit 1-indexed carryover (after 85 -> open 86, close 100) must count 15'
   );
   assert.equal(
-    calculateSlotSoldTickets({ packSize: 100, price: 10, packStartTicket: 1, startTicket: 1, currentTicket: 21, status: 'ACTIVE', isCountdown: false }),
+    calculateSlotSoldTickets({ packSize: 100, price: 10, stateConfig: { code: 'GA', numberingDirection: 'ASC', firstTicketNumber: 1 }, packStartTicket: 1, startTicket: 1, currentTicket: 21, status: 'ACTIVE', isCountdown: false }),
     20,
-    '1-indexed Pack 2 (open 001, top unsold ticket 021) must count 20 sold'
+    'Explicit 1-indexed Pack 2 (open 001, top unsold ticket 021) must count 20 sold'
   );
 
   // Scenario 1: Exact Box 10 scenario (SAME game): Pack 1 (85->100 = 15) + Pack 2 (0->20 = 20) = 35 / $350
@@ -176,7 +176,7 @@ function runUnitAndAggregationSuite() {
   assert.equal(repS2.boxSubtotals.find(b => b.boxNumber === 10).amount, 250, 'Scenario 2: Different price subtotal = $250');
   assert.equal(repS2.totalScratcherSales, 250);
 
-  // SC store variant (6-digit pack + separate checkDigit + 1-indexed)
+  // SC store variant (6-digit pack + separate checkDigit + 0-indexed)
   const scState = {
     lotteryJurisdiction: 'SC',
     totalBoxes: 10,
@@ -184,10 +184,10 @@ function runUnitAndAggregationSuite() {
     shiftNumber: 2,
     shiftStartedAt: todayIso,
     slots: [
-      { boxNumber: 10, status: 'ACTIVE', gameId: 'sc1689', gameName: 'Cash Money SC', barcodePrefix: '1689', price: 5, packSize: 100, packNumber: '220002', basePackNumber: '220002', checkDigit: '4', jurisdiction: 'SC', packStartTicket: 1, startTicket: 1, currentTicket: 21, isCountdown: false }
+      { boxNumber: 10, status: 'ACTIVE', gameId: 'sc1689', gameName: 'Cash Money SC', barcodePrefix: '1689', price: 5, packSize: 100, packNumber: '220002', basePackNumber: '220002', checkDigit: '4', jurisdiction: 'SC', packStartTicket: 0, startTicket: 0, currentTicket: 20, isCountdown: false }
     ],
     soldOutThisShift: [
-      { boxNumber: 10, gameId: 'sc1900', gameName: 'SC Gold 10', barcodePrefix: '1900', price: 10, packSize: 100, packNumber: '110001', basePackNumber: '110001', checkDigit: '7', jurisdiction: 'SC', packStartTicket: 1, packCumulativeSoldBase: 85, startTicket: 86, closeTicket: 100, ticketsSold: 15, salesAmount: 150, isSoldOut: true, isCountdown: false }
+      { boxNumber: 10, gameId: 'sc1900', gameName: 'SC Gold 10', barcodePrefix: '1900', price: 10, packSize: 100, packNumber: '110001', basePackNumber: '110001', checkDigit: '7', jurisdiction: 'SC', packStartTicket: 0, packCumulativeSoldBase: 85, startTicket: 85, closeTicket: 100, ticketsSold: 15, salesAmount: 150, isSoldOut: true, isCountdown: false }
     ],
     shiftHistory: [],
     inventory: [], inStockInventory: [], pendingTickets: [], customGames: []
@@ -1617,7 +1617,7 @@ async function runBrowserAndServerSuite() {
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(150);
 
-    // Click Sold Out on Box 2 (001-150 pack, open 110 -> 41 sold = $82) -> box becomes EMPTY on rack while soldOutThisShift keeps the pack sale
+    // Click Sold Out on Box 2 (000-150 pack, open 110 -> 40 sold = $80) -> box becomes EMPTY on rack while soldOutThisShift keeps the pack sale
     const box2AfterSoldOut = await evalJs(`(() => {
       document.getElementById('btnEsrMarkSoldOut')?.click();
       const c2 = document.querySelector('.box-card[data-box="2"]');
@@ -1640,7 +1640,7 @@ async function runBrowserAndServerSuite() {
     assert.equal(box2AfterSoldOut.cardExists, false, 'Sold-out Box 2 disappears from active rack cards');
     assert.equal(box2AfterSoldOut.soCount, 1, 'Box 2 recorded in soldOutThisShift');
     assert.equal(box2AfterSoldOut.soCloseTicket, 150, 'Closing position = packSize (150)');
-    assert.equal(box2AfterSoldOut.soTicketsSold, 41, 'Box #2 (001-150, open 110 -> 150) counts 41 tickets');
+    assert.equal(box2AfterSoldOut.soTicketsSold, 40, 'Box #2 (000-150, open 110 -> 150) counts 40 tickets');
     assert.equal(box2AfterSoldOut.toasts.some(t => /marked/i.test(t)), false, `Toast must not contain "marked": ${JSON.stringify(box2AfterSoldOut.toasts)}`);
     assert.equal(box2AfterSoldOut.undoDisabled, false, 'Undo button enabled after End Shift Sold Out');
 
@@ -1667,7 +1667,7 @@ async function runBrowserAndServerSuite() {
     assert.equal(box2AfterUndo.hasSoldOutClass, false);
     assert.equal(box2AfterUndo.bigNum, '0');
 
-    // Re-apply Sold Out to Box 2 (41 @ $2 = $82) AND Box 3 (30-pack, open 23 -> 30 = 8 @ $10 = $80), then verify Shift + Day Reports count once each
+    // Re-apply Sold Out to Box 2 (40 @ $2 = $80) AND Box 3 (30-pack, open 23 -> 30 = 7 @ $10 = $70), then verify Shift + Day Reports count once each
     await evalJs(`(() => {
       document.querySelector('.box-card[data-box="2"]')?.click();
       document.getElementById('btnEsrMarkSoldOut')?.click();
@@ -1715,22 +1715,22 @@ async function runBrowserAndServerSuite() {
     }
     assert.ok(shift2Reports, 'Shift 2 completed cleanly');
     assert.equal(shift2Reports.srB2Count, 1, 'Box 2 appears once in Shift Report');
-    assert.equal(shift2Reports.srB2Sold, 41);
-    assert.equal(shift2Reports.srB2Amt, 82);
-    assert.equal(shift2Reports.srB3Count, 1, 'Box 3 (001-30 open 23 -> 30) appears once in Shift Report');
-    assert.equal(shift2Reports.srB3Sold, 8);
-    assert.equal(shift2Reports.srB3Amt, 80);
-    assert.equal(shift2Reports.srTotalTickets, 49, 'Shift 2 total tickets = 41 + 8 = 49');
-    assert.equal(shift2Reports.srTotalSales, 162, 'Shift 2 total sales = $82 + $80 = $162');
+    assert.equal(shift2Reports.srB2Sold, 40);
+    assert.equal(shift2Reports.srB2Amt, 80);
+    assert.equal(shift2Reports.srB3Count, 1, 'Box 3 (000-30 open 23 -> 30) appears once in Shift Report');
+    assert.equal(shift2Reports.srB3Sold, 7);
+    assert.equal(shift2Reports.srB3Amt, 70);
+    assert.equal(shift2Reports.srTotalTickets, 47, 'Shift 2 total tickets = 40 + 7 = 47');
+    assert.equal(shift2Reports.srTotalSales, 150, 'Shift 2 total sales = $80 + $70 = $150');
     assert.equal(shift2Reports.drB2Count, 1, 'Box 2 appears once in Day Report');
-    assert.equal(shift2Reports.drB2Sold, 41);
-    assert.equal(shift2Reports.drB2Amt, 82);
+    assert.equal(shift2Reports.drB2Sold, 40);
+    assert.equal(shift2Reports.drB2Amt, 80);
     assert.equal(shift2Reports.drB3Count, 1, 'Box 3 appears once in Day Report');
-    assert.equal(shift2Reports.drB3Sold, 8);
-    assert.equal(shift2Reports.drB3Amt, 80);
-    assert.equal(shift2Reports.drTotalTickets, 52, 'Day total = Shift 1 (3) + Shift 2 (49) = 52 tickets');
-    assert.equal(shift2Reports.drTotalSales, 177, 'Day total = Shift 1 ($15) + Shift 2 ($162) = $177');
-    console.log('✓ Scenario 12 E2E passed (Popup 2x2 layout, Sold Out label, red card #41 display, Undo, and Box 2 + 001-start reports)');
+    assert.equal(shift2Reports.drB3Sold, 7);
+    assert.equal(shift2Reports.drB3Amt, 70);
+    assert.equal(shift2Reports.drTotalTickets, 50, 'Day total = Shift 1 (3) + Shift 2 (47) = 50 tickets');
+    assert.equal(shift2Reports.drTotalSales, 165, 'Day total = Shift 1 ($15) + Shift 2 ($150) = $165');
+    console.log('✓ Scenario 12 E2E passed (Popup 2x2 layout, Sold Out label, red card #40 display, Undo, and Box 2 + 000-start reports)');
 
     // Scenario 13a (GA real-login): active pack past halfway & End Shift scan of #029 never flips to countdown or rewrites startTicket
     await evalJs(`(() => {
@@ -1778,12 +1778,14 @@ async function runBrowserAndServerSuite() {
       // 0) Verify Box 1 unchanged at 003
       inp.value = '1688-0001001-003';
       inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      // 1) Scan Box 4 past halfway (#018 -> 17 sold = $170)
+      // 1) Scan Box 4 past halfway (#018 -> 17 sold = $170; confirm >50% guard rail)
       inp.value = '1917-0037511-018';
       inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      // 2) Scan Box 5 at #029 (packSize - 1) while startTicket=0 -> must keep startTicket=0 & isCountdown=false (29 sold)
+      if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
+      // 2) Scan Box 5 at #029 (packSize - 1) while startTicket=0 -> must keep startTicket=0 & isCountdown=false (29 sold; confirm >50% guard rail)
       inp.value = '1917-0037510-029';
       inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
       // 3) Box 6 Sold Out via popup (slot becomes EMPTY + soldOutThisShift records pack) -> Undo (ACTIVE) -> re-apply Sold Out
       document.querySelector('.box-card[data-box="6"]')?.click();
       document.getElementById('btnEsrMarkSoldOut')?.click();
@@ -1812,8 +1814,8 @@ async function runBrowserAndServerSuite() {
     assert.equal(gaScanVerify.s6AfterSo, 'EMPTY', 'GA Box 6 slot becomes EMPTY when sold out');
     assert.equal(gaScanVerify.s6SoRecorded, 1);
     assert.equal(gaScanVerify.s6AfterUndo, 'ACTIVE');
-    assert.equal(gaScanVerify.srTickets, 54, 'GA Shift Report = 17 + 29 + 8 = 54 tickets');
-    assert.equal(gaScanVerify.srAmt, 540, 'GA Shift Report = $540');
+    assert.equal(gaScanVerify.srTickets, 53, 'GA Shift Report = 17 + 29 + 7 = 53 tickets');
+    assert.equal(gaScanVerify.srAmt, 530, 'GA Shift Report = $530');
 
     // Finish GA End Shift cleanly so server & Day Report match
     await evalJs(`(() => {
@@ -1832,11 +1834,11 @@ async function runBrowserAndServerSuite() {
       const dr = window.getScreenDayReportData(window.state, { showEmptyBoxes: false });
       return { srTickets: sr.totalTickets, srAmt: sr.totalAmount, drTickets: dr.dayTotal?.ticketsSold, drAmt: dr.dayTotal?.amount };
     })()`);
-    // Today had Shift 1 (3/$15) + Shift 2 (49/$162) + Shift 3 (54/$540) = 106 / $717
-    assert.equal(gaDayMatch.srTickets, 54);
-    assert.equal(gaDayMatch.srAmt, 540);
-    assert.equal(gaDayMatch.drTickets, 106, 'GA Day Report cumulative = 3 + 49 + 54 = 106 tickets');
-    assert.equal(gaDayMatch.drAmt, 717, 'GA Day Report cumulative = $15 + $162 + $540 = $717');
+    // Today had Shift 1 (3/$15) + Shift 2 (47/$150) + Shift 3 (53/$530) = 103 / $695
+    assert.equal(gaDayMatch.srTickets, 53);
+    assert.equal(gaDayMatch.srAmt, 530);
+    assert.equal(gaDayMatch.drTickets, 103, 'GA Day Report cumulative = 3 + 47 + 53 = 103 tickets');
+    assert.equal(gaDayMatch.drAmt, 695, 'GA Day Report cumulative = $15 + $150 + $530 = $695');
     console.log('✓ Scenario 13a GA real-login E2E passed (count-up past halfway, #029 safe, Undo, Shift & Day match)');
 
     // Scenario 13b (SC real-login via /signin): suffix-less SC barcode scan stays isCountdown=false & checkDigit='6', active 001->021=20, #029 safe, Sold Out + Undo, Shift + Day match
@@ -1930,22 +1932,43 @@ async function runBrowserAndServerSuite() {
       }
       window.__preReload13b0 = true;
     })()`);
-    // Wait for Set-Box + SC correction sync to finish and reload to sync serverRevision before activating Box 1
-    await sleep(1600);
+    // Wait for Set-Box + SC correction sync to finish before reload so serverRevision & Box 1 match cleanly
+    for (let i = 0; i < 30; i++) {
+      const done = await evalJs(`Boolean(!window.state?.pendingServerSync && window.state?.slots?.find(s => Number(s.boxNumber) === 1)?.packNumber === '149582')`).catch(() => false);
+      if (done) break;
+      await sleep(150);
+    }
+    const preReloadDiag13b = await evalJs(`({
+      setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
+      detailsOpen: Boolean(document.getElementById('setTicketDetailsModal')?.open),
+      b1Pack: window.state?.slots?.find(s => Number(s.boxNumber) === 1)?.packNumber || null,
+      inStock: (window.state?.inStockInventory || []).map(p => p.packNumber),
+      pendingSync: Boolean(window.state?.pendingServerSync),
+      rev: window.state?.serverRevision
+    })`).catch(() => ({}));
     await send('Page.reload', { ignoreCache: true });
     let scBox1PendingReloaded = false;
+    let scBox1PostDiag = {};
     for (let i = 0; i < 50; i++) {
-      scBox1PendingReloaded = await evalJs(`Boolean(
-        !window.__preReload13b0 &&
-        location.pathname.startsWith('/app') &&
-        window.state?.storeId === ${JSON.stringify(scCntSid)} &&
-        window.state?.slots?.find(s => Number(s.boxNumber) === 1)?.packNumber === '149582' &&
-        typeof window.confirmEndShift === 'function'
-      )`).catch(() => false);
+      scBox1PostDiag = await evalJs(`({
+        stale: Boolean(window.__preReload13b0),
+        path: location.pathname,
+        sid: window.state?.storeId,
+        b1Pack: window.state?.slots?.find(s => Number(s.boxNumber) === 1)?.packNumber || null,
+        rev: window.state?.serverRevision,
+        hasConf: typeof window.confirmEndShift === 'function'
+      })`).catch(() => ({}));
+      scBox1PendingReloaded = Boolean(
+        !scBox1PostDiag.stale &&
+        scBox1PostDiag.path?.startsWith('/app') &&
+        scBox1PostDiag.sid === scCntSid &&
+        scBox1PostDiag.b1Pack === '149582' &&
+        scBox1PostDiag.hasConf
+      );
       if (scBox1PendingReloaded) break;
       await sleep(250);
     }
-    assert.equal(scBox1PendingReloaded, true, 'SC Box 1 pending pack survived reload before activate');
+    assert.equal(scBox1PendingReloaded, true, `SC Box 1 pending pack survived reload before activate (pre=${JSON.stringify(preReloadDiag13b)}, post=${JSON.stringify(scBox1PostDiag)})`);
 
     await evalJs(`(() => {
       document.querySelector('.btn-card-activate[data-box="1"]')?.click();
@@ -2016,12 +2039,14 @@ async function runBrowserAndServerSuite() {
 
     const scEndShiftActions = await evalJs(`(() => {
       const inp = document.getElementById('barcodeInput');
-      // Scan Box 1 at #021 (past halfway -> 001->021 = 20 sold = $200)
+      // Scan Box 1 at #021 (past halfway -> 001->021 = 20 sold = $200; confirm >50% guard rail)
       inp.value = '1689-149582-6-021';
       inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      // Scan Box 3 at #029 -> MUST NOT rewrite startTicket to 29 or set isCountdown=true
+      if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
+      // Scan Box 3 at #029 -> MUST NOT rewrite startTicket to 29 or set isCountdown=true (confirm >50% guard rail)
       inp.value = '1684-345553-2-029';
       inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
       // Box 2 Sold Out (becomes EMPTY on rack) -> Undo (ACTIVE) -> Sold Out
       document.querySelector('.box-card[data-box="2"]')?.click();
       document.getElementById('btnEsrMarkSoldOut')?.click();
@@ -2086,11 +2111,11 @@ async function runBrowserAndServerSuite() {
         drTickets: dr.dayTotal?.ticketsSold, drAmt: dr.dayTotal?.amount
       };
     })()`);
-    // Box 1: 20*$10=$200, Box 2: 8*$20=$160, Box 3: 29*$10=$290 -> Total 57 tickets = $650
-    assert.equal(scFinalReports.srTickets, 57, 'SC Shift Report total tickets = 20 + 8 + 29 = 57');
-    assert.equal(scFinalReports.srAmt, 650, 'SC Shift Report total sales = $200 + $160 + $290 = $650');
-    assert.equal(scFinalReports.drTickets, 57, 'SC Day Report matches Shift Report (57 tickets)');
-    assert.equal(scFinalReports.drAmt, 650, 'SC Day Report matches Shift Report ($650)');
+    // Box 1: 20*$10=$200, Box 2: 7*$20=$140, Box 3: 29*$10=$290 -> Total 56 tickets = $630
+    assert.equal(scFinalReports.srTickets, 56, 'SC Shift Report total tickets = 20 + 7 + 29 = 56');
+    assert.equal(scFinalReports.srAmt, 630, 'SC Shift Report total sales = $200 + $140 + $290 = $630');
+    assert.equal(scFinalReports.drTickets, 56, 'SC Day Report matches Shift Report (56 tickets)');
+    assert.equal(scFinalReports.drAmt, 630, 'SC Day Report matches Shift Report ($630)');
     console.log('✓ Scenario 13b SC real-login E2E passed (suffix-less scan count-up + checkDigit=6, 001->021=20, #029 safe, Sold Out + Undo, Shift & Day match)');
 
     // Scenario 14: Pre-End-Shift active box modal (#boxAdjustModal) has Sold Out button across tabs, Undo reverses cleanly, hidden on In-Stock modal, and counts once in reports
@@ -2202,7 +2227,7 @@ async function runBrowserAndServerSuite() {
     assert.equal(s14Check.cardB4AfterSo, false, 'Sold-out Box 4 disappears from active rack cards');
     assert.equal(s14Check.soListCount1, 1);
     assert.equal(s14Check.soListClose1, 30);
-    assert.equal(s14Check.soListTickets1, 8, 'SC 30-pack open 023 marked Sold Out before Get Report = 8 tickets');
+    assert.equal(s14Check.soListTickets1, 7, 'SC 30-pack open 023 marked Sold Out before Get Report = 7 tickets');
     assert.equal(s14Check.b4UndoStatus, 'ACTIVE', 'Undo restores Box 4 ACTIVE on rack');
     assert.equal(s14Check.b4UndoPack, '776655');
     assert.equal(s14Check.b4UndoIsSoldOut, false);
@@ -2212,7 +2237,7 @@ async function runBrowserAndServerSuite() {
     assert.equal(s14Check.b4FinalPack, null);
     assert.equal(s14Check.cardB4Final, false);
     assert.equal(s14Check.soListCountFinal, 1);
-    assert.equal(s14Check.soListFinalTickets, 8);
+    assert.equal(s14Check.soListFinalTickets, 7);
 
     // Enter End Shift scan mode, then click Get Report to complete Shift 2 with Box 4 already sold out & cleared to EMPTY
     await evalJs(`(() => { document.getElementById('mainShiftActionBtn')?.click(); })()`);
@@ -2247,12 +2272,12 @@ async function runBrowserAndServerSuite() {
       };
     })()`);
     assert.equal(s14Reports.srB4Rows.length, 1, 'Box 4 appears exactly once in Shift Report');
-    assert.equal(s14Reports.srTickets, 8, 'Scenario 14 Shift Report total tickets = 8');
-    assert.equal(s14Reports.srAmt, 160, 'Scenario 14 Shift Report total sales = $160');
-    assert.equal(s14Reports.drTickets, 65, 'Scenario 14 Day Report cumulative = 57 + 8 = 65 tickets');
-    assert.equal(s14Reports.drAmt, 810, 'Scenario 14 Day Report cumulative = $650 + $160 = $810');
+    assert.equal(s14Reports.srTickets, 7, 'Scenario 14 Shift Report total tickets = 7');
+    assert.equal(s14Reports.srAmt, 140, 'Scenario 14 Shift Report total sales = $140');
+    assert.equal(s14Reports.drTickets, 63, 'Scenario 14 Day Report cumulative = 56 + 7 = 63 tickets');
+    assert.equal(s14Reports.drAmt, 770, 'Scenario 14 Day Report cumulative = $630 + $140 = $770');
     assert.equal(s14Reports.editBtnVisible, true, 'Edit Report button visible directly on Shift Report toolbar for STORE_USER owner');
-    assert.equal(s14Reports.repTotalTextBefore, 'Total $160.00');
+    assert.equal(s14Reports.repTotalTextBefore, 'Total $140.00');
 
     // Manual edit right from Shift Report toolbar (#btnShiftRepCorrect) — all fields editable & no PIN input
     const s14ManualEdit = await evalJs(`(() => {
@@ -2328,20 +2353,20 @@ async function runBrowserAndServerSuite() {
     );
     assert.equal(s14ManualEdit.srTickets, 5);
     assert.equal(s14ManualEdit.srAmt, 125);
-    assert.equal(s14ManualEdit.drTickets, 62, 'Day Report synced after Shift Report correction (57 + 5)');
-    assert.equal(s14ManualEdit.drAmt, 775, 'Day Report synced after Shift Report correction ($650 + $125)');
+    assert.equal(s14ManualEdit.drTickets, 61, 'Day Report synced after Shift Report correction (56 + 5)');
+    assert.equal(s14ManualEdit.drAmt, 755, 'Day Report synced after Shift Report correction ($630 + $125)');
     assert.equal(s14ManualEdit.corrCount, 1);
     assert.equal(s14ManualEdit.auditHasCorr, true);
     console.log('✓ Scenario 14 pre-End-Shift Sold Out (empty slot + Undo) & full editable Shift Report (no PIN) E2E passed');
 
-    // Scenario 15 (Part 1): Receive Book & In-Stock -> Box activation defaults opening position to 001 (1, never 0); #021 -> 20 sold, Sold Out -> 30 sold
+    // Scenario 15 (Part 1): Receive Book & In-Stock -> Box activation defaults opening position to 000 (0, never 1); #021 -> 21 sold, Sold Out -> 30 sold
     const rbDefaultPos = await evalJs(`(() => {
       window.openReceiveBookModernModal?.();
       const val = document.getElementById('rbPosInput')?.value || '';
       document.getElementById('rbCancelBtn')?.click();
       return val;
     })()`);
-    assert.equal(rbDefaultPos, '001', 'Receive Book defaults new pack opening position to 001 (never 000)');
+    assert.equal(rbDefaultPos, '000', 'Receive Book defaults new pack opening position to 000 (never 001)');
 
     await evalJs(`(() => {
       document.getElementById('navSellCounter')?.click();
@@ -2389,15 +2414,15 @@ async function runBrowserAndServerSuite() {
     assert.equal(s15Assign.modalClosed, true, 'In-Stock Move-to-Box modal closed after assigning Box 6');
     assert.equal(s15Assign.status, 'ACTIVE');
     assert.equal(s15Assign.packNumber, '149599');
-    assert.equal(s15Assign.startTicket, 1, 'In-Stock legacy 0/000 item assigned to Box 6 starts at ticket 1 (never 0)');
-    assert.equal(s15Assign.currentTicket, 1);
+    assert.equal(s15Assign.startTicket, 0, 'In-Stock 0/000 item assigned to Box 6 starts at ticket 0 (never 1)');
+    assert.equal(s15Assign.currentTicket, 0);
 
     const drBeforeS15 = await evalJs(`(() => {
       const dr = window.getScreenDayReportData(window.state, { showEmptyBoxes: false });
       return { tickets: dr.dayTotal?.ticketsSold || 0, amount: dr.dayTotal?.amount || 0 };
     })()`);
 
-    // Enter End Shift scan mode & scan close #021 on Box 6 -> 20 sold ($200), NOT 21 ($210)
+    // Enter End Shift scan mode & scan close #021 on Box 6 -> 21 sold ($210) after confirming >50% guard rail
     await evalJs(`(() => {
       document.getElementById('navSellCounter')?.click();
       document.getElementById('mainShiftActionBtn')?.click();
@@ -2405,6 +2430,7 @@ async function runBrowserAndServerSuite() {
       inp.focus();
       inp.value = '1689-149599-6-021';
       inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      if (document.getElementById('largeJumpConfirmModal')?.open) document.getElementById('btnConfirmLargeJump')?.click();
     })()`);
     await sleep(300);
 
@@ -2425,15 +2451,15 @@ async function runBrowserAndServerSuite() {
         drDeltaAmt: (dr.dayTotal?.amount || 0) - ${drBeforeS15.amount}
       };
     })()`);
-    assert.equal(s15After21.b6Start, 1);
+    assert.equal(s15After21.b6Start, 0);
     assert.equal(s15After21.b6Curr, 21);
-    assert.equal(s15After21.b6Sold, 20, 'Box 6 close #021 from 001-start = 20 sold (NOT 21)');
-    assert.equal(s15After21.srOpen, 1);
+    assert.equal(s15After21.b6Sold, 21, 'Box 6 close #021 from 000-start = 21 sold');
+    assert.equal(s15After21.srOpen, 0);
     assert.equal(s15After21.srClose, 21);
-    assert.equal(s15After21.srSold, 20);
-    assert.equal(s15After21.srAmt, 200);
-    assert.equal(s15After21.drDeltaTickets, 20);
-    assert.equal(s15After21.drDeltaAmt, 200);
+    assert.equal(s15After21.srSold, 21);
+    assert.equal(s15After21.srAmt, 210);
+    assert.equal(s15After21.drDeltaTickets, 21);
+    assert.equal(s15After21.drDeltaAmt, 210);
 
     // Mark Box 6 Sold Out via End Shift box popup -> full 30-pack sold = 30 ($300), and Shift + Day Reports match
     const s15SoldOut = await evalJs(`(() => {
@@ -2452,13 +2478,13 @@ async function runBrowserAndServerSuite() {
         drDeltaAmt: (dr.dayTotal?.amount || 0) - ${drBeforeS15.amount}
       };
     })()`);
-    assert.equal(s15SoldOut.soSold, 30, 'Box 6 Sold Out from start=1 on 30-pack = 30 tickets sold');
+    assert.equal(s15SoldOut.soSold, 30, 'Box 6 Sold Out from start=0 on 30-pack = 30 tickets sold');
     assert.equal(s15SoldOut.soClose, 30);
     assert.equal(s15SoldOut.srSold, 30);
     assert.equal(s15SoldOut.srAmt, 300);
     assert.equal(s15SoldOut.drDeltaTickets, 30);
     assert.equal(s15SoldOut.drDeltaAmt, 300);
-    console.log('✓ Scenario 15 (New Pack Start = 001, Receive Book, In-Stock -> Box, #021=20 sold, Sold Out=30) E2E passed');
+    console.log('✓ Scenario 15 (New Pack Start = 000, Receive Book, In-Stock -> Box, #021=21 sold, Sold Out=30) E2E passed');
 
     // Scenario 16 (Part 2): Owner can manually correct a 4-day-old closed day report via Past Days -> View -> #drModalCorrectBtn (survives reload); Cashier cannot see button & gets 403
     await evalJs(`if (typeof window.signOutUser === 'function') window.signOutUser(); else { sessionStorage.clear(); localStorage.clear(); location.href = '/signin'; }`);
@@ -2518,11 +2544,17 @@ async function runBrowserAndServerSuite() {
     await sleep(1600);
 
     const openPastReportResult = await evalJs(`(() => {
+      const errs = [];
+      const onErr = (ev) => errs.push(String(ev.error?.stack || ev.message || ev));
+      window.addEventListener('error', onErr);
       document.getElementById('navHistory')?.click();
       document.getElementById('histBtnPastDaysModal')?.click();
+      window.removeEventListener('error', onErr);
       document.querySelector('#pdFilterTabs [data-range="all"]')?.click();
       const rows = Array.from(document.querySelectorAll('#pdHistoryTableBody tr'));
       const targetRow = rows.find(tr => tr.textContent.includes('PastDayFourTester'));
+      const pastOpenBeforeClick = Boolean(document.getElementById('pastDaysModal')?.open);
+      const hasViewBtn = Boolean(targetRow?.querySelector('.btn-pd-view'));
       targetRow?.querySelector('.btn-pd-view')?.click();
       const modal = document.getElementById('dayReportModal');
       const corrBtn = document.getElementById('drModalCorrectBtn');
@@ -2530,10 +2562,20 @@ async function runBrowserAndServerSuite() {
         modalOpen: Boolean(modal?.open),
         corrBtnVisible: Boolean(corrBtn && getComputedStyle(corrBtn).display !== 'none'),
         headingBefore: document.getElementById('drReportHeadingText')?.textContent?.trim() || '',
-        totalBefore: document.getElementById('drP1TotalTitle')?.textContent?.trim() || ''
+        totalBefore: document.getElementById('drP1TotalTitle')?.textContent?.trim() || '',
+        diag: {
+          errs,
+          sysBanner: document.getElementById('systemLoadErrorBanner')?.textContent || '',
+          hooks: window.__INIT_POS_TEST_HOOKS__?.getStepFlags?.() || null,
+          viewHistDisplay: document.getElementById('viewHistory')?.style?.display || '',
+          pastOpenBeforeClick,
+          hasViewBtn,
+          rowTexts: rows.map(r => r.textContent.replace(/\\s+/g, ' ').trim()),
+          histIds: (window.state?.shiftHistory || []).map(h => h.id || h.shiftNumber)
+        }
       };
     })()`);
-    assert.equal(openPastReportResult.modalOpen, true, 'Past Day Report modal opened for 4-day-old shift');
+    assert.equal(openPastReportResult.modalOpen, true, `Past Day Report modal opened for 4-day-old shift (res=${JSON.stringify(openPastReportResult)})`);
     assert.equal(openPastReportResult.corrBtnVisible, true, '#drModalCorrectBtn visible for Owner on past day report');
     assert.ok(openPastReportResult.totalBefore.includes('50.00'), `Past report before correction shows $50.00 (got ${openPastReportResult.totalBefore})`);
 

@@ -217,14 +217,14 @@ const SC_BARCODES_12 = [
   '16842100020259',                         // 2: continuous #1684 (#025)
   '1714-210003-2-002',                      // 3: dashed #1714
   '16892100040281',                         // 4: continuous #1689 (#028)
-  '1688-210005-0-003',                      // 5: dashed #1688
-  '16762100060450',                         // 6: continuous #1676 (#045)
-  '1677-210007-4-004',                      // 7: dashed #1677
+  '1703-210005-2-003',                      // 5: dashed #1703 (non-repriced, known packSize 30)
+  '16732100064035',                         // 6: continuous #1673 (#035, non-repriced, known packSize 60)
+  '1685-210007-6-004',                      // 7: dashed #1685 (non-repriced, known packSize 300)
   '17022100080555',                         // 8: continuous #1702 (#055)
-  '1646-210009-2-005',                      // 9: dashed #1646
+  '1712-210009-0-005',                      // 9: dashed #1712 (non-repriced, known packSize 60)
   '16702100101200',                         // 10: continuous #1670 (#120)
-  '1705 - 210012 - 7 - 045 (105) --- 0001', // 11: >36-char formatted SC
-  '17082100130555'                          // 12: continuous #1708 (#055)
+  '17082100130555',                         // 11: continuous #1708 (#055)
+  '1705 - 210012 - 7 - 045 (105) --- 0001'  // 12: >36-char formatted SC (left untouched; 45+105+1=151 opens mismatch prompt)
 ];
 
 const findings = [];
@@ -758,11 +758,11 @@ async function runSuite() {
         nameVal: document.getElementById('setBoxGameNameInput')?.value || ''
       };
     })()`);
-    const expectedFirst11Sc = ['210012', '210010', '210009', '210008', '210007', '210006', '210005', '210004', '210003', '210002', '210001'];
+    const expectedFirst11Sc = ['210013', '210010', '210009', '210008', '210007', '210006', '210005', '210004', '210003', '210002', '210001'];
     recordCheck(
       sc12Res.stockCount === 11 &&
       sc12Res.tixOpen &&
-      sc12Res.modalPack.startsWith('210013') &&
+      sc12Res.modalPack.startsWith('210012') &&
       JSON.stringify(sc12Res.stockPacksNewestFirst) === JSON.stringify(expectedFirst11Sc),
       `SC 12-scan burst (dashed + continuous + >36-char formatted) saves first 11 6-digit SC packs in order & leaves 12th open`,
       JSON.stringify(sc12Res)
@@ -817,31 +817,21 @@ async function runSuite() {
     await sc.evalJs(`document.getElementById('btnCancelTicketDetails')?.click()`);
     await sleep(150);
 
-    // 2C: SC Ambiguity Choice Modal Decision -> holds next scan until user clicks candidate ticket button
-    await sc.scanBurst('17050029211015', { charDelayMs: 14, sendEnter: true }); // ambiguous #015 / #101
+    // 2C: SC continuous barcode resolves directly without #scTicketChoiceModal and next scan confirms REVIEW modal cleanly
+    await sc.scanBurst('17050029211015', { charDelayMs: 14, sendEnter: true }); // resolves directly without choice popup
     await sleep(200);
     await sc.scanBurst('16892100770281', { charDelayMs: 14, sendEnter: true });
-    await sleep(200);
-    const scChoiceHeld = await sc.evalJs(`({
-      choiceOpen: Boolean(document.getElementById('scTicketChoiceModal')?.open),
-      waiting: document.getElementById('heldScanWaitingBanner')?.textContent || ''
-    })`);
-    recordCheck(
-      scChoiceHeld.choiceOpen && /1 scan waiting/i.test(scChoiceHeld.waiting),
-      `SC Ambiguity Decision (#scTicketChoiceModal) holds next scan with "1 scan waiting"`,
-      JSON.stringify(scChoiceHeld)
-    );
-    await sc.evalJs(`document.querySelector('#scTicketChoiceButtons button[data-sc-ticket-choice="015"]')?.click()`);
-    await sleep(300);
-    const scChoiceReplayed = await sc.evalJs(`({
+    await sleep(250);
+    const scDirectResolved = await sc.evalJs(`({
+      hasChoiceDlg: Boolean(document.getElementById('scTicketChoiceModal')),
       stockHas002921: (window.getState?.()?.inStockInventory || []).some(p => p.packNumber === '002921'),
       tixOpen: Boolean(document.getElementById('setTicketDetailsModal')?.open),
       modalPack: document.getElementById('setTicketMetaPackNum')?.textContent?.trim() || ''
     })`);
     recordCheck(
-      scChoiceReplayed.stockHas002921 && scChoiceReplayed.tixOpen && scChoiceReplayed.modalPack.startsWith('210077'),
-      `SC Ambiguity choice replays queued 210077 cleanly after saving 002921`,
-      JSON.stringify(scChoiceReplayed)
+      !scDirectResolved.hasChoiceDlg && scDirectResolved.stockHas002921 && scDirectResolved.tixOpen && scDirectResolved.modalPack.startsWith('210077'),
+      `SC continuous 17050029211015 skips removed choice modal and confirms cleanly before 210077`,
+      JSON.stringify(scDirectResolved)
     );
     await sc.evalJs(`document.getElementById('btnCancelTicketDetails')?.click()`);
     await sleep(200);

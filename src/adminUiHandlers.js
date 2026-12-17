@@ -34,7 +34,7 @@ import {
   suspendStoreWithReason,
   reapproveSuspendedStore
 } from './adminStoreSync.js';
-import { normalizeLotteryJurisdiction } from './scel.js';
+import { DEFAULT_FIRST_TICKET_NUMBER } from './scel.js';
 import {
   getLotteryEngine,
   parseStrictJurisdictionCode,
@@ -47,8 +47,8 @@ import { getStoresList, saveStoresList } from './data.js';
 
 // States & ticket formats managed in the admin "States & Formats" tab (server: /api/admin/lottery-states)
 let cachedLotteryStates = [
-  { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', isActive: true },
-  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', isActive: true }
+  { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true },
+  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true }
 ];
 
 const STATE_PREVIEW_DEFAULT_SAMPLES = Object.freeze({

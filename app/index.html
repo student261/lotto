@@ -1309,16 +1309,21 @@
     }
 
     .shift-status-pill-badge.shift-closed {
-      background: #f1f5f9 !important;
-      border-color: #cbd5e1 !important;
+      background: #e2e8f0 !important;
+      border: 2px solid #64748b !important;
+      box-shadow: none !important;
     }
 
     .shift-status-pill-badge.shift-closed .shift-pill-title {
-      color: #475569 !important;
+      color: #0f172a !important;
+    }
+
+    .shift-status-pill-badge.shift-closed .shift-pill-sub {
+      color: #1e293b !important;
     }
 
     .shift-status-pill-badge.shift-closed .shift-pill-green-dot {
-      background: #94a3b8 !important;
+      background: #64748b !important;
       box-shadow: none !important;
     }
 
@@ -6822,6 +6827,16 @@
           </div>
         </div>
 
+        <!-- SC-Only Bracket Pack Size Confirmation / Mismatch Chooser -->
+        <div id="scPackSizePromptBox" style="display:none; background:#fffbeb; border:1.5px solid #f59e0b; border-radius:10px; padding:10px 12px; margin-bottom:10px;">
+          <div id="scPackSizePromptText" style="font-size:0.9rem; font-weight:700; color:#78350f; margin-bottom:8px;">This pack has 60 tickets. Correct?</div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <button type="button" id="btnScPackPromptSaved" style="display:none; background:#2563eb; color:#ffffff; border:none; padding:6px 14px; border-radius:7px; font-weight:700; cursor:pointer;">Use saved</button>
+            <button type="button" id="btnScPackPromptYes" style="background:#16a34a; color:#ffffff; border:none; padding:6px 14px; border-radius:7px; font-weight:700; cursor:pointer;">Yes</button>
+            <button type="button" id="btnScPackPromptChange" style="background:#ffffff; color:#334155; border:1px solid #cbd5e1; padding:6px 14px; border-radius:7px; font-weight:700; cursor:pointer;">Change</button>
+          </div>
+        </div>
+
         <!-- Tickets in this pack & Pack value: 2-Column Row -->
         <div class="set-ticket-columns-row">
           <div class="set-ticket-col">
@@ -7230,6 +7245,40 @@
         <button type="button" class="btn btn-secondary" id="btnGoToUpdateInventory" style="font-weight: 700;">
           📦 Open Stock Intake
         </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: South Carolina Pack Size Mismatch Chooser (SC-Only) -->
+  <dialog id="scPackSizeConflictModal"
+    style="width: 460px; max-width: 95vw; border-radius: 12px; border: 2px solid #f59e0b; padding: 0; overflow: hidden; background: #ffffff; box-shadow: 0 20px 40px rgba(0,0,0,0.45);">
+    <div style="background: #f59e0b; color: #0f172a; padding: 12px 16px; font-weight: 800; font-size: 1rem; display: flex; align-items: center; justify-content: space-between;">
+      <span>South Carolina Pack Size Check</span>
+      <button type="button" class="modal-close-btn" id="closeScPackConflictBtn" style="color:#0f172a;">&times;</button>
+    </div>
+    <div style="padding: 20px; text-align: center;">
+      <p id="scPackSizeConflictMsg" style="color: #0f172a; font-weight: 700; font-size: 0.96rem; margin-bottom: 18px;"></p>
+      <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;">
+        <button type="button" class="btn btn-primary" id="btnScConflictKeepSaved" style="font-weight: 700;">Use saved</button>
+        <button type="button" class="btn btn-secondary" id="btnScConflictUseBracket" style="font-weight: 700; background:#16a34a; color:#ffffff; border-color:#16a34a;">Use barcode</button>
+        <button type="button" class="btn btn-secondary" id="btnScConflictCancel" style="font-weight: 700;">Cancel</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: Large Shift Jump Confirmation (Guard Rail) -->
+  <dialog id="largeJumpConfirmModal"
+    style="width: 460px; max-width: 95vw; border-radius: 12px; border: 2px solid #f59e0b; padding: 0; overflow: hidden; background: #ffffff; box-shadow: 0 20px 40px rgba(0,0,0,0.45);">
+    <div style="background: #f59e0b; color: #0f172a; padding: 12px 16px; font-weight: 800; font-size: 1rem; display: flex; align-items: center; justify-content: space-between;">
+      <span>Confirm Large Jump</span>
+      <button type="button" class="modal-close-btn" id="closeLargeJumpModalBtn" style="color:#0f172a;">&times;</button>
+    </div>
+    <div style="padding: 20px; text-align: center;">
+      <div id="largeJumpConfirmTitle" style="font-weight: 800; font-size: 1.02rem; color: #0f172a; margin-bottom: 8px;"></div>
+      <p id="largeJumpConfirmMsg" style="color: #334155; font-weight: 600; font-size: 0.94rem; margin-bottom: 18px;"></p>
+      <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;">
+        <button type="button" class="btn btn-primary" id="btnConfirmLargeJump" style="font-weight: 700;">Yes, confirm</button>
+        <button type="button" class="btn btn-secondary" id="btnCancelLargeJump" style="font-weight: 700;">Cancel</button>
       </div>
     </div>
   </dialog>
@@ -9883,23 +9932,6 @@
             Add to inventory
           </button>
         </div>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- MODAL: SC Ambiguous Ticket Position Selector -->
-  <dialog id="scTicketChoiceModal" class="modal-ticket-details" style="max-width:420px;border-radius:16px;padding:0;border:1px solid #cbd5e1;">
-    <div style="padding:20px 22px;">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:8px;">
-        <h3 style="margin:0;font-size:1.05rem;font-weight:700;color:#0f172a;">Which ticket number is on the ticket?</h3>
-        <button type="button" id="closeScTicketChoiceBtn" aria-label="Close" style="background:none;border:none;font-size:1.3rem;cursor:pointer;color:#64748b;line-height:1;">&times;</button>
-      </div>
-      <p id="scTicketChoiceSubtitle" style="margin:0 0 14px;font-size:0.86rem;color:#475569;">
-        Tap the 3-digit ticket number printed on the ticket:
-      </p>
-      <div id="scTicketChoiceButtons" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;"></div>
-      <div style="display:flex;justify-content:flex-end;">
-        <button type="button" class="btn" id="btnCancelScTicketChoice" style="padding:8px 16px;">Cancel</button>
       </div>
     </div>
   </dialog>

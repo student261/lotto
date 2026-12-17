@@ -3,8 +3,8 @@
 // Exact Match to User-Provided Reference Designs
 // =============================================================
 
-import { toTitleCaseGameName, calculateSlotSoldTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateExpectedDrawerCash, isBoxActive, isBoxSoldOut, isStrictPackCollision } from './data.js';
-import { deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
+import { toTitleCaseGameName, calculateExpectedDrawerCash, resolveHistoricalShiftTotals } from './data.js';
+import { getScreenDayReportData } from './dayReportData.js';
 import { sfx } from './audio.js';
 import { getAuthHeaders } from './dbSync.js';
 
@@ -50,103 +50,22 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   const modal = document.getElementById('daySettlementModal');
   if (!modal) return;
 
-  // 1. Calculate live totals from slots or fallback to reference data
-  let totalSales = 0;
-  let totalTickets = 0;
-  let gamesToRender = [];
-
-  const activeSoldSlots = (state?.slots || []).filter(s => s && isBoxActive(s));
-
-  activeSoldSlots.forEach(s => {
-    const isEndShiftOrClosed = state?.shiftStatus === 'SCANNING_END_SHIFT' || state?.shiftStatus === 'SHIFT_ENDED';
-    if (isEndShiftOrClosed && !s.scannedInEndShift && !(s.ticketsSold > 0)) return;
-    if (s.declaredOutThere || s.endShiftResolution === 'CARRY_FORWARD') return;
-    const sold = calculateSlotSoldTickets(s);
-    if (sold <= 0 && !(s.scannedBarcodes && s.scannedBarcodes.length > 0)) return;
-    const price = Number(s.price) || 1;
-    const amt = sold * price;
-    const start = s.startTicket !== undefined ? s.startTicket : 0;
-    const current = s.currentTicket !== undefined ? s.currentTicket : start;
-    totalTickets += sold;
-    totalSales += amt;
-    gamesToRender.push({
-      box: s.boxNumber,
-      name: toTitleCaseGameName(s.gameName),
-      isSoldOut: false,
-      price,
-      start: String(start).padStart(3, '0'),
-      close: String(current).padStart(3, '0'),
-      sold,
-      amount: amt
-    });
-  });
-
-  const isDailyMode = state?.settings?.operationMode !== 'SHIFTS';
-  const nowDate = new Date();
-  const isSameToday = (dStr) => {
-    if (!dStr) return false;
-    const d = new Date(dStr);
-    return d.getFullYear() === nowDate.getFullYear() &&
-      d.getMonth() === nowDate.getMonth() &&
-      d.getDate() === nowDate.getDate();
-  };
-  const todaySoldOutsRaw = [];
-  if (isDailyMode) {
-    (state?.shiftHistory || [])
-      .filter(h => isSameToday(h.endedAt || h.startedAt))
-      .forEach(h => (h.soldOutSnapshot || []).forEach(so => todaySoldOutsRaw.push(so)));
-  }
-  (state?.soldOutThisShift || []).forEach(so => todaySoldOutsRaw.push(so));
-  const engineCtx = {
-    customGames: state?.customGames,
-    jurisdiction: state?.lotteryJurisdiction,
-    storeId: state?.storeId,
-    storesList: state?.storesList || []
-  };
-  const todaySoldOuts = deduplicateSoldOutRecords(todaySoldOutsRaw, { includeReturns: false, ...engineCtx });
-  todaySoldOuts.forEach(sp => {
-    const sold = calculateSoldOutRecordTickets(sp);
-    if (sold <= 0 && !isTrueSoldOutRecord(sp)) return;
-    const price = Number(sp.price) || 1;
-    const amt = calculateSoldOutRecordSalesAmount(sp);
-    const start = sp.startTicket !== undefined ? sp.startTicket : 0;
-    const close = sp.closeTicket !== undefined ? sp.closeTicket : (sp.packSize || 0);
-    totalTickets += sold;
-    totalSales += amt;
-    gamesToRender.push({
-      box: sp.boxNumber || '-',
-      name: toTitleCaseGameName(sp.gameName),
-      isSoldOut: true,
-      price,
-      start: String(start).padStart(3, '0'),
-      close: String(close).padStart(3, '0'),
-      sold,
-      amount: amt
-    });
-  });
-
-  (state?.slots || []).forEach(s => {
-    if (!isBoxSoldOut(s) || s.carriedOverSoldOut) return;
-    const alreadyInList = todaySoldOuts.some(sp => isSameSoldOutPackForBoxReport(sp, s, engineCtx));
-    if (alreadyInList) return;
-    const sold = calculateReportSlotSoldTickets(s);
-    const price = Number(s.price) || 1;
-    const amt = sold * price;
-    const start = s.startTicket !== undefined ? s.startTicket : 0;
-    const close = s.currentTicket !== undefined ? s.currentTicket : 0;
-    totalTickets += sold;
-    totalSales += amt;
-    gamesToRender.push({
-      box: s.boxNumber || '-',
-      name: toTitleCaseGameName(s.gameName),
-      isSoldOut: true,
-      price,
-      start: String(start).padStart(3, '0'),
-      close: String(close).padStart(3, '0'),
-      sold,
-      amount: amt
-    });
-  });
+  // 1. Derive live totals from shared Day Report engine (includes active, sold-out, Full Book Sales, and authorized corrections)
+  const dayData = getScreenDayReportData(state || {}, { showEmptyBoxes: false });
+  const totalSales = Number(dayData?.totalInstantSales ?? dayData?.totalScratcherSales ?? 0);
+  const totalTickets = Number(dayData?.totalTickets ?? 0);
+  const gamesToRender = (dayData?.boxes || [])
+    .filter(b => b && !b.isEmpty && !b.isCarriedSoldOut && (Number(b.sold || 0) > 0 || b.isSoldOut))
+    .map(b => ({
+      box: b.box ?? '—',
+      name: toTitleCaseGameName(b.gameName || b.game || b.name),
+      isSoldOut: Boolean(b.isSoldOut),
+      price: Number(b.price) || 1,
+      start: String(b.open ?? '000').padStart(3, '0'),
+      close: String(b.close ?? '000').padStart(3, '0'),
+      sold: Number(b.ticketsSold ?? b.sold ?? 0),
+      amount: Number(b.amount ?? b.total ?? 0)
+    }));
 
   // 2. Populate 4 KPI cards
   const kpiDay = document.getElementById('dsKpiDay');

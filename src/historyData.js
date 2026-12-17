@@ -1,7 +1,7 @@
 // History & Past Days Screen Data Model & Reconciler
 // Matches LottoTrack Reference UI Specification
 
-import { isSameBusinessDay } from './dayReportData.js';
+import { isSameBusinessDay, getCorrectionsForDate } from './dayReportData.js';
 import {
   calculateSlotSoldTickets,
   calculateSoldOutRecordTickets,
@@ -12,6 +12,7 @@ import {
   isBoxSoldOut,
   isBoxEmpty,
   getDispenserBoxCounts,
+  isPackNumberMatch,
   isStrictPackCollision
 } from './data.js';
 import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
@@ -365,12 +366,29 @@ function buildCurrentClosedShiftRecord(state) {
 
   let totalSold = 0;
   let totalRevenue = 0;
+  const corrsToday = getCorrectionsForDate(state, state.shiftEndedAt || state.shiftStartedAt || new Date());
+  const findShiftCorr = (boxNum, packNum, isFbs = false) => corrsToday.find(c => {
+    const cFbs = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
+    if (isFbs || cFbs) return isFbs && cFbs && (!packNum || !c.packNumber || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber));
+    if (Number(c.boxNumber ?? c.box) !== Number(boxNum)) return false;
+    return (!c.origPackNumber && !c.packNumber) || !packNum || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber) || isPackNumberMatch(packNum, c.newPackNumber || c.packNumber);
+  }) || null;
+
   slots.forEach(s => {
     if (isBoxActive(s)) {
-      const isCountable = Boolean(s.scannedInEndShift) || (s.ticketsSold !== undefined && s.ticketsSold > 0);
-      const sold = isCountable ? calculateSlotSoldTickets(s, null, null, { ...eng, jurisdiction: jur, storeId: state.storeId }) : 0;
-      totalSold += sold;
-      totalRevenue += sold * (Number(s.price) || 0);
+      if (s.declaredOutThere || s.endShiftResolution === 'CARRY_FORWARD') return;
+      const corr = findShiftCorr(s.boxNumber, s.packNumber, false);
+      if (corr) {
+        const cSold = Number(corr.newSold ?? 0);
+        const cAmt = Number(corr.newAmount ?? (cSold * (Number(corr.newPrice ?? s.price) || 0)));
+        totalSold += cSold;
+        totalRevenue += cAmt;
+      } else {
+        const isCountable = Boolean(s.scannedInEndShift) || (s.ticketsSold !== undefined && s.ticketsSold > 0);
+        const sold = isCountable ? calculateSlotSoldTickets(s, null, null, { ...eng, jurisdiction: jur, storeId: state.storeId }) : 0;
+        totalSold += sold;
+        totalRevenue += sold * (Number(s.price) || 0);
+      }
     }
   });
 
@@ -382,10 +400,16 @@ function buildCurrentClosedShiftRecord(state) {
     storesList: state.storesList || []
   });
   dedupedSoldOut.forEach(so => {
-    const sold = calculateSoldOutRecordTickets(so);
-    const amt = calculateSoldOutRecordSalesAmount(so);
-    totalSold += sold;
-    totalRevenue += amt;
+    const corr = findShiftCorr(so.isFullBookSale ? '—' : so.boxNumber, so.packNumber, Boolean(so.isFullBookSale));
+    if (corr) {
+      totalSold += Number(corr.newSold ?? 0);
+      totalRevenue += Number(corr.newAmount ?? 0);
+    } else {
+      const sold = calculateSoldOutRecordTickets(so, { ...eng, jurisdiction: jur, storeId: state.storeId });
+      const amt = calculateSoldOutRecordSalesAmount(so, { ...eng, jurisdiction: jur, storeId: state.storeId });
+      totalSold += sold;
+      totalRevenue += amt;
+    }
   });
 
   slots.forEach(s => {
@@ -399,9 +423,15 @@ function buildCurrentClosedShiftRecord(state) {
       })
     );
     if (!alreadyListed) {
-      const sold = calculateReportSlotSoldTickets(s);
-      totalSold += sold;
-      totalRevenue += sold * (Number(s.price) || 0);
+      const corr = findShiftCorr(s.boxNumber, s.packNumber, false);
+      if (corr) {
+        totalSold += Number(corr.newSold ?? 0);
+        totalRevenue += Number(corr.newAmount ?? 0);
+      } else {
+        const sold = calculateReportSlotSoldTickets(s, { ...eng, jurisdiction: jur, storeId: state.storeId });
+        totalSold += sold;
+        totalRevenue += sold * (Number(s.price) || 0);
+      }
     }
   });
 
@@ -435,8 +465,8 @@ function buildCurrentClosedShiftRecord(state) {
     inStockSafeCount: Array.isArray(state.inStockInventory) ? state.inStockInventory.length : 0,
     removedCount: Array.isArray(state.partialTakeOuts) ? state.partialTakeOuts.length : 0,
     emptySlotsCount: getDispenserBoxCounts(state, state.storeId, state.storesList || []).empty,
-    slotsSnapshot: JSON.parse(JSON.stringify(slots.map(s => (isBoxSoldOut(s) && !s.carriedOverSoldOut) ? { ...s, ticketsSold: calculateReportSlotSoldTickets(s) } : s))),
-    soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut.map(so => ({ ...so, ticketsSold: calculateSoldOutRecordTickets(so), salesAmount: calculateSoldOutRecordSalesAmount(so) })))),
+    slotsSnapshot: JSON.parse(JSON.stringify(slots.map(s => (isBoxSoldOut(s) && !s.carriedOverSoldOut) ? { ...s, ticketsSold: calculateReportSlotSoldTickets(s, { ...eng, jurisdiction: jur, storeId: state.storeId }) } : s))),
+    soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut.map(so => ({ ...so, ticketsSold: calculateSoldOutRecordTickets(so, { ...eng, jurisdiction: jur, storeId: state.storeId }), salesAmount: calculateSoldOutRecordSalesAmount(so, { ...eng, jurisdiction: jur, storeId: state.storeId }) })))),
     storeName: state.storeName || '',
     storeAddress: state.storeAddress || '',
     storeId: state.storeId || null,
@@ -494,7 +524,7 @@ export function getHistoryScreenData(state) {
     const { tickets, sales } = resolveHistoricalShiftTotals(h);
 
     return {
-      id: h.id || `live_shift_${shiftNum}`,
+      id: h.id || `live_shift_${shiftNum}_${h.endedAt || h.startedAt || i}`,
       shift: `#${shiftNum}`,
       shiftNumber: shiftNum,
       date: dateStr,
