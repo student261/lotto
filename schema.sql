@@ -41,8 +41,11 @@ CREATE TABLE IF NOT EXISTS `daily_reports` (
   `total_sales` DECIMAL(10, 2) DEFAULT 0.00 COMMENT 'Grand total sales ($)',
   `net_balance` DECIMAL(10, 2) DEFAULT 0.00 COMMENT 'Net cash balance ($)',
   `boxes_data` JSON NULL COMMENT 'Raw snapshot backup',
+  `store_id` VARCHAR(60) NOT NULL DEFAULT 'store_amigo',
+  `client_report_id` VARCHAR(120) NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  INDEX `idx_day_report_date` (`report_date`)
+  INDEX `idx_day_report_date` (`report_date`),
+  UNIQUE KEY `uk_daily_client_report` (`store_id`, `client_report_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------
@@ -53,7 +56,7 @@ CREATE TABLE IF NOT EXISTS `day_box_sales` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `report_id` INT NOT NULL COMMENT 'Parent daily_reports.id',
   `date` VARCHAR(20) NOT NULL COMMENT 'Date of sales (MM/DD/YYYY)',
-  `box_number` INT NOT NULL COMMENT 'Dispenser Box #',
+  `box_number` INT NULL COMMENT 'Dispenser Box # (NULL for Not in box / full book sale)',
   `game_name` VARCHAR(100) NOT NULL COMMENT 'Game Title',
   `pack_number` VARCHAR(50) NOT NULL COMMENT 'Pack #',
   `ticket_price` DECIMAL(6, 2) NOT NULL DEFAULT 1.00 COMMENT 'Price ($)',
@@ -61,6 +64,7 @@ CREATE TABLE IF NOT EXISTS `day_box_sales` (
   `closing_ticket` INT NOT NULL DEFAULT 0 COMMENT 'Closing ticket',
   `tickets_sold` INT NOT NULL DEFAULT 0 COMMENT 'Tickets sold',
   `sales_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0.00 COMMENT 'Sales ($)',
+  `is_full_book_sale` TINYINT(1) NOT NULL DEFAULT 0,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX `idx_day_sales_date` (`date`),
   INDEX `idx_day_sales_box` (`box_number`),
@@ -85,9 +89,12 @@ CREATE TABLE IF NOT EXISTS `shift_reports` (
   `expected_cash` DECIMAL(10, 2) DEFAULT 0.00 COMMENT 'Expected cash ($)',
   `drawer_over_short` DECIMAL(10, 2) DEFAULT 0.00 COMMENT 'Over/Short difference ($)',
   `slots_snapshot` JSON NULL COMMENT 'Raw snapshot backup',
+  `store_id` VARCHAR(60) NOT NULL DEFAULT 'store_amigo',
+  `client_report_id` VARCHAR(120) NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX `idx_shift_date` (`shift_date`),
-  INDEX `idx_shift_num` (`shift_number`)
+  INDEX `idx_shift_num` (`shift_number`),
+  UNIQUE KEY `uk_shift_client_report` (`store_id`, `client_report_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------
@@ -99,14 +106,19 @@ CREATE TABLE IF NOT EXISTS `shift_box_sales` (
   `shift_id` INT NOT NULL COMMENT 'Parent shift_reports.id',
   `shift_number` INT NOT NULL,
   `date` VARCHAR(30) NOT NULL COMMENT 'Date of shift',
-  `box_number` INT NOT NULL COMMENT 'Dispenser Box #',
+  `box_number` INT NULL COMMENT 'Dispenser Box # (NULL for Not in box / full book sale)',
   `game_name` VARCHAR(100) NOT NULL COMMENT 'Game Title',
+  `game_number` VARCHAR(20) NOT NULL DEFAULT '',
   `pack_number` VARCHAR(50) NOT NULL COMMENT 'Pack #',
   `ticket_price` DECIMAL(6, 2) NOT NULL DEFAULT 1.00 COMMENT 'Price ($)',
   `start_ticket` INT NOT NULL DEFAULT 0 COMMENT 'Opening ticket',
   `close_ticket` INT NOT NULL DEFAULT 0 COMMENT 'Closing ticket',
   `tickets_sold` INT NOT NULL DEFAULT 0 COMMENT 'Tickets sold',
   `sales_amount` DECIMAL(10, 2) NOT NULL DEFAULT 0.00 COMMENT 'Sales ($)',
+  `is_countdown` TINYINT(1) NOT NULL DEFAULT 0,
+  `is_sold_out` TINYINT(1) NOT NULL DEFAULT 0,
+  `is_returned` TINYINT(1) NOT NULL DEFAULT 0,
+  `is_full_book_sale` TINYINT(1) NOT NULL DEFAULT 0,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX `idx_shift_sales_date` (`date`),
   INDEX `idx_shift_sales_box` (`box_number`),
@@ -136,8 +148,8 @@ CREATE TABLE IF NOT EXISTS `store_inventory` (
 -- -------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `ticket_scans_log` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
-  `date` VARCHAR(20) NOT NULL COMMENT 'Date of scan',
-  `time` VARCHAR(20) NOT NULL COMMENT 'Time of scan',
+  `date` VARCHAR(20) NOT NULL DEFAULT '' COMMENT 'Date of scan',
+  `time` VARCHAR(20) NOT NULL DEFAULT '' COMMENT 'Time of scan',
   `barcode` VARCHAR(100) NOT NULL,
   `box_number` INT NOT NULL,
   `game_name` VARCHAR(100) NOT NULL,
@@ -145,8 +157,11 @@ CREATE TABLE IF NOT EXISTS `ticket_scans_log` (
   `ticket_number` INT NOT NULL,
   `ticket_price` DECIMAL(6, 2) NOT NULL,
   `cashier` VARCHAR(60) DEFAULT 'master',
+  `shift_number` INT NOT NULL DEFAULT 1,
+  `store_id` VARCHAR(60) NOT NULL DEFAULT 'store_amigo',
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  INDEX `idx_scan_date` (`date`)
+  INDEX `idx_scan_date` (`date`),
+  INDEX `idx_scan_store` (`store_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- -------------------------------------------------------
@@ -523,7 +538,7 @@ CREATE TABLE IF NOT EXISTS `lottery_pack_inventory` (
   `completed_at` TIMESTAMP NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  UNIQUE KEY `uk_physical_game_pack` (`game_id`, `pack_number`),
+  UNIQUE KEY `uk_store_physical_game_pack` (`store_id`, `game_id`, `pack_number`),
   INDEX `idx_lpi_store` (`store_id`),
   INDEX `idx_lpi_status` (`lifecycle_status`),
   INDEX `idx_lpi_game` (`game_id`)
@@ -662,6 +677,44 @@ CREATE TABLE IF NOT EXISTS `admin_audit_logs` (
   `created_at` VARCHAR(40) NOT NULL,
   INDEX `idx_audit_store` (`store_id`),
   INDEX `idx_audit_action` (`action_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- -------------------------------------------------------
+-- 25. PERSISTENT REVOKED ADMIN TOKENS (SCEL Phase 3.3)
+-- -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `revoked_admin_tokens` (
+  `jti` VARCHAR(80) PRIMARY KEY,
+  `token_hash` VARCHAR(64) NOT NULL,
+  `expires_at` TIMESTAMP NOT NULL,
+  `revoked_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_revoked_exp` (`expires_at`),
+  INDEX `idx_token_hash` (`token_hash`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- -------------------------------------------------------
+-- 26. DURABLE POS STATE SNAPSHOTS & RECOVERY BACKUPS
+-- -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `pos_state_backups` (
+  `id` VARCHAR(80) PRIMARY KEY,
+  `store_id` VARCHAR(60) NOT NULL,
+  `backup_reason` VARCHAR(60) NOT NULL DEFAULT 'snapshot',
+  `server_revision` INT NOT NULL DEFAULT 1,
+  `shift_count` INT NOT NULL DEFAULT 0,
+  `active_box_count` INT NOT NULL DEFAULT 0,
+  `inventory_count` INT NOT NULL DEFAULT 0,
+  `state_data` LONGTEXT NOT NULL,
+  `created_by` VARCHAR(80) NULL,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_backup_store_created` (`store_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- -------------------------------------------------------
+-- 27. PERSISTENT PLATFORM STATE SNAPSHOTS (USERS & ADMIN CACHE)
+-- -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `platform_state_kv` (
+  `state_key` VARCHAR(80) PRIMARY KEY,
+  `state_json` LONGTEXT NOT NULL,
+  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 

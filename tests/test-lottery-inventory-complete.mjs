@@ -5,7 +5,14 @@
 // ============================================================================
 
 import { strict as assert } from 'assert';
-import {
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-inv-complete-'));
+process.env.DATA_DIR = tempDataDir;
+
+const {
   resetInventoryForTesting,
   intakeWarehousePack,
   getWarehouseInventory,
@@ -25,7 +32,7 @@ import {
   getGameWiseInventory,
   getDiscrepancyReport,
   getInventoryLedger
-} from '../inventoryService.js';
+} = await import('../inventoryService.js');
 
 let passed = 0;
 let failed = 0;
@@ -552,9 +559,13 @@ async function executeTestSuite() {
   console.log('======================================================================\n');
 
   if (failed > 0) {
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
-executeTestSuite();
+try {
+  await executeTestSuite();
+} finally {
+  fs.rmSync(tempDataDir, { recursive: true, force: true });
+}
 

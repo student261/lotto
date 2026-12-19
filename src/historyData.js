@@ -1,7 +1,21 @@
 // History & Past Days Screen Data Model & Reconciler
 // Matches LottoTrack Reference UI Specification
 
-import { isSameBusinessDay } from './dayReportData.js';
+import { isSameBusinessDay, getCorrectionsForDate } from './dayReportData.js';
+import {
+  calculateSlotSoldTickets,
+  calculateSoldOutRecordTickets,
+  calculateSoldOutRecordSalesAmount,
+  calculateReportSlotSoldTickets,
+  resolveHistoricalShiftTotals,
+  isBoxActive,
+  isBoxSoldOut,
+  isBoxEmpty,
+  getDispenserBoxCounts,
+  isPackNumberMatch,
+  isStrictPackCollision
+} from './data.js';
+import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 
 export const REFERENCE_HISTORY_DAYS = [
   {
@@ -339,8 +353,142 @@ export const REFERENCE_CLOSED_SHIFTS = [
   }
 ];
 
+function buildCurrentClosedShiftRecord(state) {
+  if (!state || state.shiftStatus !== 'SHIFT_ENDED' || state.dataCleared) return null;
+  const slots = Array.isArray(state.slots) ? state.slots : [];
+  const eng = resolveStoreLotteryEngine({
+    customGames: state.customGames,
+    jurisdiction: state.lotteryJurisdiction,
+    storeId: state.storeId,
+    storesList: state.storesList || []
+  });
+  const jur = eng.ok ? eng.jurisdiction : (state.lotteryJurisdiction || null);
+
+  let totalSold = 0;
+  let totalRevenue = 0;
+  const corrsToday = getCorrectionsForDate(state, state.shiftEndedAt || state.shiftStartedAt || new Date());
+  const findShiftCorr = (boxNum, packNum, isFbs = false) => corrsToday.find(c => {
+    const cFbs = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
+    if (isFbs || cFbs) return isFbs && cFbs && (!packNum || !c.packNumber || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber));
+    if (Number(c.boxNumber ?? c.box) !== Number(boxNum)) return false;
+    return (!c.origPackNumber && !c.packNumber) || !packNum || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber) || isPackNumberMatch(packNum, c.newPackNumber || c.packNumber);
+  }) || null;
+
+  slots.forEach(s => {
+    if (isBoxActive(s)) {
+      if (s.declaredOutThere || s.endShiftResolution === 'CARRY_FORWARD') return;
+      const corr = findShiftCorr(s.boxNumber, s.packNumber, false);
+      if (corr) {
+        const cSold = Number(corr.newSold ?? 0);
+        const cAmt = Number(corr.newAmount ?? (cSold * (Number(corr.newPrice ?? s.price) || 0)));
+        totalSold += cSold;
+        totalRevenue += cAmt;
+      } else {
+        const isCountable = Boolean(s.scannedInEndShift) || (s.ticketsSold !== undefined && s.ticketsSold > 0);
+        const sold = isCountable ? calculateSlotSoldTickets(s, null, null, { ...eng, jurisdiction: jur, storeId: state.storeId }) : 0;
+        totalSold += sold;
+        totalRevenue += sold * (Number(s.price) || 0);
+      }
+    }
+  });
+
+  const dedupedSoldOut = deduplicateSoldOutRecords(state.soldOutThisShift || [], {
+    includeReturns: true,
+    customGames: state.customGames,
+    jurisdiction: jur,
+    storeId: state.storeId,
+    storesList: state.storesList || []
+  });
+  dedupedSoldOut.forEach(so => {
+    const corr = findShiftCorr(so.isFullBookSale ? '—' : so.boxNumber, so.packNumber, Boolean(so.isFullBookSale));
+    if (corr) {
+      totalSold += Number(corr.newSold ?? 0);
+      totalRevenue += Number(corr.newAmount ?? 0);
+    } else {
+      const sold = calculateSoldOutRecordTickets(so, { ...eng, jurisdiction: jur, storeId: state.storeId });
+      const amt = calculateSoldOutRecordSalesAmount(so, { ...eng, jurisdiction: jur, storeId: state.storeId });
+      totalSold += sold;
+      totalRevenue += amt;
+    }
+  });
+
+  slots.forEach(s => {
+    if (!isBoxSoldOut(s) || s.carriedOverSoldOut) return;
+    const alreadyListed = dedupedSoldOut.some(so =>
+      isSameSoldOutPackForBoxReport(so, s, {
+        customGames: state.customGames,
+        jurisdiction: jur,
+        storeId: state.storeId,
+        storesList: state.storesList || []
+      })
+    );
+    if (!alreadyListed) {
+      const corr = findShiftCorr(s.boxNumber, s.packNumber, false);
+      if (corr) {
+        totalSold += Number(corr.newSold ?? 0);
+        totalRevenue += Number(corr.newAmount ?? 0);
+      } else {
+        const sold = calculateReportSlotSoldTickets(s, { ...eng, jurisdiction: jur, storeId: state.storeId });
+        totalSold += sold;
+        totalRevenue += sold * (Number(s.price) || 0);
+      }
+    }
+  });
+
+  const hasActivity = (
+    totalSold > 0 ||
+    totalRevenue > 0 ||
+    dedupedSoldOut.length > 0 ||
+    slots.some(s => isBoxActive(s) || (isBoxSoldOut(s) && !s.carriedOverSoldOut)) ||
+    Number(state.onlineSales || 0) > 0 ||
+    Number(state.cashes || 0) > 0
+  );
+  if (!hasActivity) return null;
+
+  const shiftNum = state.shiftNumber || 1;
+  return {
+    id: `live_closed_shift_${shiftNum}`,
+    shiftNumber: shiftNum,
+    cashier: state.cashierName,
+    startedAt: state.shiftStartedAt || state.shiftEndedAt || new Date().toISOString(),
+    endedAt: state.shiftEndedAt || new Date().toISOString(),
+    totalTicketsSold: totalSold,
+    totalSalesRevenue: totalRevenue,
+    cashes: Number(state.cashes || 0),
+    onlineSales: Number(state.onlineSales || 0),
+    onlineCashes: Number(state.onlineCashes || 0),
+    drawerFloat: Number(state.drawerFloat || 0),
+    activationsCount: slots.filter(s => isBoxActive(s) && s.activatedThisShift).length,
+    openingActiveCount: typeof state.shiftOpeningActiveCount === 'number'
+      ? Number(state.shiftOpeningActiveCount)
+      : slots.filter(s => (isBoxActive(s) || (isBoxSoldOut(s) && !s.carriedOverSoldOut)) && !s.activatedThisShift).length,
+    inStockSafeCount: Array.isArray(state.inStockInventory) ? state.inStockInventory.length : 0,
+    removedCount: Array.isArray(state.partialTakeOuts) ? state.partialTakeOuts.length : 0,
+    emptySlotsCount: getDispenserBoxCounts(state, state.storeId, state.storesList || []).empty,
+    slotsSnapshot: JSON.parse(JSON.stringify(slots.map(s => (isBoxSoldOut(s) && !s.carriedOverSoldOut) ? { ...s, ticketsSold: calculateReportSlotSoldTickets(s, { ...eng, jurisdiction: jur, storeId: state.storeId }) } : s))),
+    soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut.map(so => ({ ...so, ticketsSold: calculateSoldOutRecordTickets(so, { ...eng, jurisdiction: jur, storeId: state.storeId }), salesAmount: calculateSoldOutRecordSalesAmount(so, { ...eng, jurisdiction: jur, storeId: state.storeId }) })))),
+    storeName: state.storeName || '',
+    storeAddress: state.storeAddress || '',
+    storeId: state.storeId || null,
+    reportEmail: state.settingsReportEmails?.[0] || state.reportEmail || state.settings?.targetEmails || '',
+    lotteryJurisdiction: state.lotteryJurisdiction || null,
+    isDayClose: state.settings?.operationMode !== 'SHIFTS',
+    isCurrentClosedShift: true
+  };
+}
+
 export function getHistoryScreenData(state) {
-  const rawHistory = Array.isArray(state?.shiftHistory) ? state.shiftHistory : [];
+  const rawHistory = Array.isArray(state?.shiftHistory) ? [...state.shiftHistory] : [];
+  const currentClosed = buildCurrentClosedShiftRecord(state);
+  if (currentClosed) {
+    const alreadyArchived = rawHistory.some(h =>
+      h && Number(h.shiftNumber) === Number(currentClosed.shiftNumber) &&
+      (!state.shiftStartedAt || h.startedAt === state.shiftStartedAt)
+    );
+    if (!alreadyArchived) {
+      rawHistory.unshift(currentClosed);
+    }
+  }
 
   if (rawHistory.length === 0) {
     return {
@@ -365,19 +513,18 @@ export function getHistoryScreenData(state) {
     };
   }
 
-  // Map real shift history records
+  // Map real shift history records (preserving snapshots and financial metadata for modal/day drilldown)
   const shifts = rawHistory.map((h, i) => {
     const shiftNum = h.shiftNumber !== undefined ? h.shiftNumber : (rawHistory.length - i);
     const d = new Date(h.endedAt || h.startedAt || Date.now());
     const dateStr = h.date || d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-    const startStr = h.startedAt ? new Date(h.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '7:00 AM';
-    const closeStr = h.endedAt ? new Date(h.endedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '3:00 PM';
-    const person = h.cashier || h.employee || state?.cashierName || 'Clerk';
-    const tickets = Number(h.totalTicketsSold !== undefined ? h.totalTicketsSold : (h.tickets || 0));
-    const sales = Number(h.totalSalesRevenue !== undefined ? h.totalSalesRevenue : (h.sales || 0));
+    const startStr = h.startedAt ? new Date(h.startedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : (h.started || '—');
+    const closeStr = h.endedAt ? new Date(h.endedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : (h.closed || '—');
+    const person = h.cashier || h.cashierName || h.employee || state?.cashierName || 'Clerk';
+    const { tickets, sales } = resolveHistoricalShiftTotals(h);
 
     return {
-      id: h.id || `live_shift_${shiftNum}`,
+      id: h.id || `live_shift_${shiftNum}_${h.endedAt || h.startedAt || i}`,
       shift: `#${shiftNum}`,
       shiftNumber: shiftNum,
       date: dateStr,
@@ -392,7 +539,24 @@ export function getHistoryScreenData(state) {
       email: h.emailStatus === 'pending' ? 'Pending' : 'Sent',
       emailStatus: h.emailStatus || 'sent',
       version: h.version || 'Final v1',
-      versionBadge: h.versionBadge || 'final'
+      versionBadge: h.versionBadge || 'final',
+      slotsSnapshot: Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : null,
+      soldOutSnapshot: Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : null,
+      cashes: h.cashes,
+      onlineSales: h.onlineSales,
+      onlineCashes: h.onlineCashes,
+      drawerFloat: h.drawerFloat,
+      activationsCount: h.activationsCount,
+      openingActiveCount: h.openingActiveCount,
+      inStockSafeCount: h.inStockSafeCount,
+      removedCount: h.removedCount,
+      emptySlotsCount: h.emptySlotsCount,
+      storeName: h.storeName || state?.storeName || '',
+      storeAddress: h.storeAddress || state?.storeAddress || '',
+      storeId: h.storeId || state?.storeId || null,
+      reportEmail: h.reportEmail || state?.settingsReportEmails?.[0] || state?.reportEmail || '',
+      lotteryJurisdiction: h.lotteryJurisdiction || state?.lotteryJurisdiction || null,
+      isDayClose: Boolean(h.isDayClose)
     };
   });
 
@@ -413,7 +577,7 @@ export function getHistoryScreenData(state) {
         closedBy: s.salesperson,
         tickets: 0,
         sales: 0,
-        isToday: false,
+        isToday: isSameBusinessDay(dKey, new Date()),
         soldOutCount: 0,
         newPacksCount: 0
       });
@@ -421,6 +585,17 @@ export function getHistoryScreenData(state) {
     const dayObj = dayMap.get(dKey);
     dayObj.tickets += s.tickets;
     dayObj.sales += s.sales;
+    dayObj.newPacksCount += Number(s.activationsCount || 0);
+    if (Array.isArray(s.soldOutSnapshot)) {
+      const uniqueSnapSoldOut = deduplicateSoldOutRecords(s.soldOutSnapshot, {
+        includeReturns: false,
+        customGames: state?.customGames,
+        jurisdiction: s.lotteryJurisdiction || state?.lotteryJurisdiction || null,
+        storeId: s.storeId || state?.storeId || null,
+        storesList: state?.storesList || []
+      });
+      dayObj.soldOutCount += uniqueSnapSoldOut.filter(isTrueSoldOutRecord).length;
+    }
   });
 
   const days = Array.from(dayMap.values());
@@ -439,6 +614,10 @@ export function getHistoryScreenData(state) {
   const chartDays = [...days].reverse();
   const maxSales = Math.max(1, ...chartDays.map(d => d.sales || 0));
 
+  const corrCount = Array.isArray(state?.dayReportCorrections) && state.dayReportCorrections.length > 0
+    ? state.dayReportCorrections.length
+    : (state?.dayReportCorrection ? 1 : 0);
+
   return {
     kpis: {
       totalSales,
@@ -449,8 +628,8 @@ export function getHistoryScreenData(state) {
       bestDayDate,
       closedShiftsCount,
       closedShiftsDays: `${daysCount} day${daysCount === 1 ? '' : 's'}`,
-      correctedReportsCount: 0,
-      correctedReportsSub: 'none'
+      correctedReportsCount: corrCount,
+      correctedReportsSub: corrCount > 0 ? 'original kept' : 'none'
     },
     chart: {
       days: chartDays,

@@ -18,6 +18,7 @@ Thumbs.db
 
 # Server local persistent backups & temp scratch files
 server_data/
+.staging_data/
 data/
 pos_preview*.png
 scratch/

@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const DATA_DIR = path.join(__dirname, '..', 'server_data');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, '..', 'server_data');
 const ADMIN_STATE_FILE = path.join(DATA_DIR, 'admin_state.json');
 
 const PBKDF2_ROUNDS = 600000;

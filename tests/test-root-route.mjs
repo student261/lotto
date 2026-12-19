@@ -1,5 +1,8 @@
 import assert from 'assert';
+import fs from 'fs';
 import http from 'http';
+import net from 'net';
+import os from 'os';
 import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -8,7 +11,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 
-const TEST_PORT = 3987;
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+const TEST_PORT = await getFreePort();
+const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-root-route-'));
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 
 function request(urlPath) {
@@ -47,7 +63,14 @@ const serverProcess = spawn('node', ['server.js'], {
     ...process.env,
     PORT: String(TEST_PORT),
     HOST: '127.0.0.1',
-    NODE_ENV: 'development'
+    DATA_DIR: tempDataDir,
+    IS_TEST_BACKEND: 'true',
+    NODE_ENV: 'test',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '59999',
+    DB_NAME: 'jackpotlo_test',
+    MYSQL_URL: 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test',
+    DATABASE_URL: 'mysql://nobody:nobody@127.0.0.1:59999/jackpotlo_test'
   },
   stdio: ['pipe', 'pipe', 'pipe']
 });
@@ -78,30 +101,38 @@ async function runTests() {
     console.log('Server is responding on test port. Executing test assertions...\n');
 
     // -------------------------------------------------------------
-    // Test 1: GET / (Root Service Route)
+    // Test 1: GET / (Root Route — built SPA HTML or unbuilt JSON status)
     // -------------------------------------------------------------
-    console.log('Test 1: GET / endpoint returns expected JSON payload');
+    console.log('Test 1: GET / endpoint returns expected response');
+    const hasDistIndex = fs.existsSync(path.join(projectRoot, 'dist', 'index.html'));
     const rootRes = await request('/');
     assert.strictEqual(rootRes.statusCode, 200, 'GET / must return 200 OK');
-    assert.ok(
-      rootRes.headers['content-type'] && rootRes.headers['content-type'].includes('application/json'),
-      'GET / Content-Type must be application/json'
-    );
-    assert.deepStrictEqual(rootRes.body, {
-      service: 'Jackpotlo API',
-      status: 'running',
-      health: '/api/health'
-    }, 'GET / response body must match the exact required JSON structure');
-    console.log('  ✓ PASS: GET / returned exact required JSON structure:');
-    console.log('   ', JSON.stringify(rootRes.body, null, 2));
+    const ct = rootRes.headers['content-type'] || '';
+    if (hasDistIndex) {
+      assert.ok(ct.includes('text/html'), `GET / Content-Type must be text/html when dist/index.html is built (got ${ct})`);
+      console.log('  ✓ PASS: GET / served built landing HTML cleanly');
+    } else {
+      assert.ok(ct.includes('application/json'), 'GET / Content-Type must be application/json');
+      assert.deepStrictEqual(rootRes.body, {
+        service: 'Jackpotlo API',
+        status: 'running',
+        health: '/api/health'
+      }, 'GET / response body must match the exact required JSON structure');
+      console.log('  ✓ PASS: GET / returned exact required JSON structure:');
+      console.log('   ', JSON.stringify(rootRes.body, null, 2));
+    }
 
     // -------------------------------------------------------------
     // Test 2: Verify zero credential or internal config leakage on /
     // -------------------------------------------------------------
     console.log('\nTest 2: Verify zero sensitive information leakage');
-    const sensitiveKeys = ['password', 'db_password', 'secret', 'token', 'user', 'host', 'port', 'database'];
-    for (const key of sensitiveKeys) {
-      assert.strictEqual(key in rootRes.body, false, `Response must NOT contain key "${key}"`);
+    const bodyStr = typeof rootRes.body === 'string' ? rootRes.body : JSON.stringify(rootRes.body);
+    assert.strictEqual(/db_password|jackpotlo_jwt_production_secret|ADMIN_PROVISION_KEY/i.test(bodyStr), false, 'GET / must not leak server secrets');
+    if (!hasDistIndex && typeof rootRes.body === 'object') {
+      const sensitiveKeys = ['password', 'db_password', 'secret', 'token', 'user', 'host', 'port', 'database'];
+      for (const key of sensitiveKeys) {
+        assert.strictEqual(key in rootRes.body, false, `Response must NOT contain key "${key}"`);
+      }
     }
     console.log('  ✓ PASS: No credentials, tokens or internal configuration exposed');
 
@@ -140,12 +171,14 @@ async function runTests() {
     console.log('====================================================\n');
   } finally {
     serverProcess.kill('SIGTERM');
+    try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch {}
   }
 }
 
 runTests().catch((err) => {
   console.error('\n❌ Test Suite Failed:', err.message);
   serverProcess.kill('SIGKILL');
+  try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch {}
   process.exit(1);
 });
 

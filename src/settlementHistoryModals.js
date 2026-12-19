@@ -3,8 +3,10 @@
 // Exact Match to User-Provided Reference Designs
 // =============================================================
 
-import { toTitleCaseGameName } from './data.js';
+import { toTitleCaseGameName, calculateExpectedDrawerCash, resolveHistoricalShiftTotals } from './data.js';
+import { getScreenDayReportData } from './dayReportData.js';
 import { sfx } from './audio.js';
+import { getAuthHeaders } from './dbSync.js';
 
 // Default reference data matching Image 1
 export const REFERENCE_DAY_SETTLEMENT_GAMES = [
@@ -48,37 +50,22 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   const modal = document.getElementById('daySettlementModal');
   if (!modal) return;
 
-  // 1. Calculate live totals from slots or fallback to reference data
-  let totalSales = 0;
-  let totalTickets = 0;
-  let gamesToRender = [];
-
-  const soldSlots = (state?.slots || []).filter(s => s && s.status === 'ACTIVE' && (s.currentTicket > (s.startTicket || 0) || (s.scannedBarcodes && s.scannedBarcodes.length > 0)));
-
-  if (soldSlots.length > 0) {
-    soldSlots.forEach(s => {
-      const start = s.startTicket || 0;
-      const current = s.currentTicket || 0;
-      const sold = Math.max(0, current - start);
-      const amt = sold * (s.price || 1);
-      totalTickets += sold;
-      totalSales += amt;
-      gamesToRender.push({
-        box: s.boxNumber,
-        name: toTitleCaseGameName(s.gameName),
-        isSoldOut: s.status === 'SOLD_OUT',
-        price: s.price || 1,
-        start: String(start).padStart(3, '0'),
-        close: String(current).padStart(3, '0'),
-        sold,
-        amount: amt
-      });
-    });
-  } else {
-    gamesToRender = [];
-    totalTickets = 0;
-    totalSales = 0.00;
-  }
+  // 1. Derive live totals from shared Day Report engine (includes active, sold-out, Full Book Sales, and authorized corrections)
+  const dayData = getScreenDayReportData(state || {}, { showEmptyBoxes: false });
+  const totalSales = Number(dayData?.totalInstantSales ?? dayData?.totalScratcherSales ?? 0);
+  const totalTickets = Number(dayData?.totalTickets ?? 0);
+  const gamesToRender = (dayData?.boxes || [])
+    .filter(b => b && !b.isEmpty && !b.isCarriedSoldOut && (Number(b.sold || 0) > 0 || b.isSoldOut))
+    .map(b => ({
+      box: b.box ?? '—',
+      name: toTitleCaseGameName(b.gameName || b.game || b.name),
+      isSoldOut: Boolean(b.isSoldOut),
+      price: Number(b.price) || 1,
+      start: String(b.open ?? '000').padStart(3, '0'),
+      close: String(b.close ?? '000').padStart(3, '0'),
+      sold: Number(b.ticketsSold ?? b.sold ?? 0),
+      amount: Number(b.amount ?? b.total ?? 0)
+    }));
 
   // 2. Populate 4 KPI cards
   const kpiDay = document.getElementById('dsKpiDay');
@@ -87,8 +74,8 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   const kpiTotalSales = document.getElementById('dsKpiTotalSales');
 
   const todayStr = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  if (kpiDay) kpiDay.textContent = todayStr.includes('Invalid') ? 'Oct 8, 2026' : todayStr;
-  if (kpiCashier) kpiCashier.textContent = state?.cashierName || 'master';
+  if (kpiDay) kpiDay.textContent = todayStr.includes('Invalid') ? '-' : todayStr;
+  if (kpiCashier) kpiCashier.textContent = state?.cashierName || state?.currentUser?.name || '—';
   if (kpiTickets) kpiTickets.textContent = String(totalTickets);
   if (kpiTotalSales) kpiTotalSales.textContent = `$${Number(totalSales).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -106,10 +93,18 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   if (startingInput) startingInput.value = '0.00';
   if (countedInput) countedInput.value = '';
 
+  const onlineSalesTotal = Number(state?.onlineSales || 0);
+  const onlineCashesTotal = Number(state?.onlineCashes || 0);
   const updateExpectedAndDiscrepancy = () => {
     const prizes = parseFloat(prizesInput?.value) || 0;
     const starting = parseFloat(startingInput?.value) || 0;
-    const expected = totalSales - prizes + starting;
+    const expected = calculateExpectedDrawerCash({
+      drawerFloat: starting,
+      scratchSales: totalSales,
+      onlineSales: onlineSalesTotal,
+      scratchCashes: prizes,
+      onlineCashes: onlineCashesTotal
+    });
 
     if (expectedCashVal) {
       expectedCashVal.textContent = `$${Number(expected).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -186,14 +181,16 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   const emailBtn = document.getElementById('btnDsEmail');
   emailBtn?.addEventListener('click', () => {
     sfx.keypad();
-    const email = prompt('Enter manager email address to send settlement report:', 'amigofoodmart2300@gmail.com');
+    const isAmigo = (state?.storeId || 'store_amigo') === 'store_amigo';
+    const configuredEmail = state?.settingsReportEmails?.[0] || state?.reportEmail || (isAmigo ? 'amigofoodmart2300@gmail.com' : '');
+    const email = prompt('Enter manager email address to send settlement report:', configuredEmail);
     if (email) {
       fetch('/api/reports/send-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders({ 'x-store-id': state?.storeId || '' }),
         body: JSON.stringify({
-          storeId: state?.storeId || 'store_amigo',
-          storeName: state?.storeName || 'AMIGO FOOD MART',
+          storeId: state?.storeId || '',
+          storeName: state?.storeName || '',
           reportType: 'DAY_SETTLEMENT_REPORT',
           reportDate: new Date().toISOString(),
           targetEmail: email
@@ -225,15 +222,19 @@ export function openPastDaysModal(state, onViewDayReport = null) {
   if (!modal) return;
 
   const pastDaysData = (state?.shiftHistory && state.shiftHistory.length > 0)
-    ? state.shiftHistory.map((s, idx) => ({
-        day: s.date || `Day #${s.shiftNumber || idx + 1}`,
-        cashier: s.cashier || s.cashierName || 'Clerk',
-        initial: (s.cashier || s.cashierName || 'C').charAt(0).toUpperCase(),
-        openClose: s.openClose || `${s.openedTime || '7:00 AM'} — ${s.closedTime || '9:30 PM'}`,
-        tickets: Number(s.totalTicketsSold !== undefined ? s.totalTicketsSold : (s.tickets || 0)),
-        sales: Number(s.totalSalesRevenue !== undefined ? s.totalSalesRevenue : (s.sales || 0)),
-        activated: s.activationsCount || 0
-      }))
+    ? state.shiftHistory.map((s, idx) => {
+        const totals = resolveHistoricalShiftTotals(s);
+        return {
+          day: s.date || `Day #${s.shiftNumber || idx + 1}`,
+          dateKey: s.endedAt || s.startedAt || s.date || '',
+          cashier: s.cashier || s.cashierName || '—',
+          initial: (s.cashier || s.cashierName || '-').charAt(0).toUpperCase(),
+          openClose: s.openClose || ((s.openedTime || s.closedTime) ? `${s.openedTime || '—'} — ${s.closedTime || '—'}` : '—'),
+          tickets: totals.tickets,
+          sales: totals.sales,
+          activated: s.activationsCount || 0
+        };
+      })
     : [];
 
   // Header Badge

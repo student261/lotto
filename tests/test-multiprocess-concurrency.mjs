@@ -4,9 +4,14 @@
 import { fork } from 'child_process';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { fileURLToPath } from 'url';
 import assert from 'assert';
-import {
+
+const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-inv-conc-'));
+process.env.DATA_DIR = tempDataDir;
+
+const {
   intakeWarehousePack,
   allocatePacksFromWarehouse,
   confirmStoreReceipt,
@@ -14,7 +19,7 @@ import {
   getStorePackInventory,
   getInventoryLedger,
   withInventoryLock
-} from '../inventoryService.js';
+} = await import('../inventoryService.js');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -187,7 +192,7 @@ async function runTests() {
   // TEST 4: Dead PID lock recovery
   // ----------------------------------------------------
   console.log('[TEST 4] Dead-PID lock recovery');
-  const lockDir = path.resolve(__dirname, '../data');
+  const lockDir = tempDataDir;
   if (!fs.existsSync(lockDir)) fs.mkdirSync(lockDir, { recursive: true });
   const lockFile = path.join(lockDir, 'inventory.lock');
 
@@ -210,7 +215,11 @@ async function runTests() {
   console.log('====================================================');
 }
 
-runTests().catch(err => {
+try {
+  await runTests();
+} catch (err) {
   console.error('CONCURRENCY TEST SUITE FAILED:', err);
-  process.exit(1);
-});
+  process.exitCode = 1;
+} finally {
+  fs.rmSync(tempDataDir, { recursive: true, force: true });
+}

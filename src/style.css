@@ -1904,7 +1904,7 @@ body {
 }
 
 .ribbon-cell.scanned-slot {
-  background: #1e40af !important;
+  background: #16a34a !important;
   color: #ffffff !important;
 }
 
@@ -1939,7 +1939,8 @@ body:has(dialog[open]) {
 
 dialog::backdrop {
   background: rgba(10, 16, 30, 0.65);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .modal-header {
@@ -2024,7 +2025,8 @@ dialog::backdrop {
 
 #activationModal::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 #activationModal .modal-header {
@@ -2614,7 +2616,8 @@ dialog::backdrop {
 
 #fixTicketPositionModal::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 #fixTicketPositionModal .modal-header {
@@ -3006,7 +3009,8 @@ dialog::backdrop {
 
 .box-switch-dialog::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .box-switch-dialog .modal-header {
@@ -3544,7 +3548,8 @@ dialog::backdrop {
 
 #shiftReportModal::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* Header */
@@ -4485,51 +4490,52 @@ dialog::backdrop {
 }
 
 
-/* Toast Notification (Repositioned to bottom-right so it never blocks top navigation or shift controls) */
+/* Toast Notification System (Hidden on Dashboard - messages routed directly to #lastScanReadoutContainer) */
 .toast-container {
-  position: fixed;
-  bottom: 24px;
-  right: 24px;
-  z-index: 9999;
-  display: flex;
-  flex-direction: column-reverse;
-  gap: 8px;
-  pointer-events: none;
+  display: none !important;
 }
 
 .toast {
-  background: #ffffff;
-  border: 1px solid var(--border-color);
-  border-left: 4px solid var(--color-success);
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.2);
-  border-radius: var(--radius-md);
-  padding: 12px 18px;
-  color: var(--text-primary);
-  font-size: 0.88rem;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  pointer-events: auto;
-  transition: opacity 0.3s ease, transform 0.3s ease;
-  animation: toast-slide-up 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  background: #ffffff !important;
+  border: 1px solid var(--border-color, #cbd5e1) !important;
+  border-left: 5px solid var(--color-success, #16a34a) !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.25), 0 8px 10px -6px rgba(0, 0, 0, 0.15) !important;
+  border-radius: var(--radius-md, 8px) !important;
+  padding: 12px 18px !important;
+  color: #0f172a !important;
+  font-size: 0.9rem !important;
+  font-weight: 600 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+  pointer-events: auto !important;
+  transition: opacity 0.3s ease, transform 0.3s ease !important;
+  animation: toast-slide-down 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  max-width: 100% !important;
+}
+
+[data-theme="dark"] .toast {
+  background: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.6) !important;
 }
 
 .toast.toast-error {
-  border-left-color: var(--color-danger);
+  border-left-color: #dc2626 !important;
 }
 
 .toast.toast-info {
-  border-left-color: var(--color-primary);
+  border-left-color: #2563eb !important;
 }
 
 .toast.toast-warning {
-  border-left-color: #f59e0b;
+  border-left-color: #f59e0b !important;
 }
 
-@keyframes toast-slide-up {
+@keyframes toast-slide-down {
   from {
-    transform: translateY(20px);
+    transform: translateY(-16px);
     opacity: 0;
   }
 
@@ -4539,23 +4545,25 @@ dialog::backdrop {
   }
 }
 
-/* Modals Top-Layer Toast Container (ensures toasts inside open modals appear on top of dialog backdrop) */
+/* Modals Top-Layer Toast Container (ensures toasts inside open modals appear at top-right above dialog backdrop) */
 .modal-toast-container {
-  position: absolute;
-  bottom: 16px;
-  right: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  z-index: 99999;
-  pointer-events: none;
-  max-width: min(380px, calc(100% - 32px));
+  position: fixed !important;
+  top: 20px !important;
+  right: 24px !important;
+  bottom: auto !important;
+  left: auto !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 8px !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+  max-width: min(420px, calc(100vw - 32px)) !important;
 }
 
 .modal-toast-container .toast {
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
-  font-size: 0.84rem;
-  padding: 9px 14px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4) !important;
+  font-size: 0.9rem !important;
+  padding: 12px 18px !important;
 }
 
 
@@ -5128,7 +5136,8 @@ dialog::backdrop {
 
 #terminalReconcileModal::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .term-reconcile-header {
@@ -5444,7 +5453,8 @@ dialog::backdrop {
 
 .dr-ltsystem-report-modal::backdrop {
   background: rgba(0, 0, 0, 0.75);
-  backdrop-filter: blur(5px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* 1. Unified Single Top Header Bar */
@@ -7263,14 +7273,16 @@ body.dark-mode .scan-chip.chip-action.verified {
 .lotto-step-modal::backdrop,
 #historyModal::backdrop {
   background: rgba(15, 23, 42, 0.5);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 [data-theme="dark"] #inventoryModal::backdrop,
 [data-theme="dark"] .lotto-step-modal::backdrop,
 [data-theme="dark"] #historyModal::backdrop {
   background: rgba(0, 0, 0, 0.85);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .inv-modal-header {
@@ -8816,7 +8828,8 @@ body.dark-mode .scan-chip.chip-action.verified {
 
 .start-shift-modal::backdrop {
   background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .start-shift-header {
@@ -9035,7 +9048,8 @@ body.dark-mode .scan-chip.chip-action.verified {
 #boxAdjustModal::backdrop,
 #returnPackModal::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .box-adjust-header {
@@ -9989,7 +10003,8 @@ body.dark-mode .scan-chip.chip-action.verified {
 
 #cashierModal::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .cashier-modal-header {
@@ -10268,7 +10283,8 @@ body.dark-mode .scan-chip.chip-action.verified {
 
 #settingsModal::backdrop {
   background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .settings-modal-header {
@@ -14065,17 +14081,23 @@ body.dark-mode .scan-chip.chip-action.verified {
   padding: 0;
   background: #ffffff;
   box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25);
-  max-width: 580px;
-  width: 92vw;
+  max-width: min(680px, 94vw);
+  width: min(680px, 94vw);
+  overflow-x: hidden;
+  box-sizing: border-box;
 }
 
 .modal-correct-report::backdrop {
   background: rgba(15, 23, 42, 0.5);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .cr-modal-wrapper {
   padding: 24px 28px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
 }
 
 .cr-header {
@@ -14127,20 +14149,46 @@ body.dark-mode .scan-chip.chip-action.verified {
 .cr-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 14px;
+  margin-bottom: 22px;
+  min-width: 0;
+}
+
+.cr-form-row-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.6fr);
+  gap: 12px;
 }
 
 .cr-form-row-3 {
   display: grid;
-  grid-template-columns: 1fr 1.35fr 1.15fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+.cr-form-row-4 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.75fr) minmax(0, 1.05fr) minmax(0, 0.7fr);
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .cr-modal-wrapper {
+    padding: 18px 16px;
+  }
+
+  .cr-form-row-2,
+  .cr-form-row-3,
+  .cr-form-row-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .cr-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .cr-label {
@@ -14151,6 +14199,10 @@ body.dark-mode .scan-chip.chip-action.verified {
 
 .cr-select,
 .cr-input {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   height: 42px;
   border: 1.5px solid #cbd5e1;
   border-radius: 8px;
@@ -15092,7 +15144,8 @@ dialog#invFixCountModal.inv-fix-count-dialog {
 
 dialog#invFixCountModal::backdrop {
   background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .inv-fix-modal-container {
@@ -18093,7 +18146,8 @@ dialog#boxAdjustModal {
 
 dialog#boxAdjustModal::backdrop {
   background: rgba(15, 23, 42, 0.45);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .box-details-card {
@@ -18463,7 +18517,8 @@ dialog#returnPackModal {
 
 dialog#returnPackModal::backdrop {
   background: rgba(15, 23, 42, 0.45);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .take-off-card {
@@ -18643,7 +18698,8 @@ dialog#changeBoxModal {
 
 dialog#changeBoxModal::backdrop {
   background: rgba(15, 23, 42, 0.45);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .change-box-card {
@@ -19443,7 +19499,8 @@ dialog#managerApprovalModal.manager-approval-dialog {
 
 dialog#managerApprovalModal::backdrop {
   background: rgba(15, 23, 42, 0.6);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .mgr-appr-container {
@@ -19786,7 +19843,8 @@ dialog#shiftReportModal.settle-dialog-modern {
 
 dialog#shiftReportModal::backdrop {
   background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .settle-modal-container {
@@ -20407,55 +20465,62 @@ dialog#shiftReportModal::backdrop {
 
 /* Shift Status Pill Badge */
 .shift-status-pill-badge {
-  background: #dcfce7 !important;
+  background: #0f172a !important;
+  border: 2px solid #22c55e !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.24) !important;
   border-radius: 12px !important;
-  padding: 6px 16px !important;
+  padding: 10px 18px !important;
   text-align: right !important;
   display: flex !important;
   flex-direction: column !important;
   align-items: flex-end !important;
+  flex-shrink: 0 !important;
 }
 
 [data-theme="dark"] .shift-status-pill-badge {
-  background: rgba(22, 101, 52, 0.25) !important;
-  border: 1px solid rgba(34, 197, 94, 0.3) !important;
+  background: #090d16 !important;
+  border: 2px solid #22c55e !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
 }
 
 .shift-pill-title {
-  font-size: 13px !important;
-  font-weight: 700 !important;
-  color: #166534 !important;
+  font-size: 16px !important;
+  font-weight: 800 !important;
+  color: #ffffff !important;
   line-height: 1.2 !important;
+  letter-spacing: -0.01em !important;
 }
 
 [data-theme="dark"] .shift-pill-title {
-  color: #4ade80 !important;
+  color: #ffffff !important;
 }
 
 .shift-pill-sub {
-  font-size: 11.5px !important;
-  font-weight: 500 !important;
-  color: #15803d !important;
-  margin-top: 2px !important;
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  color: #f8fafc !important;
+  margin-top: 4px !important;
   display: flex !important;
   align-items: center !important;
-  gap: 5px !important;
+  gap: 6px !important;
 }
 
 [data-theme="dark"] .shift-pill-sub {
-  color: #86efac !important;
+  color: #f8fafc !important;
 }
 
 .shift-pill-green-dot {
-  width: 6px !important;
-  height: 6px !important;
+  width: 9px !important;
+  height: 9px !important;
   border-radius: 50% !important;
-  background-color: #15803d !important;
+  background-color: #22c55e !important;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.35) !important;
   display: inline-block !important;
+  flex-shrink: 0 !important;
 }
 
 [data-theme="dark"] .shift-pill-green-dot {
-  background-color: #4ade80 !important;
+  background-color: #22c55e !important;
 }
 
 /* 2. Control Panel (Left 2-row buttons & scanner, Right LAST SCAN card) */
@@ -20466,7 +20531,8 @@ dialog#shiftReportModal::backdrop {
 }
 
 .control-left-column {
-  flex: 1 !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
   display: grid !important;
   grid-template-columns: auto 1fr 96px !important;
   grid-template-rows: 44px 44px !important;
@@ -20672,21 +20738,82 @@ dialog#shiftReportModal::backdrop {
   color: #94a3b8 !important;
 }
 
+
+/* Card Message Visual States for #lastScanReadoutContainer */
+.dashboard-last-scan-card.card-msg-success {
+  background: #f0fdf4 !important;
+  border-color: #86efac !important;
+}
+
+.dashboard-last-scan-card.card-msg-success .last-scan-game-title {
+  color: #15803d !important;
+}
+
+.dashboard-last-scan-card.card-msg-error {
+  background: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+}
+
+.dashboard-last-scan-card.card-msg-error .last-scan-game-title {
+  color: #b91c1c !important;
+}
+
+.dashboard-last-scan-card.card-msg-warning {
+  background: #fffbeb !important;
+  border-color: #fde68a !important;
+}
+
+.dashboard-last-scan-card.card-msg-warning .last-scan-game-title {
+  color: #b45309 !important;
+}
+
+.dashboard-last-scan-card.card-msg-info {
+  background: #eff6ff !important;
+  border-color: #bfdbfe !important;
+}
+
+.dashboard-last-scan-card.card-msg-info .last-scan-game-title {
+  color: #1d4ed8 !important;
+}
+
+[data-theme="dark"] .dashboard-last-scan-card.card-msg-success {
+  background: rgba(22, 163, 74, 0.15) !important;
+  border-color: #16a34a !important;
+}
+
+[data-theme="dark"] .dashboard-last-scan-card.card-msg-error {
+  background: rgba(220, 38, 38, 0.15) !important;
+  border-color: #dc2626 !important;
+}
+
+[data-theme="dark"] .dashboard-last-scan-card.card-msg-warning {
+  background: rgba(217, 119, 6, 0.15) !important;
+  border-color: #d97706 !important;
+}
+
+[data-theme="dark"] .dashboard-last-scan-card.card-msg-info {
+  background: rgba(37, 99, 235, 0.15) !important;
+  border-color: #2563eb !important;
+}
+
 /* Right Column: LAST SCAN Card */
 .dashboard-last-scan-card {
-  min-height: 130px !important;
-  height: auto !important;
+  min-height: 98px !important;
+  height: 98px !important;
   box-sizing: border-box !important;
   background: #f8fafc !important;
   border: 1px solid #e2e8f0 !important;
   border-radius: 12px !important;
-  padding: 10px 18px !important;
+  padding: 8px 18px !important;
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  gap: 28px !important;
-  min-width: 0;
+  gap: 16px !important;
+  flex: 0 0 320px !important;
+  max-width: 380px !important;
+  min-width: 220px !important;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03) !important;
+  overflow: hidden !important;
 }
 
 [data-theme="dark"] .dashboard-last-scan-card {
@@ -20698,6 +20825,9 @@ dialog#shiftReportModal::backdrop {
   display: flex !important;
   flex-direction: column !important;
   justify-content: center !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  overflow: hidden !important;
 }
 
 .last-scan-micro-label {
@@ -20707,13 +20837,19 @@ dialog#shiftReportModal::backdrop {
   letter-spacing: 0.06em !important;
   text-transform: uppercase !important;
   margin-bottom: 2px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 
 .last-scan-game-title {
-  font-size: 21px !important;
+  font-size: 19px !important;
   font-weight: 800 !important;
   color: #0f172a !important;
   line-height: 1.15 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 
 [data-theme="dark"] .last-scan-game-title {
@@ -20725,35 +20861,69 @@ dialog#shiftReportModal::backdrop {
   color: #64748b !important;
   font-weight: 500 !important;
   margin-top: 2px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 
 .last-scan-num-badge {
-  background: #ffffff !important;
-  border-radius: 10px !important;
-  width: 68px !important;
-  height: 68px !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  width: auto !important;
+  min-width: 44px !important;
+  height: auto !important;
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08) !important;
   flex-shrink: 0 !important;
+  padding: 0 2px !important;
 }
 
 [data-theme="dark"] .last-scan-num-badge {
-  background: #1e293b !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3) !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
 }
 
 .last-scan-big-number {
-  font-size: 48px !important;
+  font-size: 44px !important;
   font-weight: 800 !important;
   color: #0f172a !important;
   line-height: 1 !important;
   font-family: 'Figtree', sans-serif !important;
+  text-align: center !important;
 }
 
 [data-theme="dark"] .last-scan-big-number {
   color: #f8fafc !important;
+}
+
+.dashboard-last-scan-card.alert-yellow {
+  background: #fffbeb !important;
+  border: 1.5px solid #f59e0b !important;
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.15) !important;
+}
+
+.dashboard-last-scan-card.alert-yellow .last-scan-micro-label {
+  color: #b45309 !important;
+}
+
+.dashboard-last-scan-card.alert-yellow .last-scan-game-title {
+  color: #b45309 !important;
+  font-size: 18px !important;
+}
+
+.dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
+  color: #92400e !important;
+  font-weight: 600 !important;
+  white-space: normal !important;
+  line-height: 1.25 !important;
+}
+
+.dashboard-last-scan-card.alert-yellow .last-scan-big-number {
+  color: #dc2626 !important;
 }
 
 /* 3. KPI Bar (6 Royal Blue Cards in a single row) */
@@ -21036,6 +21206,8 @@ body.updating-inventory-mode .inventory-scan-workspace {
   border: 1px solid #334155 !important;
   min-height: 280px !important;
   margin-bottom: 8px !important;
+  display: flex !important;
+  flex-direction: column !important;
 }
 
 [data-theme="dark"] .inv-terminal-screen {
@@ -21103,6 +21275,7 @@ body.updating-inventory-mode .inventory-scan-workspace {
   font-size: 0.95rem !important;
   line-height: 1.6 !important;
   color: #0f172a !important;
+  flex: 1 1 auto !important;
 }
 
 [data-theme="dark"] .inv-terminal-log {
@@ -21112,6 +21285,37 @@ body.updating-inventory-mode .inventory-scan-workspace {
 .inv-term-log-line {
   display: flex !important;
   align-items: center !important;
+  gap: 8px !important;
+}
+
+.inv-term-title-col {
+  padding-left: 16px !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+.inv-term-row-count {
+  margin-left: auto !important;
+  padding-left: 16px !important;
+  text-align: right !important;
+  white-space: nowrap !important;
+  font-weight: 700 !important;
+  color: #0f172a !important;
+  flex: 0 0 auto !important;
+}
+
+[data-theme="dark"] .inv-term-row-count {
+  color: #f8fafc !important;
+}
+
+.inv-term-bottom-divider {
+  margin-top: auto !important;
+  padding-top: 8px !important;
+  margin-bottom: 6px !important;
+}
+
+.inv-terminal-bottom-total {
+  padding-bottom: 0 !important;
 }
 
 .inv-term-prompt {
@@ -21538,7 +21742,8 @@ dialog.check-close-shift-dialog {
 
 dialog.check-close-shift-dialog::backdrop {
   background: rgba(15, 23, 42, 0.45) !important;
-  backdrop-filter: blur(2px) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .check-close-modal-content {
@@ -21949,16 +22154,21 @@ dialog.check-close-shift-dialog::backdrop {
 }
 
 .shift-status-pill-badge.shift-closed {
-  background: #f1f5f9 !important;
-  border-color: #cbd5e1 !important;
+  background: #e2e8f0 !important;
+  border: 2px solid #64748b !important;
+  box-shadow: none !important;
 }
 
 .shift-status-pill-badge.shift-closed .shift-pill-title {
-  color: #475569 !important;
+  color: #0f172a !important;
+}
+
+.shift-status-pill-badge.shift-closed .shift-pill-sub {
+  color: #1e293b !important;
 }
 
 .shift-status-pill-badge.shift-closed .shift-pill-green-dot {
-  background: #94a3b8 !important;
+  background: #64748b !important;
   box-shadow: none !important;
 }
 
@@ -22484,7 +22694,8 @@ dialog#modalShiftReportViewer[open] {
 
 .modal-shift-report-dialog::backdrop {
   background: rgba(15, 23, 42, 0.65) !important;
-  backdrop-filter: blur(4px) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .modal-shift-rep-inner {
@@ -23102,6 +23313,49 @@ dialog#modalShiftReportViewer[open] {
 }
 
 .btn-add-report-email:hover {
+  background: #1d4ed8 !important;
+}
+
+.settings-right-column {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 24px !important;
+  min-width: 0 !important;
+}
+
+.settings-add-store-card {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  flex-wrap: wrap !important;
+}
+
+.settings-add-store-copy {
+  min-width: 0 !important;
+  flex: 1 1 200px !important;
+}
+
+.settings-add-store-title {
+  margin-bottom: 4px !important;
+}
+
+.btn-add-new-store {
+  height: 40px !important;
+  padding: 0 18px !important;
+  background: #2563eb !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 8px !important;
+  font-size: 0.88rem !important;
+  font-weight: 700 !important;
+  font-family: inherit !important;
+  cursor: pointer !important;
+  white-space: nowrap !important;
+  transition: background 0.15s ease !important;
+}
+
+.btn-add-new-store:hover {
   background: #1d4ed8 !important;
 }
 
@@ -24424,18 +24678,33 @@ dialog#modalShiftReportViewer[open] {
 }
 
 .opt-icon-soldout {
+  background: #fee2e2 !important;
+  color: #b91c1c !important;
+}
+
+.setbox-opt-card.on .opt-icon-soldout {
   background: #b91c1c !important;
   color: #ffffff !important;
 }
 
 .opt-icon-returned {
+  background: #fef3c7 !important;
+  color: #b45309 !important;
+}
+
+.setbox-opt-card.on .opt-icon-returned {
   background: #b45309 !important;
   color: #ffffff !important;
 }
 
 .opt-icon-changebox {
-  background: #e2e8f0 !important;
-  color: #475569 !important;
+  background: #e0e7ff !important;
+  color: #2563eb !important;
+}
+
+.setbox-opt-card.on .opt-icon-changebox {
+  background: #2563eb !important;
+  color: #ffffff !important;
 }
 
 .setbox-opt-name {
@@ -25049,6 +25318,7 @@ dialog#modalShiftReportViewer[open] {
   cursor: default !important;
   opacity: 0.7 !important;
 }
+
 /* ==========================================================================
    SETBOX MODAL UI ALIGNMENT & CONFLICT DESIGN POLISH (REFERENCE IMAGE 3)
    ========================================================================== */
@@ -25058,94 +25328,169 @@ dialog#modalShiftReportViewer[open] {
   max-height: 94vh !important;
   overflow-y: auto !important;
 }
+
 .setbox-modal-body {
   grid-template-columns: 1fr 270px !important;
   gap: 22px !important;
   padding: 20px 24px 24px 24px !important;
   align-items: start !important;
 }
+
 @media (max-width: 768px) {
   .setbox-modal-body {
     grid-template-columns: 1fr !important;
   }
 }
+
 .setbox-main-col {
   min-width: 0 !important;
   gap: 14px !important;
 }
+
 .setbox-input-wrap {
   height: 52px !important;
 }
+
 .setbox-number-input {
   font-size: 22px !important;
 }
+
 .setbox-input-wrap.wrap-conflict .setbox-number-input {
   color: #b91c1c !important;
   font-size: 18px !important;
 }
+
 [data-theme="dark"] .setbox-input-wrap.wrap-conflict .setbox-number-input {
   color: #fca5a5 !important;
 }
+
 .setbox-input-wrap.wrap-conflict .setbox-stepper-btns {
   border-left-color: #fca5a5 !important;
 }
+
 .setbox-input-wrap.wrap-conflict .setbox-step-arrow {
   background: #ffffff !important;
 }
+
 .setbox-input-wrap.wrap-conflict .setbox-step-arrow:first-child {
   border-bottom-color: #fca5a5 !important;
 }
+
 [data-theme="dark"] .setbox-input-wrap.wrap-conflict .setbox-step-arrow {
   background: #27272a !important;
 }
+
 #optConflictSoldOut {
-  border: 1.5px solid #b91c1c !important;
+  border: 1.5px solid #cbd5e1 !important;
   background: #ffffff !important;
 }
+
+#optConflictSoldOut:hover {
+  border-color: #f87171 !important;
+}
+
 #optConflictReturned {
-  border: 1.5px solid #b45309 !important;
+  border: 1.5px solid #cbd5e1 !important;
   background: #ffffff !important;
 }
+
+#optConflictReturned:hover {
+  border-color: #fbbf24 !important;
+}
+
 #optConflictChangeBox {
   border: 1.5px solid #cbd5e1 !important;
   background: #f8fafc !important;
 }
+
+#optConflictChangeBox:hover {
+  border-color: #93c5fd !important;
+}
+
 [data-theme="dark"] #optConflictSoldOut {
   background: #18181b !important;
+  border-color: #3f3f46 !important;
 }
+
 [data-theme="dark"] #optConflictReturned {
   background: #18181b !important;
+  border-color: #3f3f46 !important;
 }
+
 [data-theme="dark"] #optConflictChangeBox {
   background: #27272a !important;
   border-color: #3f3f46 !important;
 }
+
 .setbox-opt-card.on[data-action="soldout"] {
   border: 2px solid #b91c1c !important;
   background: #fff5f5 !important;
   box-shadow: 0 0 0 2px rgba(185, 28, 28, 0.14) !important;
 }
+
 .setbox-opt-card.on[data-action="return"] {
   border: 2px solid #b45309 !important;
   background: #fffbeb !important;
   box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.14) !important;
 }
+
 .setbox-opt-card.on[data-action="changebox"] {
   border: 2px solid #2563eb !important;
   background: #eff6ff !important;
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14) !important;
 }
+
 .setbox-modal-footer {
   padding: 4px 0 0 0 !important;
   border-top: none !important;
   background: transparent !important;
   width: 100% !important;
 }
+
 .setbox-btn-not-in-box {
   min-width: 155px !important;
   flex: 0 0 auto !important;
   white-space: nowrap !important;
 }
+
+.setbox-btn-full-book {
+  min-width: 170px !important;
+  min-height: 44px !important;
+  padding: 6px 16px !important;
+  flex: 0 0 auto !important;
+  display: inline-flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 2px !important;
+  border-radius: 8px !important;
+  border: none !important;
+  background: #d97706 !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  line-height: 1.15 !important;
+  cursor: pointer !important;
+  text-align: center !important;
+  transition: all 0.12s ease !important;
+}
+
+.setbox-btn-full-book:hover {
+  background: #b45309 !important;
+}
+
+.setbox-btn-full-book .fbs-title {
+  font-size: 14px !important;
+  font-weight: 800 !important;
+  line-height: 1.15 !important;
+}
+
+.setbox-btn-full-book .fbs-sub {
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  opacity: 0.94 !important;
+  line-height: 1.15 !important;
+}
+
 .setbox-btn-action-primary {
   flex: 1 !important;
   white-space: nowrap !important;
@@ -25153,13 +25498,82 @@ dialog#modalShiftReportViewer[open] {
   text-align: center !important;
 }
 
+@media (min-width: 769px) {
+  .setbox-modal-modern .setbox-modal-body {
+    align-items: stretch !important;
+  }
+
+  .setbox-modal-modern .setbox-main-col {
+    justify-content: space-between !important;
+    gap: 16px !important;
+  }
+
+  .setbox-modal-modern .setbox-ticket-summary-card {
+    padding: 18px 20px !important;
+    min-height: 100px !important;
+    box-sizing: border-box !important;
+  }
+
+  .setbox-modal-modern .setbox-ticket-price-badge {
+    font-size: 30px !important;
+  }
+
+  .setbox-modal-modern .setbox-ticket-gamename {
+    font-size: 17px !important;
+  }
+
+  .setbox-modal-modern .setbox-ticket-gamepack {
+    font-size: 13.5px !important;
+  }
+
+  .setbox-modal-modern .setbox-ticket-count-text {
+    font-size: 13px !important;
+  }
+
+  .setbox-modal-modern .setbox-new-book-badge {
+    font-size: 13px !important;
+    padding: 6px 12px !important;
+  }
+
+  .setbox-modal-modern .setbox-input-label {
+    font-size: 24px !important;
+  }
+
+  .setbox-modal-modern .setbox-input-wrap {
+    height: 72px !important;
+  }
+
+  .setbox-modal-modern .setbox-number-input {
+    font-size: 30px !important;
+  }
+
+  .setbox-modal-modern .setbox-stepper-btns {
+    width: 44px !important;
+  }
+
+  .setbox-modal-modern .setbox-modal-footer {
+    padding: 0 !important;
+  }
+
+  .setbox-modal-modern .setbox-btn-not-in-box,
+  .setbox-modal-modern .setbox-btn-full-book,
+  .setbox-modal-modern .setbox-btn-action-primary,
+  .setbox-modal-modern .setbox-btn-undo,
+  .setbox-modal-modern .setbox-btn-done-green {
+    min-height: 48px !important;
+    font-size: 15px !important;
+  }
+}
+
 /* Override global dialog input / focus rules inside Set Box modal */
 .setbox-input-label.label-conflict {
   color: #b91c1c !important;
 }
+
 [data-theme="dark"] .setbox-input-label.label-conflict {
   color: #fca5a5 !important;
 }
+
 #setBoxModal #setBoxNumberInput,
 #setBoxModal #setBoxNumberInput:focus {
   border: none !important;
@@ -25168,14 +25582,17 @@ dialog#modalShiftReportViewer[open] {
   background: transparent !important;
   padding: 0 8px !important;
 }
+
 #setBoxModal #setBoxFieldWrap.wrap-conflict {
   background: #fdecec !important;
   border: 1.5px solid #b91c1c !important;
 }
+
 [data-theme="dark"] #setBoxModal #setBoxFieldWrap.wrap-conflict {
   background: rgba(185, 28, 28, 0.2) !important;
   border-color: #ef4444 !important;
 }
+
 #setBoxModal #setBoxNumberInput:focus-visible {
   outline: none !important;
 }

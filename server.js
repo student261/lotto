@@ -9,11 +9,43 @@ import https from 'https';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import * as inventoryService from './inventoryService.js';
+import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction, DEFAULT_FIRST_TICKET_NUMBER } from './src/scel.js';
+import { deduplicateSoldOutRecords } from './src/lotteryEngine.js';
+import { computeReportBoxSoldCount, calculateSoldOutRecordSalesAmount, resolveHistoricalShiftTotals, isStrictPackCollision, isPackNumberMatch, calculateExpectedDrawerCash, calculateSlotRemainingTickets, isCountUpOnly } from './src/data.js';
+import { getCorrectionsForDate } from './src/dayReportData.js';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const REAL_SERVER_DATA_DIR = path.resolve(path.join(__dirname, 'server_data'));
+const HAS_EXPLICIT_DATA_DIR = Boolean(String(process.env.DATA_DIR || '').trim());
+const DATA_DIR = HAS_EXPLICIT_DATA_DIR ? path.resolve(process.env.DATA_DIR) : REAL_SERVER_DATA_DIR;
+const IS_TEST_PROCESS =
+  process.env.NODE_ENV === 'test' ||
+  process.env.IS_TEST_BACKEND === 'true' ||
+  process.env.REQUIRE_TEST_DB === 'true' ||
+  process.env.NO_SERVER_LISTEN === 'true' ||
+  process.env.ALLOW_LOCAL_TEST_PAYMENT === 'true' ||
+  process.env.ALLOW_JSON_ONLY_STORAGE === 'true' ||
+  String(process.env.DB_NAME || process.env.MYSQLDATABASE || '').trim().toLowerCase() === 'jackpotlo_test' ||
+  /\/jackpotlo_test(?:$|[?])/i.test(String(process.env.MYSQL_URL || process.env.DATABASE_URL || '')) ||
+  (process.env.NODE_ENV !== 'production' &&
+    ['127.0.0.1', 'localhost'].includes(String(process.env.HOST || '').trim().toLowerCase()) &&
+    Boolean(String(process.env.PORT || process.env.SERVER_PORT || '').trim()) &&
+    String(process.env.PORT || process.env.SERVER_PORT || '').trim() !== '3001') ||
+  String(process.env.npm_lifecycle_event || '').includes('test') ||
+  /[/\\]tests[/\\]|(?:^|[/\\])reproduce-[^/\\]*\.mjs$|\.test\.m?js$/i.test(process.argv[1] || '');
+const pointsToRealServerData = process.platform === 'win32'
+  ? DATA_DIR.toLowerCase() === REAL_SERVER_DATA_DIR.toLowerCase()
+  : DATA_DIR === REAL_SERVER_DATA_DIR;
+if (IS_TEST_PROCESS && (!HAS_EXPLICIT_DATA_DIR || pointsToRealServerData)) {
+  throw new Error(
+    `Refusing to run test with DATA_DIR pointing at real server_data (${REAL_SERVER_DATA_DIR}). ` +
+    `Set process.env.DATA_DIR to a temporary directory before importing or spawning server.js.`
+  );
+}
 
 const app = express();
 const PORT = process.env.PORT || process.env.SERVER_PORT || 3001;
@@ -39,6 +71,65 @@ const parseIntSafe = (val, defaultVal = 0) => {
   return isNaN(n) ? defaultVal : n;
 };
 
+// Format a timestamp/ISO string into the store host's local YYYY-MM-DD business date
+// (avoids UTC midnight rollover pushing late-evening sales to the next calendar day).
+const formatLocalBusinessDate = (val = null) => {
+  const d = val ? new Date(val) : new Date();
+  if (isNaN(d.getTime())) {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const buildShiftReportPersistencePayload = (h = {}, targetStoreId = 'store_amigo', fallbackStoreJur = null) => {
+  const floatVal = parseNum(h.drawerFloat, 0);
+  const resolvedTotals = resolveHistoricalShiftTotals(h);
+  const lottoSales = parseNum(resolvedTotals.sales, 0);
+  const onlineSales = parseNum(h.onlineSales, 0);
+  const cashes = parseNum(h.cashes, 0);
+  const onlineCashes = parseNum(h.onlineCashes, 0);
+  const expectedCash = calculateExpectedDrawerCash({
+    drawerFloat: floatVal,
+    scratchSales: lottoSales,
+    onlineSales,
+    scratchCashes: cashes,
+    onlineCashes
+  });
+  const actualCash = parseNum(h.actualCashCounted, expectedCash);
+  const overShort = Number((actualCash - expectedCash).toFixed(2));
+  const shiftDate = h.endedAt
+    ? formatLocalBusinessDate(h.endedAt)
+    : (h.startedAt ? formatLocalBusinessDate(h.startedAt) : formatLocalBusinessDate());
+  const effectiveJur = parseStrictJurisdictionCode(h.lotteryJurisdiction || fallbackStoreJur) || null;
+  const snapshotSlots = Array.isArray(h.slots) && h.slots.length > 0
+    ? h.slots
+    : (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : []);
+  const soldOutRows = Array.isArray(h.soldOutThisShift)
+    ? h.soldOutThisShift
+    : (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : []);
+  return {
+    storeId: targetStoreId,
+    shiftNumber: parseIntSafe(h.shiftNumber, 1),
+    shiftDate,
+    cashier: h.cashier || 'master',
+    totalTicketsSold: parseIntSafe(resolvedTotals.tickets, 0),
+    totalSalesRevenue: lottoSales,
+    onlineSales,
+    cashes,
+    onlineCashes,
+    drawerFloat: floatVal,
+    actualCashCounted: actualCash,
+    expectedCash,
+    drawerOverShort: overShort,
+    lotteryJurisdiction: effectiveJur,
+    startedAt: h.startedAt || null,
+    endedAt: h.endedAt || null,
+    snapshotSlots,
+    soldOutRows
+  };
+};
+
 // Database configuration - Supports Railway MYSQL_URL/DATABASE_URL & individual DB_* / MYSQL* variables
 function getDatabaseConfig() {
   const config = {
@@ -50,6 +141,9 @@ function getDatabaseConfig() {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0,
+    connectTimeout: 10000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
     multipleStatements: true
   };
 
@@ -76,9 +170,11 @@ function getDatabaseConfig() {
     }
   }
 
-  // Load CA certificate if present for managed MySQL SSL connections
+  // Load CA certificate if present for remote managed MySQL SSL connections (skip loopback unless explicitly required)
+  const isLoopbackDb = config.host === 'localhost' || config.host === '127.0.0.1';
+  const sslEnabled = process.env.DB_SSL !== 'false' && (!isLoopbackDb || process.env.DB_SSL_REQUIRED === 'true');
   const caCertPath = process.env.DB_SSL_CA || process.env.DB_SSL_CA_PATH || path.join(__dirname, 'ca.pem');
-  if (fs.existsSync(caCertPath)) {
+  if (sslEnabled && fs.existsSync(caCertPath)) {
     try {
       config.ssl = {
         ca: fs.readFileSync(caCertPath, 'utf8'),
@@ -96,9 +192,188 @@ let pool = null;
 let isDbConnected = false;
 let isDbInitialized = false;
 let dbLastError = null;
+let isDbConnecting = false;
+let dbReconnectTimer = null;
+
+function isFatalDbConnectionError(err) {
+  if (!err) return false;
+  if (err.fatal) return true;
+  const code = String(err.code || '').toUpperCase();
+  return ['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST', 'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR', 'ER_SERVER_SHUTDOWN'].includes(code);
+}
+
+function markDatabaseOffline(err) {
+  isDbConnected = false;
+  dbLastError = err?.message || 'MySQL connection lost';
+  inventoryService.initInventoryService(null, false);
+}
+
+function setMockDatabaseForTest(mockPool, connected = true) {
+  if (process.env.IS_TEST_BACKEND !== 'true' && process.env.NODE_ENV !== 'test') {
+    throw new Error('setMockDatabaseForTest is allowed only in test environments.');
+  }
+  pool = mockPool || null;
+  isDbConnected = Boolean(mockPool && connected);
+  isDbInitialized = isDbConnected;
+  dbLastError = isDbConnected ? null : 'Test DB disabled';
+  inventoryService.initInventoryService(pool, isDbConnected);
+}
+
+function parseDbBoxNumberOrNull(rawBox, isFullBook = false) {
+  if (isFullBook || rawBox === null || rawBox === undefined || rawBox === '' || rawBox === '—') return null;
+  const n = parseInt(String(rawBox).trim(), 10);
+  return (!isNaN(n) && n > 0) ? n : null;
+}
+
+function isBadFieldDbErr(err) {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  return code === 'ER_BAD_FIELD_ERROR' || err?.errno === 1054 || /Unknown column/i.test(msg);
+}
+
+function isBadNullBoxDbErr(err) {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  return code === 'ER_BAD_NULL_ERROR' || err?.errno === 1048 || /cannot be null/i.test(msg);
+}
+
+async function insertDayBoxSaleRow(db, reportId, reportDate, row = {}) {
+  const isFullBook = Boolean(row.isFullBookSale || String(row.box ?? row.boxNumber ?? '') === '—');
+  const dbBoxNumber = parseDbBoxNumberOrNull(row.box ?? row.boxNumber, isFullBook);
+  const fullBookFlag = (isFullBook || dbBoxNumber === null) ? 1 : 0;
+  const baseParams = [
+    reportId,
+    reportDate,
+    dbBoxNumber,
+    row.name || row.game || '',
+    row.pack,
+    parseNum(row.price, 0),
+    parseIntSafe(row.open, 0),
+    parseIntSafe(row.close, 0),
+    row.sold,
+    parseNum(row.total, 0)
+  ];
+  try {
+    await db.query(
+      `INSERT INTO day_box_sales (
+        report_id, date, box_number, game_name, pack_number, ticket_price,
+        opening_ticket, closing_ticket, tickets_sold, sales_amount, is_full_book_sale
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [...baseParams, fullBookFlag]
+    );
+  } catch (err) {
+    const missingCol = isBadFieldDbErr(err);
+    const notNullBox = isBadNullBoxDbErr(err);
+    if (!missingCol && !notNullBox) throw err;
+    const legacySql = `INSERT INTO day_box_sales (
+      report_id, date, box_number, game_name, pack_number, ticket_price,
+      opening_ticket, closing_ticket, tickets_sold, sales_amount
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    if (missingCol) {
+      try {
+        await db.query(legacySql, baseParams);
+        return;
+      } catch (err2) {
+        if (!isBadNullBoxDbErr(err2)) throw err2;
+      }
+    }
+    const fallbackBox = dbBoxNumber === null ? 0 : dbBoxNumber;
+    const paramsWithZeroBox = [baseParams[0], baseParams[1], fallbackBox, ...baseParams.slice(3)];
+    if (!missingCol) {
+      try {
+        await db.query(
+          `INSERT INTO day_box_sales (
+            report_id, date, box_number, game_name, pack_number, ticket_price,
+            opening_ticket, closing_ticket, tickets_sold, sales_amount, is_full_book_sale
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [...paramsWithZeroBox, fullBookFlag]
+        );
+        return;
+      } catch (err3) {
+        if (!isBadFieldDbErr(err3)) throw err3;
+      }
+    }
+    await db.query(legacySql, paramsWithZeroBox);
+  }
+}
+
+async function insertShiftBoxSaleRow(db, row = {}) {
+  const isFullBook = Boolean(row.isFullBookSale || row.boxNumber === null || String(row.boxNumber ?? '') === '—');
+  const dbBoxNumber = parseDbBoxNumberOrNull(row.boxNumber, isFullBook);
+  const fullBookFlag = (isFullBook || dbBoxNumber === null) ? 1 : 0;
+  const baseParams = [
+    row.shiftId,
+    row.shiftNumber,
+    row.shiftDate,
+    dbBoxNumber,
+    row.gameName,
+    String(row.gameNumber || ''),
+    row.packNumber,
+    parseNum(row.price, 0),
+    row.startTicket || 0,
+    row.closeTicket ?? 0,
+    row.sold || 0,
+    parseNum(row.amount, 0),
+    row.isCountdown ? 1 : 0,
+    row.isSoldOut ? 1 : 0,
+    row.isReturned ? 1 : 0
+  ];
+  try {
+    await db.query(
+      `INSERT INTO shift_box_sales (
+        shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
+        ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
+        is_countdown, is_sold_out, is_returned, is_full_book_sale
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [...baseParams, fullBookFlag]
+    );
+  } catch (err) {
+    const missingCol = isBadFieldDbErr(err);
+    const notNullBox = isBadNullBoxDbErr(err);
+    if (!missingCol && !notNullBox) throw err;
+    const legacySql = `INSERT INTO shift_box_sales (
+      shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
+      ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
+      is_countdown, is_sold_out, is_returned
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    if (missingCol) {
+      try {
+        await db.query(legacySql, baseParams);
+        return;
+      } catch (err2) {
+        if (!isBadNullBoxDbErr(err2)) throw err2;
+      }
+    }
+    const fallbackBox = dbBoxNumber === null ? 0 : dbBoxNumber;
+    const paramsWithZeroBox = [baseParams[0], baseParams[1], baseParams[2], fallbackBox, ...baseParams.slice(4)];
+    if (!missingCol) {
+      try {
+        await db.query(
+          `INSERT INTO shift_box_sales (
+            shift_id, shift_number, date, box_number, game_name, game_number, pack_number,
+            ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount,
+            is_countdown, is_sold_out, is_returned, is_full_book_sale
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [...paramsWithZeroBox, fullBookFlag]
+        );
+        return;
+      } catch (err3) {
+        if (!isBadFieldDbErr(err3)) throw err3;
+      }
+    }
+    await db.query(legacySql, paramsWithZeroBox);
+  }
+}
+
+function isDbPersistenceRequired() {
+  return process.env.ALLOW_JSON_ONLY_STORAGE !== 'true';
+}
 
 // Initialize Database, Tables & Clean Views (Safe for local and cloud environments)
 async function initDatabase() {
+  if (isDbConnecting) return false;
+  isDbConnecting = true;
+  let candidatePool = null;
   try {
     // 1. In local non-production development only, attempt database creation if on localhost
     const isLocal = dbConfig.host === 'localhost' || dbConfig.host === '127.0.0.1';
@@ -108,15 +383,24 @@ async function initDatabase() {
           host: dbConfig.host,
           user: dbConfig.user,
           password: dbConfig.password,
-          port: dbConfig.port
+          port: dbConfig.port,
+          connectTimeout: 10000
         });
         await adminConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
         await adminConn.end();
       } catch (_) { }
     }
 
-    // 2. Connect pool directly to target database
-    pool = mysql.createPool(dbConfig);
+    // Close previous pool cleanly before reconnecting
+    if (pool) {
+      try { await pool.end(); } catch (_) { }
+      pool = null;
+    }
+
+    // 2. Connect pool directly to target database and verify socket immediately
+    candidatePool = mysql.createPool(dbConfig);
+    await candidatePool.query('SELECT 1');
+    pool = candidatePool;
 
     // 3. Execute safe schema.sql (uses CREATE TABLE IF NOT EXISTS)
     const schemaPath = path.join(__dirname, 'schema.sql');
@@ -136,14 +420,40 @@ async function initDatabase() {
     isDbInitialized = true;
     dbLastError = null;
     inventoryService.initInventoryService(pool, true);
+    await inventoryService.hydrateInventoryFromDatabase();
     console.log(`✅ [MySQL] Connected & synchronized with database "${dbConfig.database}" at ${dbConfig.host}:${dbConfig.port}`);
+    return true;
   } catch (err) {
+    if (candidatePool && candidatePool !== pool) {
+      try { await candidatePool.end(); } catch (_) { }
+    }
     isDbConnected = false;
     isDbInitialized = false;
     dbLastError = err.message;
     inventoryService.initInventoryService(null, false);
     console.warn(`⚠️ [MySQL] Connection error at ${dbConfig.host}:${dbConfig.port}: ${err.message}`);
+    return false;
+  } finally {
+    isDbConnecting = false;
   }
+}
+
+function startDbReconnectLoop() {
+  if (dbReconnectTimer) return;
+  dbReconnectTimer = setInterval(async () => {
+    if (isDbConnecting) return;
+    if (!isDbConnected || !pool) {
+      await initDatabase();
+      return;
+    }
+    try {
+      await pool.query('SELECT 1');
+    } catch (err) {
+      markDatabaseOffline(err);
+      await initDatabase();
+    }
+  }, 15000);
+  if (dbReconnectTimer.unref) dbReconnectTimer.unref();
 }
 
 // Hydrates in-memory cache with database-backed stores, catalog, and admins so state survives container restarts
@@ -179,6 +489,20 @@ async function syncAdminStateFromDatabase(db) {
 
     // Sync stores (including separated compliance, subscription, suspension & tokenVersion columns)
     try {
+      // SENIOR DEVELOPER APPROVAL REQUIRED BEFORE DEPLOY:
+      // Reads first_ticket_number, numbering_direction, and tickets_per_pack from lottery_states.
+      const [stateRows] = await db.query('SELECT * FROM lottery_states').catch(() => [[]]);
+      stateRows.forEach(row => upsertLotteryStateInMemory(st, {
+        code: row.code,
+        name: row.name,
+        bookDigits: Number(row.book_digits),
+        barcodeRule: row.barcode_rule,
+        isActive: Boolean(row.is_active),
+        ...(row.first_ticket_number !== undefined && row.first_ticket_number !== null && Number.isFinite(Number(row.first_ticket_number)) ? { firstTicketNumber: Number(row.first_ticket_number) } : {}),
+        ...(typeof row.numbering_direction === 'string' && /^(ASC|DESC)$/i.test(row.numbering_direction.trim()) ? { numberingDirection: row.numbering_direction.trim().toUpperCase() } : {}),
+        ...(Number(row.tickets_per_pack) > 0 ? { ticketsPerPack: Number(row.tickets_per_pack) } : {})
+      }));
+
       const [storeRows] = await db.query('SELECT * FROM stores');
       if (storeRows.length > 0) {
         storeRows.forEach(row => {
@@ -342,6 +666,42 @@ async function syncAdminStateFromDatabase(db) {
       }
     } catch (_) { }
 
+    // Hydrate admin sub-collections & legacy registered_users from MySQL KV if local file was absent/wiped
+    try {
+      const [kvRows] = await db.query(
+        "SELECT state_key, state_json FROM platform_state_kv WHERE state_key IN ('admin_state_snapshot', 'registered_users')"
+      ).catch(() => [[]]);
+      for (const kv of (kvRows || [])) {
+        if (!kv?.state_json) continue;
+        try {
+          const parsed = JSON.parse(kv.state_json);
+          if (kv.state_key === 'admin_state_snapshot' && parsed && typeof parsed === 'object') {
+            for (const listKey of ['ticketRequests', 'approvedTickets', 'allocations', 'feedback']) {
+              if (Array.isArray(parsed[listKey]) && (!Array.isArray(st[listKey]) || st[listKey].length === 0)) {
+                st[listKey] = parsed[listKey];
+              }
+            }
+            if (Array.isArray(parsed.lotteryStates)) {
+              for (const snapState of parsed.lotteryStates) {
+                if (!snapState || !snapState.code) continue;
+                const codeKey = String(snapState.code).trim().toUpperCase();
+                const existingState = getLotteryStates(st).find(s => s.code === codeKey);
+                upsertLotteryStateInMemory(st, {
+                  ...(existingState || snapState),
+                  code: codeKey,
+                  ...(existingState?.firstTicketNumber === undefined && snapState.firstTicketNumber !== undefined && snapState.firstTicketNumber !== null && Number.isFinite(Number(snapState.firstTicketNumber)) ? { firstTicketNumber: Number(snapState.firstTicketNumber) } : {}),
+                  ...(!existingState?.numberingDirection && typeof snapState.numberingDirection === 'string' && /^(ASC|DESC)$/i.test(snapState.numberingDirection.trim()) ? { numberingDirection: snapState.numberingDirection.trim().toUpperCase() } : {}),
+                  ...(!(Number(existingState?.ticketsPerPack) > 0) && Number(snapState.ticketsPerPack) > 0 ? { ticketsPerPack: Number(snapState.ticketsPerPack) } : {})
+                });
+              }
+            }
+          } else if (kv.state_key === 'registered_users' && Array.isArray(parsed) && !fs.existsSync(USERS_FILE)) {
+            writeJsonFileAtomic(USERS_FILE, JSON.stringify(parsed, null, 2));
+          }
+        } catch (_) { }
+      }
+    } catch (_) { }
+
     saveAdminState(st);
   } catch (err) {
     console.warn('Notice syncing database state on boot:', err.message);
@@ -363,16 +723,50 @@ async function ensureColumn(db, tableName, colName, colDef) {
   }
 }
 
+async function ensureNullableBoxNumberColumn(db, tableName) {
+  try {
+    const [rows] = await db.query(
+      `SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'box_number' LIMIT 1`,
+      [tableName]
+    );
+    if (rows && rows.length > 0 && String(rows[0].IS_NULLABLE || '').toUpperCase() === 'NO') {
+      await db.query(`ALTER TABLE \`${tableName}\` MODIFY COLUMN \`box_number\` INT NULL`);
+    }
+  } catch (err) {
+    console.warn(`Notice migrating nullable box_number on ${tableName}:`, err.message);
+  }
+}
+
 // Automatic Data Migration Helper - Purges empty boxes and ensures schema/columns exist
 async function migrateCleanData(db) {
   try {
     // 1. Ensure core & compliance tables/columns exist safely across MySQL 8.0 and MariaDB
+    await ensureNullableBoxNumberColumn(db, 'day_box_sales');
+    await ensureNullableBoxNumberColumn(db, 'shift_box_sales');
     await ensureColumn(db, 'day_box_sales', 'date', "VARCHAR(20) NOT NULL DEFAULT ''");
+    await ensureColumn(db, 'day_box_sales', 'is_full_book_sale', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn(db, 'shift_box_sales', 'date', "VARCHAR(30) NOT NULL DEFAULT ''");
+    await ensureColumn(db, 'shift_box_sales', 'is_full_book_sale', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn(db, 'active_dispensers', 'date', "DATE NOT NULL DEFAULT (CURRENT_DATE)");
     await ensureColumn(db, 'store_inventory', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
     await ensureColumn(db, 'daily_reports', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
+    await ensureColumn(db, 'daily_reports', 'client_report_id', 'VARCHAR(120) NULL');
+    await ensureColumn(db, 'daily_reports', 'online_cashes', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+    await ensureColumn(db, 'daily_reports', 'lottery_jurisdiction', 'VARCHAR(10) NULL');
     await ensureColumn(db, 'shift_reports', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
+    await ensureColumn(db, 'shift_reports', 'client_report_id', 'VARCHAR(120) NULL');
+    await ensureColumn(db, 'shift_reports', 'online_sales', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+    await ensureColumn(db, 'shift_reports', 'online_cashes', 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00');
+    await ensureColumn(db, 'shift_reports', 'lottery_jurisdiction', 'VARCHAR(10) NULL');
+    await ensureColumn(db, 'shift_reports', 'sold_out_snapshot', 'LONGTEXT NULL');
+    await ensureColumn(db, 'shift_reports', 'started_at', 'VARCHAR(40) NULL');
+    await ensureColumn(db, 'shift_reports', 'ended_at', 'VARCHAR(40) NULL');
+    await ensureColumn(db, 'shift_box_sales', 'game_number', "VARCHAR(20) NOT NULL DEFAULT ''");
+    await ensureColumn(db, 'shift_box_sales', 'is_countdown', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'shift_box_sales', 'is_sold_out', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'shift_box_sales', 'is_returned', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'ticket_scans_log', 'shift_number', 'INT NOT NULL DEFAULT 1');
+    await ensureColumn(db, 'ticket_scans_log', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
 
     await db.query(`
       CREATE TABLE IF NOT EXISTS \`store_pos_state\` (
@@ -416,6 +810,88 @@ async function migrateCleanData(db) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS \`revoked_admin_tokens\` (
+        \`jti\` VARCHAR(80) PRIMARY KEY,
+        \`token_hash\` VARCHAR(64) NOT NULL,
+        \`expires_at\` TIMESTAMP NOT NULL,
+        \`revoked_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX \`idx_revoked_exp\` (\`expires_at\`),
+        INDEX \`idx_token_hash\` (\`token_hash\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS \`pos_state_backups\` (
+        \`id\` VARCHAR(80) PRIMARY KEY,
+        \`store_id\` VARCHAR(60) NOT NULL,
+        \`backup_reason\` VARCHAR(60) NOT NULL DEFAULT 'snapshot',
+        \`server_revision\` INT NOT NULL DEFAULT 1,
+        \`shift_count\` INT NOT NULL DEFAULT 0,
+        \`active_box_count\` INT NOT NULL DEFAULT 0,
+        \`inventory_count\` INT NOT NULL DEFAULT 0,
+        \`state_data\` LONGTEXT NOT NULL,
+        \`created_by\` VARCHAR(80) NULL,
+        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX \`idx_backup_store_created\` (\`store_id\`, \`created_at\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS \`platform_state_kv\` (
+        \`state_key\` VARCHAR(80) PRIMARY KEY,
+        \`state_json\` LONGTEXT NOT NULL,
+        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // Safe store-scoped uniqueness migration for lottery_pack_inventory & report idempotency indexes
+    try {
+      const hasIndex = async (tableName, indexName) => {
+        const [idxRows] = await db.query(
+          `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+          [tableName, indexName]
+        );
+        return Array.isArray(idxRows) && idxRows.length > 0;
+      };
+      if (!(await hasIndex('daily_reports', 'uk_daily_client_report'))) {
+        const [dupDaily] = await db.query(
+          `SELECT store_id, client_report_id FROM daily_reports WHERE client_report_id IS NOT NULL GROUP BY store_id, client_report_id HAVING COUNT(*) > 1 LIMIT 1`
+        ).catch(() => [[]]);
+        if (!dupDaily || dupDaily.length === 0) {
+          await db.query('ALTER TABLE `daily_reports` ADD UNIQUE KEY `uk_daily_client_report` (`store_id`, `client_report_id`)');
+        }
+      }
+      if (!(await hasIndex('shift_reports', 'uk_shift_client_report'))) {
+        const [dupShift] = await db.query(
+          `SELECT store_id, client_report_id FROM shift_reports WHERE client_report_id IS NOT NULL GROUP BY store_id, client_report_id HAVING COUNT(*) > 1 LIMIT 1`
+        ).catch(() => [[]]);
+        if (!dupShift || dupShift.length === 0) {
+          await db.query('ALTER TABLE `shift_reports` ADD UNIQUE KEY `uk_shift_client_report` (`store_id`, `client_report_id`)');
+        }
+      }
+      if ((await hasIndex('lottery_pack_inventory', 'uk_physical_game_pack')) &&
+        !(await hasIndex('lottery_pack_inventory', 'uk_store_physical_game_pack'))) {
+        const [dupInv] = await db.query(
+          `SELECT store_id, game_id, pack_number FROM lottery_pack_inventory GROUP BY store_id, game_id, pack_number HAVING COUNT(*) > 1 LIMIT 1`
+        ).catch(() => [[]]);
+        if (dupInv && dupInv.length > 0) {
+          console.warn('⚠️ [MySQL Migration] Conflicting duplicate (store_id, game_id, pack_number) rows exist in lottery_pack_inventory — skipping unique index alteration.');
+        } else {
+          await db.query('ALTER TABLE `lottery_pack_inventory` DROP INDEX `uk_physical_game_pack`, ADD UNIQUE KEY `uk_store_physical_game_pack` (`store_id`, `game_id`, `pack_number`)');
+        }
+      }
+    } catch (idxErr) {
+      console.warn('⚠️ [MySQL Migration] Index migration notice:', idxErr.message);
+    }
+
+    // Safe startup cleanup: Purge revoked records expired more than 1 hour ago (clock-skew safe)
+    try {
+      await db.query(`DELETE FROM revoked_admin_tokens WHERE expires_at < (NOW() - INTERVAL 1 HOUR)`);
+    } catch (cleanErr) {
+      console.warn('Notice cleaning expired revoked admin tokens on startup:', cleanErr.message);
+    }
+
     // Separated store subscription, document, retailer authorization, software access, suspension & token_version columns
     const storeMigrations = [
       ['owner_name', 'VARCHAR(120) NULL'],
@@ -440,10 +916,30 @@ async function migrateCleanData(db) {
       ['reapproved_by', 'VARCHAR(60) NULL'],
       ['reapproval_notes', 'TEXT NULL'],
       ['last_suspension_reason', 'TEXT NULL'],
-      ['subscription_json', 'TEXT NULL']
+      ['subscription_json', 'TEXT NULL'],
+      ['lottery_jurisdiction', "VARCHAR(10) NOT NULL DEFAULT 'GA'"],
+      ['lottery_state', 'VARCHAR(10) NULL']
     ];
     for (const [col, def] of storeMigrations) {
       await ensureColumn(db, 'stores', col, def);
+    }
+    await db.query(`CREATE TABLE IF NOT EXISTS lottery_states (
+      code VARCHAR(10) NOT NULL PRIMARY KEY,
+      name VARCHAR(60) NOT NULL,
+      book_digits TINYINT NOT NULL DEFAULT 7,
+      barcode_rule VARCHAR(4) NOT NULL DEFAULT 'GA',
+      is_active TINYINT(1) NOT NULL DEFAULT 1,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )`);
+    // SENIOR DEVELOPER APPROVAL REQUIRED BEFORE DEPLOY:
+    // Persist custom state numbering rules in MySQL lottery_states table. Do not run on production without senior approval.
+    const lotteryStateMigrations = [
+      ['first_ticket_number', 'INT NULL'],
+      ['numbering_direction', 'VARCHAR(8) NULL'],
+      ['tickets_per_pack', 'INT NULL']
+    ];
+    for (const [col, def] of lotteryStateMigrations) {
+      await ensureColumn(db, 'lottery_states', col, def);
     }
 
     const appMigrations = [
@@ -471,81 +967,6 @@ async function migrateCleanData(db) {
     ];
     for (const [col, def] of auditMigrations) {
       await ensureColumn(db, 'admin_audit_logs', col, def);
-    }
-
-    // 1b. Ensure default admin & core store accounts exist in MySQL with PBKDF2-hashed credentials
-    try {
-      const defHashes = getDefaultSeedHashes();
-      await db.query(
-        `INSERT IGNORE INTO stores (store_id, store_name, owner_username, retailer_number, address, phone, total_boxes, authorization_status, operational_status, subscription_status, document_status, retailer_auth_status, software_access_status)
-         VALUES
-           ('store_amigo', 'AMIGO FOOD MART', 'amigo', 'GA-89412', '2300 MOODY RD WARNER ROBINS, GA, 31088', '(478) 923-4567', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE'),
-           ('store_downtown', 'DOWNTOWN QUICK MART', 'downtown_owner', 'GA-94103', '104 N COMMERCIAL BLVD, WARNER ROBINS, GA, 31088', '(478) 953-8821', 60, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE'),
-           ('store_anish', 'ANISH STORE', 'anish', 'GA-88510', 'Warner Robins, GA', '(478) 555-0188', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE')`
-      );
-
-      const [admRows] = await db.query("SELECT id, username, email, password_hash, is_active FROM admin_users WHERE LOWER(username) = 'admin' LIMIT 1");
-      if (admRows.length === 0) {
-        await db.query(
-          `INSERT INTO admin_users (id, username, password_hash, full_name, email, role, is_active)
-           VALUES ('adm_001', 'admin', ?, 'Platform Administrator', 'amigofoodmart2300@gmail.com', 'SUPER_ADMIN', 1)`,
-          [defHashes.admin]
-        );
-      } else {
-        const row = admRows[0];
-        const legacyAdminPasswords = ['1234', 'AX123456@', 'admin', 'AdminPass_Unified2026_SuperSecure#99', 'AdminPass_cf777d216e0933e84559#Root99', 'TestAdminPass123!', 'FinalSecurePass@2027!'];
-        let hasExplicitPasswordChange = false;
-        try {
-          const [chgRows] = await db.query(
-            "SELECT id FROM admin_audit_logs WHERE action_type IN ('ADMIN_PASSWORD_CHANGED', 'ADMIN_PASSWORD_RESET', 'ADMIN_PROVISIONED') AND LOWER(target_id) = 'admin' LIMIT 1"
-          );
-          hasExplicitPasswordChange = chgRows.length > 0;
-        } catch (_) { }
-        const matchesLegacySeed = !row.password_hash || legacyAdminPasswords.some(p => verifyPassword(p, row.password_hash));
-        // Upgrade any legacy script/schema/backdoor seed hash (or un-migrated admin without an explicit password change) to PBKDF2(aj123456@)
-        if (!verifyPassword('aj123456@', row.password_hash) && (matchesLegacySeed || !hasExplicitPasswordChange)) {
-          await db.query('UPDATE admin_users SET password_hash = ?, is_active = 1 WHERE id = ?', [defHashes.admin, row.id]);
-        } else if (!row.is_active) {
-          await db.query('UPDATE admin_users SET is_active = 1 WHERE id = ?', [row.id]);
-        }
-        if (!row.email || row.email.toLowerCase() === 'admin@jackpotlo.com') {
-          await db.query("UPDATE admin_users SET email = 'amigofoodmart2300@gmail.com' WHERE id = ?", [row.id]);
-        }
-      }
-
-      await db.query(
-        `INSERT IGNORE INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
-         VALUES
-           ('usr_amigo_1', 'store_amigo', 'amigo', 'amigofoodmart2300@gmail.com', 'amigofoodmart2300@gmail.com', ?, 'Amigo Food Mart', 'STORE_USER', 'APPROVED', 1, 'SYSTEM_SEED', CURRENT_TIMESTAMP),
-           ('usr_anish_1', 'store_anish', 'anish', 'anish', 'anish', ?, 'Anish Store', 'STORE_USER', 'APPROVED', 1, 'SYSTEM_SEED', CURRENT_TIMESTAMP)`,
-        [defHashes.amigo, defHashes.anish]
-      );
-
-      // Upgrade legacy seed store_users rows in MySQL if they still hold old placeholder/backdoor hashes
-      const [coreStoreUsers] = await db.query("SELECT id, username, store_id, password_hash, account_status, is_active FROM store_users WHERE LOWER(username) IN ('amigo', 'anish')");
-      const legacyStorePasswords = ['1234', 'Store1234!', 'StorePass_f1441d8249a4acfc2974!2026', 'AX123456@', '0000'];
-      for (const su of coreStoreUsers) {
-        const uName = (su.username || '').toLowerCase();
-        const targetPass = uName === 'amigo' ? '0000' : 'AX123456@';
-        const targetHash = uName === 'amigo' ? defHashes.amigo : defHashes.anish;
-        let hasStorePassChange = false;
-        try {
-          const [sChg] = await db.query(
-            "SELECT id FROM admin_audit_logs WHERE action_type = 'STORE_PASSWORD_CHANGED' AND (LOWER(target_id) = ? OR LOWER(store_id) = ?) LIMIT 1",
-            [uName, (su.store_id || '').toLowerCase()]
-          );
-          hasStorePassChange = sChg.length > 0;
-        } catch (_) { }
-        const matchesLegacy = !su.password_hash || legacyStorePasswords.some(p => verifyPassword(p, su.password_hash));
-        if (!verifyPassword(targetPass, su.password_hash) && (matchesLegacy || !hasStorePassChange)) {
-          await db.query(
-            'UPDATE store_users SET password_hash = ?, account_status = ?, is_active = 1 WHERE id = ?',
-            [targetHash, 'APPROVED', su.id]
-          );
-        }
-      }
-    } catch (seedErr) {
-      console.warn('⚠️ [MySQL Migration] Default account seed notice:', seedErr.message);
     }
 
     // 2. PURGE ALL EMPTY BOXES from existing database
@@ -586,7 +1007,7 @@ async function migrateCleanData(db) {
     await db.query(`
       UPDATE shift_box_sales sbs
       INNER JOIN shift_reports sr ON sbs.shift_id = sr.id
-      SET sbs.date = COALESCE(NULLIF(sr.shift_date, ''), DATE_FORMAT(sr.created_at, '%Y-%m-%d'), 'CURRENT')
+      SET sbs.date = COALESCE(sr.shift_date, sr.started_at, 'CURRENT')
       WHERE sbs.date = '' OR sbs.date IS NULL
     `);
 
@@ -599,41 +1020,23 @@ async function migrateCleanData(db) {
         try { boxes = JSON.parse(dr.boxes_data); } catch (_) { }
         for (const b of boxes) {
           // SKIP EMPTY BOXES
-          if (b.isEmpty || !b.name || b.name === 'EMPTY' || !b.pack || b.pack === '---') continue;
+          const bName = b.name || b.game;
+          if (b.isEmpty || !bName || bName === 'EMPTY' || !b.pack || b.pack === '---') continue;
 
           if (b.isMultiPack && Array.isArray(b.subRows)) {
             for (const sr of b.subRows) {
-              if (!sr.name || sr.name === 'EMPTY' || !sr.pack || sr.pack === '---') continue;
+              const srName = sr.name || sr.game;
+              if (!srName || srName === 'EMPTY' || !sr.pack || sr.pack === '---') continue;
               const openT = parseIntSafe(sr.open, 0);
               const closeT = parseIntSafe(sr.close, 0);
-              const sold = Math.max(0, closeT - openT);
-              await db.query(
-                `INSERT INTO day_box_sales (
-                  report_id, date, box_number, game_name, pack_number, ticket_price,
-                  opening_ticket, closing_ticket, tickets_sold, sales_amount
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [
-                  dr.id, dr.report_date, b.box, sr.name, sr.pack,
-                  parseNum(sr.price, 0), openT, closeT, sold,
-                  parseNum(sr.total, 0)
-                ]
-              );
+              const sold = computeReportBoxSoldCount({ ...sr, open: openT, close: closeT });
+              await insertDayBoxSaleRow(db, dr.id, dr.report_date, { ...sr, box: b.box, name: srName, open: openT, close: closeT, sold });
             }
           } else {
             const openT = parseIntSafe(b.open, 0);
             const closeT = parseIntSafe(b.close, 0);
-            const sold = Math.max(0, closeT - openT);
-            await db.query(
-              `INSERT INTO day_box_sales (
-                report_id, date, box_number, game_name, pack_number, ticket_price,
-                opening_ticket, closing_ticket, tickets_sold, sales_amount
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                dr.id, dr.report_date, b.box, b.name,
-                b.pack, parseNum(b.price, 0), openT, closeT,
-                sold, parseNum(b.total, 0)
-              ]
-            );
+            const sold = computeReportBoxSoldCount({ ...b, open: openT, close: closeT });
+            await insertDayBoxSaleRow(db, dr.id, dr.report_date, { ...b, name: bName, open: openT, close: closeT, sold });
           }
         }
       }
@@ -646,26 +1049,73 @@ async function migrateCleanData(db) {
       if (existing[0].c === 0 && sr.slots_snapshot) {
         let slots = [];
         try { slots = JSON.parse(sr.slots_snapshot); } catch (_) { }
-        const sDate = sr.shift_date || (sr.created_at ? String(sr.created_at).slice(0, 10) : new Date().toLocaleDateString('en-US'));
+        const sDate = sr.shift_date || (sr.started_at ? formatLocalBusinessDate(sr.started_at) : formatLocalBusinessDate());
         for (const s of slots) {
-          // SKIP EMPTY BOXES
-          if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || !s.gameName || s.gameName === 'Empty Slot') continue;
+          // SKIP EMPTY OR PENDING BOXES
+          if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || s.status === 'PENDING_ACTIVATION' || s.isEmpty || !s.gameName || s.gameName === 'Empty Slot') continue;
 
-          const sold = Math.max(0, (s.currentTicket || 0) - (s.startTicket || 0));
+          const sold = computeReportBoxSoldCount(s, { jurisdiction: sr.lottery_jurisdiction || s.jurisdiction });
           const amt = sold * parseNum(s.price, 0);
-          await db.query(
-            `INSERT INTO shift_box_sales (
-              shift_id, shift_number, date, box_number, game_name, pack_number,
-              ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              sr.id, sr.shift_number, sDate, s.boxNumber, s.gameName,
-              s.packNumber, parseNum(s.price, 0), s.startTicket || 0,
-              s.currentTicket || 0, sold, amt
-            ]
-          );
+          await insertShiftBoxSaleRow(db, {
+            shiftId: sr.id,
+            shiftNumber: sr.shift_number,
+            shiftDate: sDate,
+            boxNumber: s.boxNumber,
+            gameName: s.gameName,
+            gameNumber: s.barcodePrefix || s.gameNumber || '',
+            packNumber: s.packNumber,
+            price: parseNum(s.price, 0),
+            startTicket: s.startTicket || 0,
+            closeTicket: s.currentTicket ?? 0,
+            sold,
+            amount: amt,
+            isCountdown: isCountUpOnly(s, { jurisdiction: sr.lottery_jurisdiction || s.jurisdiction }) ? false : Boolean(s.isCountdown),
+            isSoldOut: s.status === 'SOLD_OUT' || Boolean(s.isSoldOut),
+            isReturned: Boolean(s.isReturned),
+            isFullBookSale: Boolean(s.isFullBookSale)
+          });
         }
       }
+    }
+
+    // 6b. Ensure default admin & core store accounts exist in MySQL with PBKDF2-hashed credentials
+    try {
+      const defHashes = getDefaultSeedHashes();
+      await db.query(
+        `INSERT IGNORE INTO stores (store_id, store_name, owner_username, retailer_number, address, phone, total_boxes, authorization_status, operational_status, subscription_status, document_status, retailer_auth_status, software_access_status, lottery_jurisdiction, lottery_state)
+         VALUES
+           ('store_amigo', 'AMIGO FOOD MART', 'amigo', 'GA-89412', '2300 MOODY RD WARNER ROBINS, GA, 31088', '(478) 923-4567', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'GA', 'GA'),
+           ('store_downtown', 'DOWNTOWN QUICK MART', 'downtown_owner', 'GA-94103', '104 N COMMERCIAL BLVD, WARNER ROBINS, GA, 31088', '(478) 953-8821', 60, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'GA', 'GA'),
+           ('store_anish', 'ANISH STORE', 'anish', 'SC-88510', 'South Carolina, USA', '(478) 555-0188', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'SC', 'SC')`
+      );
+
+      const [admRows] = await db.query("SELECT id, username, email, password_hash FROM admin_users WHERE LOWER(username) = 'admin' LIMIT 1");
+      if (admRows.length === 0) {
+        await db.query(
+          `INSERT INTO admin_users (id, username, password_hash, full_name, email, role, is_active)
+           VALUES ('adm_001', 'admin', ?, 'Platform Administrator', 'amigofoodmart2300@gmail.com', 'SUPER_ADMIN', 1)`,
+          [defHashes.admin]
+        );
+      } else {
+        const row = admRows[0];
+        // Upgrade legacy insecure '1234' schema seed so admin login matches provisioned PBKDF2 credentials
+        if (verifyPassword('1234', row.password_hash)) {
+          await db.query('UPDATE admin_users SET password_hash = ? WHERE id = ?', [defHashes.admin, row.id]);
+        }
+        if (!row.email || row.email.toLowerCase() === 'admin@jackpotlo.com') {
+          await db.query("UPDATE admin_users SET email = 'amigofoodmart2300@gmail.com' WHERE id = ?", [row.id]);
+        }
+      }
+
+      await db.query(
+        `INSERT IGNORE INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
+         VALUES
+           ('usr_amigo_1', 'store_amigo', 'amigo', 'amigofoodmart2300@gmail.com', 'amigofoodmart2300@gmail.com', ?, 'Amigo Food Mart', 'STORE_USER', 'APPROVED', 1, 'SYSTEM_SEED', CURRENT_TIMESTAMP),
+           ('usr_anish_1', 'store_anish', 'anish', 'anish', 'anish', ?, 'Anish Store', 'STORE_USER', 'APPROVED', 1, 'SYSTEM_SEED', CURRENT_TIMESTAMP)`,
+        [defHashes.amigo, defHashes.anish]
+      );
+    } catch (seedErr) {
+      console.warn('⚠️ [MySQL Migration] Default account seed notice:', seedErr.message);
     }
 
     // 7. Sync active dispensers from pos_state (ONLY loaded active boxes)
@@ -698,8 +1148,8 @@ async function syncStateToNormalizedTables(state, db) {
         await db.query('DELETE FROM active_dispensers WHERE box_number = ?', [s.boxNumber]);
       } else {
         activeBoxNums.push(s.boxNumber);
-        const sold = Math.max(0, (s.currentTicket || 0) - (s.startTicket || 0));
-        const rem = Math.max(0, (s.packSize || 0) - (s.currentTicket || 0));
+        const sold = computeReportBoxSoldCount(s);
+        const rem = calculateSlotRemainingTickets(s);
         const amt = sold * parseNum(s.price, 0);
 
         await db.query(
@@ -739,7 +1189,7 @@ async function syncStateToNormalizedTables(state, db) {
     for (const inv of state.inventory) {
       if (!inv.packNumber) continue;
       const pPrice = parseNum(inv.price, 1);
-      const pSize = inv.packSize || (pPrice >= 50 ? 18 : Math.floor(300 / pPrice));
+      const pSize = parseIntSafe(inv.packSize) || (pPrice >= 50 ? 18 : Math.floor(300 / pPrice)); // may arrive as "10 tickets"
       const todayStr = new Date().toLocaleDateString('en-US');
 
       await db.query(
@@ -765,7 +1215,9 @@ async function syncStateToNormalizedTables(state, db) {
 // =============================================================
 
 // Root Service Info Endpoint
-app.get('/', (req, res) => {
+app.get('/', (req, res, next) => {
+  // Built site present: '/' is the LottoTrack Pro landing page (served by express.static below)
+  if (fs.existsSync(path.join(__dirname, 'dist', 'index.html'))) return next();
   res.json({
     service: 'Jackpotlo API',
     status: 'running',
@@ -776,18 +1228,24 @@ app.get('/', (req, res) => {
 // Safe Cloud & Railway Health Check Endpoint
 app.get(['/health', '/api/health'], async (req, res) => {
   let dbHealthy = false;
-  if (isDbConnected && pool) {
+  if (isDbInitialized && pool) {
     try {
       await pool.query('SELECT 1');
       dbHealthy = true;
-    } catch (_) { }
+      isDbConnected = true;
+      dbLastError = null;
+    } catch (err) {
+      markDatabaseOffline(err);
+    }
   }
+  const databaseStatus = dbHealthy ? 'connected' : (isDbConnecting ? 'initializing' : 'offline');
   res.status(200).json({
     status: 'ok',
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
-    database: dbHealthy ? 'connected' : (isDbConnected ? 'connected' : 'offline'),
-    databaseName: isDbConnected ? dbConfig.database : undefined,
+    database: databaseStatus,
+    databaseName: dbHealthy ? dbConfig.database : undefined,
+    databaseError: !dbHealthy ? (dbLastError || (isDbConnecting ? 'Initializing database' : 'MySQL not connected')) : undefined,
     version: '1.0.0'
   });
 });
@@ -795,10 +1253,15 @@ app.get(['/health', '/api/health'], async (req, res) => {
 // 1. Health & Connection Status Check
 app.get('/api/db-status', async (req, res) => {
   if (!pool || !isDbInitialized) {
-    return res.json({ connected: false, initializing: Boolean(pool), message: pool ? 'MySQL schema migration & hydration in progress...' : 'MySQL Pool is not initialized.', error: dbLastError });
+    return res.status(503).json({
+      connected: false,
+      initializing: Boolean(isDbConnecting),
+      message: isDbConnecting ? 'MySQL schema migration & hydration in progress...' : 'MySQL Pool is not initialized.',
+      error: dbLastError || 'Database offline'
+    });
   }
   try {
-    const [rows] = await pool.query('SELECT 1 + 1 AS solution');
+    await pool.query('SELECT 1 + 1 AS solution');
     isDbConnected = true;
     dbLastError = null;
     res.json({
@@ -810,8 +1273,7 @@ app.get('/api/db-status', async (req, res) => {
       status: 'Online & Synced'
     });
   } catch (err) {
-    isDbConnected = false;
-    dbLastError = err.message;
+    markDatabaseOffline(err);
     res.status(500).json({ connected: false, error: err.message });
   }
 });
@@ -819,47 +1281,70 @@ app.get('/api/db-status', async (req, res) => {
 // 2. Save Daily Report (Saves Parent + Itemized Active Box Sales with Date)
 app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
   const d = req.body || {};
-  const hasDaySales = parseNum(d.totalScratcherSales, 0) > 0 || (Array.isArray(d.boxes) && d.boxes.some(b => {
-    if (b.isMultiPack && Array.isArray(b.subRows)) return b.subRows.some(sr => parseIntSafe(sr.close, 0) > parseIntSafe(sr.open, 0) || parseNum(sr.total, 0) > 0);
-    return !b.isEmpty && (parseIntSafe(b.close, 0) > parseIntSafe(b.open, 0) || parseNum(b.total, 0) > 0);
-  }));
-  if (hasDaySales) {
-    const authChk = await checkStoreRetailerAuthForSales(req, d.storeId);
-    if (!authChk.allowed) {
-      return res.status(403).json({
-        success: false,
-        code: 'RETAILER_AUTH_REQUIRED',
-        retailerAuthStatus: authChk.retailerAuthStatus,
-        message: 'Access Denied: Cannot record lottery sales in Daily Report until official lottery retailer authorization is VALID.'
-      });
-    }
+  const targetStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (d.storeId || req.authorizedStoreId);
+  if (!targetStoreId) {
+    return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
   }
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  const existingPos = await loadExistingPosState(targetStoreId, getPosStateFilePath(targetStoreId));
+  const corrCheck = validateIncomingReportCorrections(req, existingPos, d);
+  if (!corrCheck.ok) {
+    return res.status(corrCheck.status).json({ success: false, code: corrCheck.code, message: corrCheck.message });
+  }
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
 
+  let conn = null;
   try {
-    const reportDate = d.reportDate || new Date().toLocaleDateString('en-US');
+    const reportDate = d.reportDate || formatLocalBusinessDate();
     const reportTime = d.reportTime || new Date().toLocaleTimeString('en-US');
-    const net = (parseNum(d.totalSales, 0) || (parseNum(d.totalScratcherSales, 0) + parseNum(d.onlineSales, 0))) -
-      (parseNum(d.totalCashes, 0) || (parseNum(d.cashes, 0) + parseNum(d.onlineCashes, 0)));
+    const scratchSales = parseNum(d.totalScratcherSales, 0);
+    const onlineSales = parseNum(d.onlineSales, 0);
+    const scratchCashes = parseNum(d.cashes, 0);
+    const onlineCashes = parseNum(d.onlineCashes, 0);
+    const net = (parseNum(d.totalSales, 0) || (scratchSales + onlineSales)) -
+      (parseNum(d.totalCashes, 0) || (scratchCashes + onlineCashes));
+
+    const dayStoreRecord = (getAdminState()?.stores || []).find(s => s.storeId === targetStoreId) || req.storeRecord;
+    const dayJur = parseStrictJurisdictionCode(d.lotteryJurisdiction || dayStoreRecord?.lotteryJurisdiction) || null;
+    const clientReportId = String(d.clientReportId || d.id || '').trim().slice(0, 120) || null;
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    if (clientReportId) {
+      const [existing] = await conn.query(
+        'SELECT id FROM daily_reports WHERE store_id = ? AND client_report_id = ? LIMIT 1',
+        [targetStoreId, clientReportId]
+      );
+      if (existing && existing.length > 0) {
+        await conn.commit();
+        return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: existing[0].id, message: 'Daily report already persisted.' });
+      }
+    }
 
     const query = `
       INSERT INTO daily_reports (
-        report_date, report_time, cashier, store_name, total_scratcher_sales,
-        online_sales, cashes, total_sales, net_balance, boxes_data
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        report_date, report_time, user_id, store_name, total_scratcher_sales,
+        online_sales, cashes, online_cashes, total_sales, net_balance, boxes_data, store_id, lottery_jurisdiction, client_report_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
-    const [result] = await pool.query(query, [
+    const [result] = await conn.query(query, [
       reportDate,
       reportTime,
-      d.userId || 'master',
-      d.storeName || 'AMIGO FOOD MART',
-      parseNum(d.totalScratcherSales, 0),
-      parseNum(d.onlineSales, 0),
-      parseNum(d.cashes, 0) + parseNum(d.onlineCashes, 0),
-      parseNum(d.totalSales, 0),
+      d.userId || d.cashier || 'master',
+      d.storeName || dayStoreRecord?.storeName || '',
+      scratchSales,
+      onlineSales,
+      scratchCashes,
+      onlineCashes,
+      parseNum(d.totalSales, 0) || (scratchSales + onlineSales),
       net,
-      JSON.stringify(d.boxes || [])
+      JSON.stringify(d.boxes || []),
+      targetStoreId,
+      dayJur,
+      clientReportId
     ]);
 
     const reportId = result.insertId;
@@ -868,57 +1353,64 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
     if (Array.isArray(d.boxes) && d.boxes.length > 0) {
       for (const b of d.boxes) {
         // Skip empty dispenser boxes
-        if (b.isEmpty || !b.name || b.name === 'EMPTY' || !b.pack || b.pack === '---') continue;
+        const bName = b.name || b.game;
+        if (b.isEmpty || !bName || bName === 'EMPTY' || !b.pack || b.pack === '---') continue;
 
         if (b.isMultiPack && Array.isArray(b.subRows)) {
           for (const sr of b.subRows) {
-            if (!sr.name || sr.name === 'EMPTY' || !sr.pack || sr.pack === '---') continue;
+            const srName = sr.name || sr.game;
+            if (!srName || srName === 'EMPTY' || !sr.pack || sr.pack === '---') continue;
             const openT = parseIntSafe(sr.open, 0);
             const closeT = parseIntSafe(sr.close, 0);
-            const sold = Math.max(0, closeT - openT);
-            await pool.query(
-              `INSERT INTO day_box_sales (
-                report_id, date, box_number, game_name, pack_number, ticket_price,
-                opening_ticket, closing_ticket, tickets_sold, sales_amount
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                reportId, reportDate, b.box, sr.name, sr.pack,
-                parseNum(sr.price, 0), openT, closeT, sold,
-                parseNum(sr.total, 0)
-              ]
-            );
+            const sold = computeReportBoxSoldCount({ ...sr, open: openT, close: closeT });
+            await insertDayBoxSaleRow(conn, reportId, reportDate, { ...sr, box: b.box, name: srName, open: openT, close: closeT, sold });
           }
         } else {
           const openT = parseIntSafe(b.open, 0);
           const closeT = parseIntSafe(b.close, 0);
-          const sold = Math.max(0, closeT - openT);
-          await pool.query(
-            `INSERT INTO day_box_sales (
-              report_id, date, box_number, game_name, pack_number, ticket_price,
-              opening_ticket, closing_ticket, tickets_sold, sales_amount
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              reportId, reportDate, b.box, b.name,
-              b.pack, parseNum(b.price, 0), openT, closeT,
-              sold, parseNum(b.total, 0)
-            ]
-          );
+          const sold = computeReportBoxSoldCount({ ...b, open: openT, close: closeT });
+          await insertDayBoxSaleRow(conn, reportId, reportDate, { ...b, name: bName, open: openT, close: closeT, sold });
         }
       }
     }
 
-    res.json({ success: true, insertId: reportId, message: 'Daily report saved with date and active boxes!' });
+    await conn.commit();
+    res.json({ success: true, persistedToDb: true, insertId: reportId, message: 'Daily report saved with date and active boxes!' });
   } catch (err) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    if (err?.code === 'ER_DUP_ENTRY' && (d.clientReportId || d.id)) {
+      try {
+        const dupStore = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : (d.storeId || req.authorizedStoreId || 'store_amigo');
+        const cid = String(d.clientReportId || d.id).trim().slice(0, 120);
+        const [ex] = await pool.query('SELECT id FROM daily_reports WHERE store_id = ? AND client_report_id = ? LIMIT 1', [dupStore, cid]);
+        if (ex && ex.length > 0) {
+          return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: ex[0].id, message: 'Daily report already persisted.' });
+        }
+      } catch (_) { }
+    }
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Database connection lost — daily report was not saved.' });
+    }
     console.error('Error saving daily report to MySQL:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, persistedToDb: false, error: err.message });
+  } finally {
+    if (conn) {
+      try { conn.release(); } catch (_) { }
+    }
   }
 });
 
 // 3. Get All Daily Reports
 app.get('/api/day-reports', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
-    const [rows] = await pool.query('SELECT * FROM daily_reports ORDER BY id DESC LIMIT 100');
+    const scopedStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    const [rows] = await pool.query('SELECT * FROM daily_reports WHERE store_id = ? ORDER BY id DESC LIMIT 100', [scopedStoreId]);
     res.json({ success: true, reports: rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -927,9 +1419,15 @@ app.get('/api/day-reports', requireStoreActive, async (req, res) => {
 
 // 4. Get Itemized Box Sales for a Day Report
 app.get('/api/day-report/:id/boxes', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
-    const [rows] = await pool.query('SELECT * FROM day_box_sales WHERE report_id = ? ORDER BY box_number', [req.params.id]);
+    const scopedStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    const [rows] = await pool.query(
+      'SELECT b.* FROM day_box_sales b INNER JOIN daily_reports r ON b.report_id = r.id WHERE b.report_id = ? AND r.store_id = ? ORDER BY COALESCE(b.box_number, 999999)',
+      [req.params.id, scopedStoreId]
+    );
     res.json({ success: true, boxes: rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -939,88 +1437,204 @@ app.get('/api/day-report/:id/boxes', requireStoreActive, async (req, res) => {
 // 5. Save Shift Report (Saves Parent + Itemized Active Box Sales with Date)
 app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
   const h = req.body || {};
-  const hasShiftSales = parseIntSafe(h.totalTicketsSold, 0) > 0 || parseNum(h.totalSalesRevenue, 0) > 0 ||
-    (Array.isArray(h.slots) && h.slots.some(s => (Number(s.currentTicket) || 0) > (Number(s.startTicket) || 0)));
-  if (hasShiftSales) {
-    const authChk = await checkStoreRetailerAuthForSales(req, h.storeId);
-    if (!authChk.allowed) {
-      return res.status(403).json({
-        success: false,
-        code: 'RETAILER_AUTH_REQUIRED',
-        retailerAuthStatus: authChk.retailerAuthStatus,
-        message: 'Access Denied: Cannot record lottery sales in Shift Report until official lottery retailer authorization is VALID.'
-      });
-    }
+  const targetStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (h.storeId || req.authorizedStoreId);
+  if (!targetStoreId) {
+    return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
   }
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  const existingPos = await loadExistingPosState(targetStoreId, getPosStateFilePath(targetStoreId));
+  const corrCheck = validateIncomingReportCorrections(req, existingPos, h);
+  if (!corrCheck.ok) {
+    return res.status(corrCheck.status).json({ success: false, code: corrCheck.code, message: corrCheck.message });
+  }
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
 
+  let conn = null;
+  let rawClientId = null;
   try {
-    const floatVal = parseNum(h.drawerFloat, 0);
-    const lottoSales = parseNum(h.totalSalesRevenue, 0);
-    const cashes = parseNum(h.cashes, 0);
-    const expectedCash = floatVal + lottoSales - cashes;
-    const actualCash = parseNum(h.actualCashCounted, expectedCash);
-    const overShort = actualCash - expectedCash;
-    const shiftDate = h.endedAt ? String(h.endedAt).slice(0, 10) : (h.startedAt ? String(h.startedAt).slice(0, 10) : new Date().toLocaleDateString('en-US'));
+    const shiftStoreRecord = (getAdminState()?.stores || []).find(s => s.storeId === targetStoreId) || req.storeRecord;
+    const payload = buildShiftReportPersistencePayload(h, targetStoreId, shiftStoreRecord?.lotteryJurisdiction || null);
+    const {
+      shiftNumber,
+      shiftDate,
+      cashier,
+      totalTicketsSold,
+      totalSalesRevenue: lottoSales,
+      onlineSales,
+      cashes,
+      onlineCashes,
+      drawerFloat: floatVal,
+      actualCashCounted: actualCash,
+      expectedCash,
+      drawerOverShort: overShort,
+      lotteryJurisdiction: effectiveJur,
+      startedAt,
+      endedAt,
+      snapshotSlots,
+      soldOutRows
+    } = payload;
+    const shiftCustomGames = Array.isArray(h.customGames) ? h.customGames : [];
+
+    rawClientId = String(h.clientReportId || h.id || (shiftNumber && endedAt ? `shift_${targetStoreId}_${shiftNumber}_${endedAt}` : '')).trim().slice(0, 120) || null;
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    if (rawClientId || (shiftNumber && startedAt && endedAt)) {
+      const [existing] = await conn.query(
+        `SELECT id FROM shift_reports
+         WHERE store_id = ?
+           AND ((? IS NOT NULL AND client_report_id = ?) OR (? IS NOT NULL AND ? IS NOT NULL AND shift_number = ? AND started_at = ? AND ended_at = ?))
+         LIMIT 1`,
+        [targetStoreId, rawClientId, rawClientId, startedAt || null, endedAt || null, shiftNumber, startedAt || '', endedAt || '']
+      );
+      if (existing && existing.length > 0) {
+        await conn.commit();
+        return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: existing[0].id, expectedCash, shiftDate, message: 'Shift report already persisted.' });
+      }
+    }
 
     const query = `
       INSERT INTO shift_reports (
-        shift_number, shift_date, cashier, tickets_sold, total_sales,
-        cashes, drawer_float, actual_cash_counted, expected_cash,
-        drawer_over_short, slots_snapshot
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        shift_number, shift_date, cashier, total_tickets_sold, total_sales_revenue,
+        online_sales, cashes, online_cashes, drawer_float, actual_cash_counted, expected_cash,
+        drawer_over_short, slots_snapshot, sold_out_snapshot, lottery_jurisdiction, started_at, ended_at, store_id, client_report_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
-    const [result] = await pool.query(query, [
-      parseIntSafe(h.shiftNumber, 1),
+    const [result] = await conn.query(query, [
+      shiftNumber,
       shiftDate,
-      h.cashier || 'master',
-      parseIntSafe(h.totalTicketsSold, 0),
+      cashier,
+      totalTicketsSold,
       lottoSales,
+      onlineSales,
       cashes,
+      onlineCashes,
       floatVal,
       actualCash,
       expectedCash,
       overShort,
-      JSON.stringify(h.slots || [])
+      JSON.stringify(snapshotSlots),
+      JSON.stringify(soldOutRows),
+      effectiveJur,
+      startedAt,
+      endedAt,
+      targetStoreId,
+      rawClientId
     ]);
 
     const shiftId = result.insertId;
 
-    // Insert Itemized Shift Box Sales (NO EMPTY BOXES - DATE ALWAYS INCLUDED)
-    if (Array.isArray(h.slots) && h.slots.length > 0) {
-      for (const s of h.slots) {
-        // Skip empty dispenser boxes
-        if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || !s.gameName || s.gameName === 'Empty Slot') continue;
+    // Insert Itemized Shift Box Sales (NO EMPTY BOXES, includes sold-out/replaced rolls & Not in box full-book sales once)
+    const shiftStateConfig = getStoreLotteryFormat(getAdminState(), shiftStoreRecord);
+    const shiftCorrs = getCorrectionsForDate({ dayReportCorrections: Array.isArray(h.dayReportCorrections) ? h.dayReportCorrections : [] }, shiftDate);
+    const findCorrForShiftItem = (boxNum, packNum, isFbs = false) => shiftCorrs.find(c => {
+      const cFbs = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
+      if (isFbs || cFbs) return isFbs && cFbs && (!packNum || !c.packNumber || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber));
+      if (Number(c.boxNumber ?? c.box) !== Number(boxNum)) return false;
+      return (!c.origPackNumber && !c.packNumber) || !packNum || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber) || isPackNumberMatch(packNum, c.newPackNumber || c.packNumber);
+    }) || null;
 
-        const sold = Math.max(0, (s.currentTicket || 0) - (s.startTicket || 0));
-        const amt = sold * parseNum(s.price, 0);
-        await pool.query(
-          `INSERT INTO shift_box_sales (
-            shift_id, shift_number, date, box_number, game_name, pack_number,
-            ticket_price, start_ticket, close_ticket, tickets_sold, sales_amount
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            shiftId, parseIntSafe(h.shiftNumber, 1), shiftDate, s.boxNumber,
-            s.gameName, s.packNumber, parseNum(s.price, 0),
-            s.startTicket || 0, s.currentTicket || 0, sold, amt
-          ]
+    const dedupedSoldOutRows = deduplicateSoldOutRecords(soldOutRows, { includeReturns: true, customGames: shiftCustomGames, jurisdiction: effectiveJur });
+    for (const so of dedupedSoldOutRows) {
+      if (!so || !so.packNumber || so.packNumber === '---' || !so.gameName) continue;
+      const soCtx = { jurisdiction: so.jurisdiction || effectiveJur, customGames: shiftCustomGames, ...(shiftStateConfig ? { stateConfig: shiftStateConfig } : {}) };
+      const corr = findCorrForShiftItem(so.isFullBookSale ? '—' : so.boxNumber, so.packNumber, Boolean(so.isFullBookSale));
+      const sold = corr ? parseIntSafe(corr.newSold, 0) : computeReportBoxSoldCount(so, soCtx);
+      const amt = corr ? parseNum(corr.newAmount, sold * parseNum(so.price, 0)) : calculateSoldOutRecordSalesAmount(so, soCtx);
+      await insertShiftBoxSaleRow(conn, {
+        shiftId,
+        shiftNumber,
+        shiftDate,
+        boxNumber: so.isFullBookSale ? null : so.boxNumber,
+        gameName: corr?.newGameName || so.gameName,
+        gameNumber: corr?.newGameNumber !== undefined ? corr.newGameNumber : (so.barcodePrefix || so.gameNumber || ''),
+        packNumber: corr?.newPackNumber || so.packNumber,
+        price: corr?.newPrice !== undefined ? parseNum(corr.newPrice, 0) : parseNum(so.price, 0),
+        startTicket: corr?.newOpen ?? so.startTicket ?? 0,
+        closeTicket: corr?.newClose ?? so.closeTicket ?? so.currentTicket ?? 0,
+        sold,
+        amount: amt,
+        isCountdown: isCountUpOnly(so, soCtx) ? false : Boolean(so.isCountdown),
+        isSoldOut: !so.isReturned,
+        isReturned: Boolean(so.isReturned),
+        isFullBookSale: Boolean(so.isFullBookSale)
+      });
+    }
+    if (snapshotSlots.length > 0) {
+      for (const s of snapshotSlots) {
+        // Skip empty, pending, or prior-shift carried sold-out dispenser boxes
+        if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || s.status === 'PENDING_ACTIVATION' || s.isEmpty || s.carriedOverSoldOut || !s.gameName || s.gameName === 'Empty Slot') continue;
+        // Skip if identical physical pack for this box already recorded in soldOutRows
+        const dupSoldOut = dedupedSoldOutRows.some(so =>
+          so && (Boolean(so.isFullBookSale) ? Boolean(s.isFullBookSale) : (!s.isFullBookSale && Number(so.boxNumber) === Number(s.boxNumber))) &&
+          isStrictPackCollision(so, s, shiftCustomGames, s.jurisdiction || effectiveJur)
         );
+        if (dupSoldOut) continue;
+
+        const slotCtx = { jurisdiction: s.jurisdiction || effectiveJur, customGames: shiftCustomGames, ...(shiftStateConfig ? { stateConfig: shiftStateConfig } : {}) };
+        const corr = findCorrForShiftItem(s.boxNumber, s.packNumber, Boolean(s.isFullBookSale));
+        const sold = corr ? parseIntSafe(corr.newSold, 0) : computeReportBoxSoldCount(s, slotCtx);
+        const effPrice = corr?.newPrice !== undefined ? parseNum(corr.newPrice, 0) : parseNum(s.price, 0);
+        const amt = corr ? parseNum(corr.newAmount, sold * effPrice) : (sold * effPrice);
+        await insertShiftBoxSaleRow(conn, {
+          shiftId,
+          shiftNumber,
+          shiftDate,
+          boxNumber: s.boxNumber,
+          gameName: corr?.newGameName || s.gameName,
+          gameNumber: corr?.newGameNumber !== undefined ? corr.newGameNumber : (s.barcodePrefix || s.gameNumber || ''),
+          packNumber: corr?.newPackNumber || s.packNumber,
+          price: effPrice,
+          startTicket: corr?.newOpen ?? s.startTicket ?? 0,
+          closeTicket: corr?.newClose ?? s.currentTicket ?? 0,
+          sold,
+          amount: amt,
+          isCountdown: isCountUpOnly(s, slotCtx) ? false : Boolean(s.isCountdown),
+          isSoldOut: s.status === 'SOLD_OUT' || Boolean(s.isSoldOut),
+          isReturned: false,
+          isFullBookSale: Boolean(s.isFullBookSale)
+        });
       }
     }
 
-    res.json({ success: true, insertId: shiftId, message: 'Shift report saved with date and active boxes!' });
+    await conn.commit();
+    res.json({ success: true, persistedToDb: true, insertId: shiftId, expectedCash, shiftDate, message: 'Shift report saved with date and active boxes!' });
   } catch (err) {
+    if (conn) {
+      try { await conn.rollback(); } catch (_) { }
+    }
+    if (err?.code === 'ER_DUP_ENTRY' && rawClientId) {
+      try {
+        const [ex] = await pool.query('SELECT id FROM shift_reports WHERE store_id = ? AND client_report_id = ? LIMIT 1', [targetStoreId, rawClientId]);
+        if (ex && ex.length > 0) {
+          return res.json({ success: true, persistedToDb: true, duplicate: true, insertId: ex[0].id, message: 'Shift report already persisted.' });
+        }
+      } catch (_) { }
+    }
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Database connection lost — shift report was not saved.' });
+    }
     console.error('Error saving shift report to MySQL:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, persistedToDb: false, error: err.message });
+  } finally {
+    if (conn) {
+      try { conn.release(); } catch (_) { }
+    }
   }
 });
 
 // 6. Get All Shift Reports
 app.get('/api/shift-reports', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
-    const [rows] = await pool.query('SELECT * FROM shift_reports ORDER BY shift_number DESC LIMIT 100');
+    const scopedStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    const [rows] = await pool.query('SELECT * FROM shift_reports WHERE store_id = ? ORDER BY shift_number DESC LIMIT 100', [scopedStoreId]);
     res.json({ success: true, shifts: rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1029,9 +1643,15 @@ app.get('/api/shift-reports', requireStoreActive, async (req, res) => {
 
 // 7. Get Itemized Box Sales for a Shift
 app.get('/api/shift-report/:id/boxes', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
-    const [rows] = await pool.query('SELECT * FROM shift_box_sales WHERE shift_id = ? ORDER BY box_number', [req.params.id]);
+    const scopedStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    const [rows] = await pool.query(
+      'SELECT b.* FROM shift_box_sales b INNER JOIN shift_reports r ON b.shift_id = r.id WHERE b.shift_id = ? AND r.store_id = ? ORDER BY COALESCE(b.box_number, 999999)',
+      [req.params.id, scopedStoreId]
+    );
     res.json({ success: true, boxes: rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1041,8 +1661,17 @@ app.get('/api/shift-report/:id/boxes', requireStoreActive, async (req, res) => {
 // 7b. Dispatch Store Report via Email (Standardized target: amigofoodmart2300@gmail.com)
 app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
   try {
-    const { storeId, storeName, reportType, reportDate, shiftNumber, targetEmail, reportPayload } = req.body || {};
-    const recipient = (targetEmail || 'amigofoodmart2300@gmail.com').trim();
+    const { reportType, reportDate, shiftNumber, targetEmail, reportSummary } = req.body || {};
+    const storeId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.body?.storeId || req.authorizedStoreId || 'store_amigo');
+    const st = getAdminState();
+    const storeRec = (st.stores || []).find(s => s.storeId === storeId);
+    const storeName = storeRec?.storeName || req.body?.storeName || storeId;
+    const recipient = String(targetEmail || storeRec?.reportEmail || '').trim();
+    if (!recipient) {
+      return res.status(400).json({ success: false, message: 'Recipient email address is required for this store.' });
+    }
 
     console.log(`📧 [Report Email] Dispatched ${reportType || 'Report'} for store ${storeName || storeId} to ${recipient}`);
 
@@ -1058,7 +1687,7 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
             'REPORT_EMAIL_SENT',
             reportType || 'SHIFT_REPORT',
             recipient,
-            JSON.stringify({ reportDate, shiftNumber, recipient, status: 'DELIVERED' })
+            JSON.stringify({ reportDate, shiftNumber, recipient, status: 'DELIVERED', ...(reportSummary ? { reportSummary } : {}) })
           ]
         );
       } catch (_) { }
@@ -1068,6 +1697,7 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
       success: true,
       recipient,
       message: `Report successfully dispatched to ${recipient}`,
+      ...(reportSummary ? { reportSummary } : {}),
       dispatchedAt: new Date().toISOString()
     });
   } catch (err) {
@@ -1077,7 +1707,6 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
 });
 
 // Persistent storage paths for multi-client state & users synchronization
-const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'server_data');
 const LICENSES_DIR = path.join(DATA_DIR, 'licenses');
 if (!fs.existsSync(DATA_DIR)) {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) { }
@@ -1283,23 +1912,332 @@ function getPosStateFilePath(storeId = 'store_amigo') {
   return path.join(DATA_DIR, `pos_state_${cleanId}.json`);
 }
 
+function writeJsonFileAtomic(filePath, jsonText) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpFile, jsonText, 'utf8');
+    for (let i = 0; i < 4; i++) {
+      try {
+        fs.renameSync(tmpFile, filePath);
+        return;
+      } catch (renameErr) {
+        if ((renameErr.code === 'EPERM' || renameErr.code === 'EBUSY') && i < 3) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+          continue;
+        }
+        throw renameErr;
+      }
+    }
+  } catch (err) {
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) { }
+    fs.writeFileSync(filePath, jsonText, 'utf8');
+  }
+}
+
+async function loadExistingPosState(storeId, targetFile) {
+  let dbState = null;
+  let diskState = null;
+  if (isDbConnected && pool) {
+    try {
+      let [rows] = await pool.query('SELECT state_data FROM store_pos_state WHERE store_id = ? LIMIT 1', [storeId]);
+      if (rows.length === 0 && storeId === 'store_amigo') {
+        const [legacyRows] = await pool.query('SELECT state_data FROM pos_state WHERE id = 1 LIMIT 1');
+        rows = legacyRows;
+      }
+      if (rows.length > 0 && rows[0].state_data) {
+        dbState = JSON.parse(rows[0].state_data);
+      }
+    } catch (err) {
+      if (isFatalDbConnectionError(err)) markDatabaseOffline(err);
+    }
+  }
+  if (targetFile && fs.existsSync(targetFile)) {
+    try {
+      diskState = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+    } catch (_) { }
+  }
+  if (dbState && diskState) {
+    return (Number(diskState.serverRevision) || 0) > (Number(dbState.serverRevision) || 0) ? diskState : dbState;
+  }
+  return dbState || diskState || null;
+}
+
+function posStateHasCommittedData(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  return Boolean(
+    (obj.slots || []).some(s => s && (s.status === 'ACTIVE' || s.status === 'SOLD_OUT') && s.packNumber) ||
+    obj.shiftStatus === 'SHIFT_ENDED' ||
+    (obj.soldOutThisShift || []).length > 0 ||
+    (obj.shiftHistory || []).length > 0 ||
+    (obj.inStockInventory || []).length > 0 ||
+    (obj.inventory || []).length > 0 ||
+    (obj.partialTakeOuts || []).length > 0 ||
+    (obj.auditTrail || []).length > 0 ||
+    (obj.customGames || []).length > 0 ||
+    (obj.scPackCorrections && Object.keys(obj.scPackCorrections).length > 0) ||
+    Boolean(obj.dayReportCorrection) ||
+    (Array.isArray(obj.dayReportCorrections) && obj.dayReportCorrections.length > 0) ||
+    (Array.isArray(obj.correctionsApplied) && obj.correctionsApplied.length > 0)
+  );
+}
+
+const SERVER_OWNER_MANAGER_ROLES = new Set([
+  'STORE_OWNER', 'OWNER', 'MANAGER', 'STORE_MANAGER', 'OWNER / ADMIN', 'SUPER_ADMIN', 'ADMIN'
+]);
+
+function isServerSessionAuthorizedForReportCorrection(req) {
+  if (req?.adminSession) return true;
+  const sess = req?.storeSession;
+  if (!sess) return false;
+  const role = String(sess.role || '').trim().toUpperCase();
+  if (SERVER_OWNER_MANAGER_ROLES.has(role)) return true;
+  if (role === 'STORE_USER') {
+    const ownerUser = String(req?.storeRecord?.ownerUsername || '').trim().toLowerCase();
+    const sessUser = String(sess.username || '').trim().toLowerCase();
+    return Boolean(sess.isStoreOwner || (ownerUser && sessUser && ownerUser === sessUser));
+  }
+  return false;
+}
+
+function collectCorrectionRecords(obj) {
+  if (!obj || typeof obj !== 'object') return [];
+  const list = [];
+  const pushItem = (c) => {
+    if (!c || typeof c !== 'object') return;
+    list.push(c);
+  };
+  if (Array.isArray(obj.dayReportCorrections)) obj.dayReportCorrections.forEach(pushItem);
+  if (Array.isArray(obj.correctionsApplied)) obj.correctionsApplied.forEach(pushItem);
+  if (obj.dayReportCorrection && typeof obj.dayReportCorrection === 'object') {
+    const leg = obj.dayReportCorrection;
+    if (!list.some(c => c && ((c.id && leg.id && c.id === leg.id) || (
+      Number(c.boxNumber ?? c.box ?? 0) === Number(leg.boxNumber ?? leg.box ?? 0) &&
+      String(c.packNumber ?? c.pack ?? '') === String(leg.packNumber ?? leg.pack ?? '') &&
+      String(c.correctedAt || '') === String(leg.correctedAt || '')
+    )))) {
+      list.push(leg);
+    }
+  }
+  return list;
+}
+
+function correctionMatchesExisting(inc, ex) {
+  if (!inc || !ex) return false;
+  return Number(inc.boxNumber ?? inc.box ?? 0) === Number(ex.boxNumber ?? ex.box ?? 0) &&
+    String(inc.packNumber ?? inc.pack ?? '') === String(ex.packNumber ?? ex.pack ?? '') &&
+    String(inc.date || '') === String(ex.date || '') &&
+    String(inc.field || 'close').toLowerCase() === String(ex.field || 'close').toLowerCase() &&
+    Number(inc.newOpen ?? 0) === Number(ex.newOpen ?? 0) &&
+    Number(inc.newClose ?? 0) === Number(ex.newClose ?? 0) &&
+    Number(inc.newSold ?? 0) === Number(ex.newSold ?? 0) &&
+    String(inc.reason || '').trim() === String(ex.reason || '').trim() &&
+    String(inc.correctedAt || '') === String(ex.correctedAt || '');
+}
+
+function validateIncomingReportCorrections(req, existingObj, incomingObj) {
+  const incomingCorrs = collectCorrectionRecords(incomingObj);
+  const existingCorrs = collectCorrectionRecords(existingObj);
+  const existingById = new Map();
+  for (const ex of existingCorrs) {
+    if (ex?.id) existingById.set(String(ex.id), ex);
+  }
+  const existingAuditKeys = new Set(
+    (Array.isArray(existingObj?.auditTrail) ? existingObj.auditTrail : [])
+      .filter(a => a && a.action === 'REPORT_LINE_CORRECTION')
+      .map(a => a.id || `${a.timestamp || ''}|${a.box || ''}|${a.packNumber || ''}|${a.reason || ''}`)
+  );
+
+  for (const inc of incomingCorrs) {
+    const exMatch = (inc.id && existingById.get(String(inc.id))) || existingCorrs.find(ex => correctionMatchesExisting(inc, ex));
+    if (exMatch && correctionMatchesExisting(inc, exMatch)) {
+      if (exMatch.original) inc.original = exMatch.original;
+      continue;
+    }
+    if (!isServerSessionAuthorizedForReportCorrection(req)) {
+      return { ok: false, status: 403, code: 'UNAUTHORIZED_ROLE', message: 'Access denied: only a Store Owner or Manager can save report corrections.' };
+    }
+    const reason = String(inc.reason || '').trim();
+    if (!reason) {
+      return { ok: false, status: 400, code: 'REASON_REQUIRED', message: 'A reason is required for every report correction.' };
+    }
+    const isFullBookCorr = Boolean(inc.isFullBookSale || String(inc.boxNumber ?? inc.box ?? '') === '—');
+    const boxNum = Number(inc.boxNumber ?? inc.box);
+    if (!isFullBookCorr && (!Number.isFinite(boxNum) || boxNum < 1)) {
+      return { ok: false, status: 400, code: 'INVALID_CORRECTION', message: 'Report correction must identify a valid box number.' };
+    }
+    for (const numField of ['newOpen', 'newClose', 'newSold']) {
+      if (inc[numField] !== undefined && inc[numField] !== null) {
+        const val = Number(inc[numField]);
+        if (!Number.isFinite(val) || val < 0) {
+          return { ok: false, status: 400, code: 'INVALID_CORRECTION', message: `Report correction ${numField} must be a non-negative number.` };
+        }
+      }
+    }
+    if (exMatch?.original) {
+      inc.original = exMatch.original;
+    }
+  }
+
+  const incomingAuditCorrs = (Array.isArray(incomingObj?.auditTrail) ? incomingObj.auditTrail : [])
+    .filter(a => a && a.action === 'REPORT_LINE_CORRECTION');
+  for (const aud of incomingAuditCorrs) {
+    const key = aud.id || `${aud.timestamp || ''}|${aud.box || ''}|${aud.packNumber || ''}|${aud.reason || ''}`;
+    if (existingAuditKeys.has(key)) continue;
+    if (!isServerSessionAuthorizedForReportCorrection(req)) {
+      return { ok: false, status: 403, code: 'UNAUTHORIZED_ROLE', message: 'Access denied: only a Store Owner or Manager can record report correction audit entries.' };
+    }
+    if (!String(aud.reason || '').trim()) {
+      return { ok: false, status: 400, code: 'REASON_REQUIRED', message: 'A reason is required for every report correction audit entry.' };
+    }
+  }
+
+  return { ok: true };
+}
+
+async function archivePosStateBackup(storeId, stateObj, reason = 'backup', createdBy = 'system') {
+  if (!stateObj || stateObj.dataCleared) return null;
+  if (!posStateHasCommittedData(stateObj)) return null;
+  const backupId = `bkp_${String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanReason = String(reason || 'backup').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const envelope = {
+    id: backupId,
+    archivedAt: new Date().toISOString(),
+    reason,
+    storeId,
+    serverRevision: Number(stateObj.serverRevision) || 1,
+    createdBy,
+    state: stateObj
+  };
+  let backupFile = null;
+  try {
+    const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
+    backupFile = path.join(backupDir, `pos_state_${cleanId}_${cleanReason}_${Date.now()}.json`);
+    writeJsonFileAtomic(backupFile, JSON.stringify(envelope));
+  } catch (err) {
+    console.warn(`Warning archiving POS state disk backup for ${storeId}:`, err.message);
+  }
+  if (isDbConnected && pool) {
+    try {
+      const activeCount = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
+      const shiftCount = Array.isArray(stateObj.shiftHistory) ? stateObj.shiftHistory.length : 0;
+      const invCount = Array.isArray(stateObj.inStockInventory) ? stateObj.inStockInventory.length : 0;
+      await pool.query(
+        `INSERT INTO pos_state_backups (id, store_id, backup_reason, server_revision, shift_count, active_box_count, inventory_count, state_data, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [backupId, storeId, cleanReason, Number(stateObj.serverRevision) || 1, shiftCount, activeCount, invCount, JSON.stringify(stateObj), String(createdBy || 'system').slice(0, 80)]
+      );
+      return { backupId, backupFile, persistedToDb: true };
+    } catch (dbErr) {
+      if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      console.warn(`Warning archiving MySQL POS backup for ${storeId}:`, dbErr.message);
+    }
+  }
+  return backupFile ? { backupId, backupFile, persistedToDb: false } : null;
+}
+
+function mergePreservedShiftHistory(existingHistory, incomingHistory) {
+  const merged = new Map();
+  const keyOf = (sh) => sh ? `${sh.id || ''}|${sh.shiftNumber || ''}|${sh.startedAt || ''}|${sh.endedAt || ''}` : '';
+  for (const sh of (Array.isArray(existingHistory) ? existingHistory : [])) {
+    if (sh) merged.set(keyOf(sh), sh);
+  }
+  for (const sh of (Array.isArray(incomingHistory) ? incomingHistory : [])) {
+    if (sh) merged.set(keyOf(sh), sh);
+  }
+  return Array.from(merged.values()).sort((a, b) => new Date(a?.endedAt || a?.startedAt || 0) - new Date(b?.endedAt || b?.startedAt || 0));
+}
+
+function mergePreservedPosState(existingObj, incomingObj) {
+  if (!existingObj || !incomingObj || incomingObj.__explicitWipe || incomingObj.dataCleared) return incomingObj;
+  if (Array.isArray(existingObj.shiftHistory) && existingObj.shiftHistory.length > 0) {
+    incomingObj.shiftHistory = mergePreservedShiftHistory(existingObj.shiftHistory, incomingObj.shiftHistory);
+  }
+  // Preserve append-only audit trail across syncs
+  if (Array.isArray(existingObj.auditTrail) && existingObj.auditTrail.length > 0) {
+    const seen = new Map();
+    for (const item of [...(Array.isArray(incomingObj.auditTrail) ? incomingObj.auditTrail : []), ...existingObj.auditTrail]) {
+      if (!item) continue;
+      const k = item.id || `${item.timestamp || item.createdAt || ''}|${item.action || item.type || ''}|${item.packNumber || ''}`;
+      if (!seen.has(k)) seen.set(k, item);
+    }
+    incomingObj.auditTrail = Array.from(seen.values()).slice(0, 500);
+  }
+  // Preserve SC check-digit manual corrections & custom games missing from incoming payload
+  if (existingObj.scPackCorrections && typeof existingObj.scPackCorrections === 'object' && !Array.isArray(existingObj.scPackCorrections)) {
+    const nextCorr = { ...(incomingObj.scPackCorrections && typeof incomingObj.scPackCorrections === 'object' ? incomingObj.scPackCorrections : {}) };
+    for (const [k, v] of Object.entries(existingObj.scPackCorrections)) {
+      if (v && !(k in nextCorr)) nextCorr[k] = v;
+    }
+    incomingObj.scPackCorrections = nextCorr;
+  }
+  if (Array.isArray(existingObj.customGames) && existingObj.customGames.length > 0) {
+    const curGames = Array.isArray(incomingObj.customGames) ? [...incomingObj.customGames] : [];
+    const curKeys = new Set(curGames.map(g => `${g?.gameNumber || g?.gameId || g?.barcodePrefix || ''}|${g?.jurisdiction || 'GA'}`));
+    for (const eg of existingObj.customGames) {
+      if (!eg) continue;
+      const k = `${eg.gameNumber || eg.gameId || eg.barcodePrefix || ''}|${eg.jurisdiction || 'GA'}`;
+      if (!curKeys.has(k)) curGames.push(eg);
+    }
+    incomingObj.customGames = curGames;
+  }
+  if ((!Array.isArray(incomingObj.settingsReportEmails) || incomingObj.settingsReportEmails.length === 0) &&
+    Array.isArray(existingObj.settingsReportEmails) && existingObj.settingsReportEmails.length > 0) {
+    incomingObj.settingsReportEmails = [...existingObj.settingsReportEmails];
+  }
+  if (existingObj.dayReportCorrection && !incomingObj.dayReportCorrection) {
+    incomingObj.dayReportCorrection = existingObj.dayReportCorrection;
+  }
+  if (Array.isArray(existingObj.dayReportCorrections) && existingObj.dayReportCorrections.length > 0) {
+    const corrMap = new Map();
+    for (const c of existingObj.dayReportCorrections) {
+      if (c && c.id) corrMap.set(c.id, c);
+    }
+    for (const c of (Array.isArray(incomingObj.dayReportCorrections) ? incomingObj.dayReportCorrections : [])) {
+      if (c && c.id) corrMap.set(c.id, c);
+    }
+    incomingObj.dayReportCorrections = Array.from(corrMap.values());
+    if (!incomingObj.dayReportCorrection && incomingObj.dayReportCorrections.length > 0) {
+      incomingObj.dayReportCorrection = incomingObj.dayReportCorrections[incomingObj.dayReportCorrections.length - 1];
+    }
+  }
+  if (Array.isArray(existingObj.auditTrail) && existingObj.auditTrail.length > 0) {
+    const audMap = new Map();
+    const aKey = (a) => a?.id || `${a?.timestamp || a?.at || ''}|${a?.action || ''}|${a?.packNumber || ''}`;
+    for (const a of existingObj.auditTrail) {
+      if (a) audMap.set(aKey(a), a);
+    }
+    for (const a of (Array.isArray(incomingObj.auditTrail) ? incomingObj.auditTrail : [])) {
+      if (a) audMap.set(aKey(a), a);
+    }
+    incomingObj.auditTrail = Array.from(audMap.values()).slice(0, 500);
+  }
+  return incomingObj;
+}
+
 // 8. Full POS State Sync (Synchronizes active loaded boxes with Date)
 app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
   try {
     const raw = req.body;
     if (!raw) return res.status(400).json({ success: false, message: 'Missing state payload' });
     const stateObj = (raw && raw.state) ? raw.state : raw;
-    const requestedStoreId = req.query.storeId || raw.storeId || stateObj.storeId || 'store_amigo';
+    const requestedStoreId = req.query.storeId || raw.storeId || stateObj.storeId || req.authorizedStoreId;
     const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
+    if (!storeId) {
+      return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
+    }
 
-    // Enforce official retailer authorization on any offline/retry POS state sync carrying lottery ticket sales
+    // Allow closing/ending an already-open shift even if Retailer Auth changed to PENDING mid-shift; block non-close sales syncs
+    const isShiftCloseSync = stateObj.shiftStatus === 'SHIFT_ENDED' || stateObj.shiftStatus === 'SCANNING_END_SHIFT';
     const hasSyncedLotterySales =
       (Array.isArray(stateObj.slots) && stateObj.slots.some(s => s && ((Number(s.ticketsSold) || 0) > 0 || ((Number(s.currentTicket) || 0) > (Number(s.startTicket) || 0))))) ||
       (Array.isArray(stateObj.soldBarcodes) && stateObj.soldBarcodes.length > 0) ||
       (Array.isArray(stateObj.soldOutThisShift) && stateObj.soldOutThisShift.some(x => (Number(x?.ticketsSold) || 0) > 0)) ||
       (Array.isArray(stateObj.shiftHistory) && stateObj.shiftHistory.some(sh => (Number(sh?.totalTicketsSold) || 0) > 0 || (Number(sh?.totalSalesRevenue) || 0) > 0)) ||
       (Array.isArray(stateObj.dayReports) && stateObj.dayReports.some(dr => (Number(dr?.totalScratcherSales) || 0) > 0));
-    if (hasSyncedLotterySales) {
+    if (!isShiftCloseSync && hasSyncedLotterySales) {
       const authChk = await checkStoreRetailerAuthForSales(req, storeId);
       if (!authChk.allowed) {
         return res.status(403).json({
@@ -1311,36 +2249,106 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
       }
     }
     stateObj.storeId = storeId;
+    if (stateObj.__explicitWipe) {
+      return res.status(403).json({
+        success: false,
+        code: 'CLEAR_DATA_DISABLED',
+        message: 'Clear Data has been disabled to protect store records.'
+      });
+    }
+    const adminSt = getAdminState();
+    const syncJurRes = resolveStrictStoreJurisdiction({
+      storeId,
+      explicitJurisdiction: req.storeRecord?.lotteryJurisdiction || adminSt?.stores?.find(s => s.storeId === storeId)?.lotteryJurisdiction,
+      lotteryState: req.storeRecord?.lotteryState || adminSt?.stores?.find(s => s.storeId === storeId)?.lotteryState,
+      storesList: adminSt?.stores || [],
+      lotteryStates: getLotteryStates(adminSt)
+    });
+    if (syncJurRes.ok) {
+      stateObj.lotteryJurisdiction = syncJurRes.jurisdiction;
+      if (syncJurRes.stateCode) stateObj.lotteryState = syncJurRes.stateCode;
+      if (syncJurRes.stateConfig) stateObj.stateConfig = syncJurRes.stateConfig;
+    } else if (!parseStrictJurisdictionCode(stateObj.lotteryJurisdiction)) {
+      stateObj.lotteryJurisdiction = null;
+    }
     if (storeId === 'store_admin' && (stateObj.storeName === 'AMIGO FOOD MART' || stateObj.storeName === 'ANISH STORE')) {
       stateObj.storeName = 'ADMIN STORE';
       stateObj.storeAddress = 'Platform Head Office, Warner Robins, GA, 31088';
       stateObj.retailerNumber = 'GA-ADM01';
       stateObj.cashierName = 'Platform Administrator';
     }
+    const targetFile = getPosStateFilePath(storeId);
+    const baseRevision = Number(stateObj.serverRevision) || 0;
+    let nextRevision = baseRevision + 1;
+
+    // Safety guard against uninitialized/stale clients wiping active or historical store data,
+    // while ALWAYS preserving legitimate SHIFT_ENDED closes and explicit wipes.
+    const existingObj = await loadExistingPosState(storeId, targetFile);
+    const corrValidation = validateIncomingReportCorrections(req, existingObj, stateObj);
+    if (!corrValidation.ok) {
+      return res.status(corrValidation.status).json({
+        success: false,
+        code: corrValidation.code,
+        message: corrValidation.message
+      });
+    }
+    if (existingObj) {
+      const incomingActive = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
+      const incomingHasCommittedState = posStateHasCommittedData(stateObj);
+      const existingHasCommittedState = posStateHasCommittedData(existingObj);
+      const existingWasCleared = Boolean(existingObj.dataCleared);
+      const incomingHasRealData =
+        incomingActive > 0 ||
+        (stateObj.slots || []).some(s => s && s.status === 'SOLD_OUT' && s.packNumber) ||
+        (stateObj.soldOutThisShift || []).length > 0 ||
+        (stateObj.shiftHistory || []).length > 0 ||
+        (stateObj.inStockInventory || []).length > 0 ||
+        (stateObj.inventory || []).length > 0 ||
+        (stateObj.partialTakeOuts || []).length > 0 ||
+        (stateObj.auditTrail || []).length > 0 ||
+        (stateObj.customGames || []).length > 0 ||
+        Boolean(stateObj.scPackCorrections && Object.keys(stateObj.scPackCorrections).length > 0) ||
+        Boolean(stateObj.dayReportCorrection) ||
+        (Array.isArray(stateObj.dayReportCorrections) && stateObj.dayReportCorrections.length > 0) ||
+        stateObj.shiftStatus === 'IN_PROGRESS' ||
+        stateObj.shiftStatus === 'SCANNING_END_SHIFT' ||
+        Number(stateObj.onlineSales || 0) > 0 ||
+        Number(stateObj.cashes || 0) > 0 ||
+        Number(stateObj.onlineCashes || 0) > 0;
+      if (stateObj.dataCleared && !incomingHasRealData) {
+        return res.status(403).json({
+          success: false,
+          code: 'CLEAR_DATA_DISABLED',
+          message: 'Clear Data has been disabled to protect store records.'
+        });
+      }
+      if (incomingActive === 0 && !incomingHasCommittedState && existingHasCommittedState && !stateObj.__explicitWipe && !stateObj.dataCleared) {
+        return res.json({ success: true, persistedToDb: Boolean(isDbConnected && pool), storeId, serverRevision: Number(existingObj.serverRevision) || 1, message: 'Existing store POS state preserved (client uninitialized).' });
+      }
+      // Reject a copy older than what another device already saved
+      const existingRevision = Number(existingObj.serverRevision) || 1;
+      const sameDevice = baseRevision > 0 && raw.deviceId && raw.deviceId === existingObj.lastWriterDeviceId && !existingWasCleared;
+      if (baseRevision < existingRevision && !sameDevice) {
+        return res.status(409).json({ success: false, code: 'STALE_STATE', storeId, serverRevision: existingRevision, message: 'Newer data was saved from another device. Reload to continue.' });
+      }
+      // Clear any stale legacy dataCleared flag from a previously cleared store on a normal save
+      stateObj.dataCleared = false;
+      delete stateObj.__explicitWipe;
+      mergePreservedPosState(existingObj, stateObj);
+      nextRevision = Math.max(existingRevision, baseRevision) + 1;
+    } else if (stateObj.dataCleared) {
+      return res.status(403).json({
+        success: false,
+        code: 'CLEAR_DATA_DISABLED',
+        message: 'Clear Data has been disabled to protect store records.'
+      });
+    }
+    const existingRevision = existingObj ? (Number(existingObj.serverRevision) || 1) : baseRevision;
+    stateObj.serverRevision = nextRevision;
+    stateObj.lastWriterDeviceId = typeof raw.deviceId === 'string' ? raw.deviceId.slice(0, 64) : null;
     const stateJson = JSON.stringify(stateObj);
 
-    const targetFile = getPosStateFilePath(storeId);
-
-    // Safety guard against uninitialized clients wiping active store data
-    if (fs.existsSync(targetFile)) {
-      try {
-        const existingRaw = fs.readFileSync(targetFile, 'utf8');
-        const existingObj = JSON.parse(existingRaw);
-        const incomingActive = (stateObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
-        const existingActive = (existingObj.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length;
-        if (incomingActive === 0 && existingActive > 0 && !stateObj.__explicitWipe && !stateObj.dataCleared) {
-          return res.json({ success: true, storeId, message: 'Existing active dispenser state preserved (client uninitialized).' });
-        }
-      } catch (_) { }
-    }
-
-    try {
-      fs.writeFileSync(targetFile, stateJson, 'utf8');
-
-    } catch (fsErr) {
-      console.warn(`Warning writing ${targetFile}:`, fsErr.message);
-    }
-
+    let dbWriteOk = false;
     if (isDbConnected && pool) {
       try {
         await pool.query(
@@ -1348,7 +2356,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
            ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
           [storeId, stateJson]
         );
-        if (storeId === 'store_amigo') {
+        if (storeId === 'store_amigo' || !storeId) {
           await pool.query(
             `INSERT INTO pos_state (id, state_data) VALUES (1, ?)
              ON DUPLICATE KEY UPDATE state_data = VALUES(state_data)`,
@@ -1356,12 +2364,45 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
           );
           await syncStateToNormalizedTables(stateObj, pool);
         }
+        dbWriteOk = true;
       } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
         console.warn('MySQL state sync warning:', dbErr.message);
       }
     }
 
-    res.json({ success: true, storeId, message: `Active dispensers and state synchronized for store ${storeId}!` });
+    // Do not advance serverRevision on local disk cache unless DB write succeeded (prevents self-409 on reconnect retry)
+    const diskStateObj = dbWriteOk ? stateObj : { ...stateObj, serverRevision: existingRevision, persistedToDb: false };
+    let diskWriteOk = false;
+    try {
+      writeJsonFileAtomic(targetFile, dbWriteOk ? stateJson : JSON.stringify(diskStateObj));
+      diskWriteOk = true;
+    } catch (fsErr) {
+      console.warn(`Warning writing ${targetFile}:`, fsErr.message);
+    }
+
+    // Never falsely report DB synchronization success when MySQL did not persist the write
+    const dbRequired = isDbPersistenceRequired();
+    if ((dbRequired && !dbWriteOk) || (!dbWriteOk && !diskWriteOk)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        diskFallbackSaved: diskWriteOk,
+        code: 'DB_OFFLINE',
+        storeId,
+        serverRevision: existingRevision,
+        message: dbLastError ? `Database offline (${dbLastError}) — saved to local fallback only, NOT saved to MySQL.` : 'Database offline — changes were not persisted to MySQL.'
+      });
+    }
+
+    // Capture durable backup snapshot on every closed shift milestone
+    const prevShiftLen = Array.isArray(existingObj?.shiftHistory) ? existingObj.shiftHistory.length : 0;
+    const nextShiftLen = Array.isArray(stateObj.shiftHistory) ? stateObj.shiftHistory.length : 0;
+    if (dbWriteOk && stateObj.shiftStatus === 'SHIFT_ENDED' && (nextShiftLen > prevShiftLen || existingObj?.shiftStatus !== 'SHIFT_ENDED')) {
+      await archivePosStateBackup(storeId, stateObj, 'shift_close', req.storeSession?.username || req.adminSession?.username || stateObj.cashierName || 'system');
+    }
+
+    res.json({ success: true, persistedToDb: dbWriteOk, storeId, serverRevision: nextRevision, dataCleared: Boolean(stateObj.dataCleared), message: `Active dispensers and state synchronized for store ${storeId}!` });
   } catch (err) {
     console.error('Error synchronizing POS state:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -1381,6 +2422,21 @@ app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
         obj.storeAddress = 'Platform Head Office, Warner Robins, GA, 31088';
         obj.retailerNumber = 'GA-ADM01';
         obj.cashierName = 'Platform Administrator';
+      }
+      if (obj) {
+        const adminStLoad = getAdminState();
+        const storeEntry = (adminStLoad?.stores || []).find(s => s.storeId === storeId);
+        const loadJurRes = resolveStrictStoreJurisdiction({
+          storeId,
+          explicitJurisdiction: req.storeRecord?.lotteryJurisdiction || storeEntry?.lotteryJurisdiction,
+          lotteryState: req.storeRecord?.lotteryState || storeEntry?.lotteryState,
+          storesList: adminStLoad?.stores || [],
+          lotteryStates: getLotteryStates(adminStLoad)
+        });
+        obj.lotteryJurisdiction = loadJurRes.ok ? loadJurRes.jurisdiction : (parseStrictJurisdictionCode(obj.lotteryJurisdiction) || null);
+        if (loadJurRes.ok && loadJurRes.stateCode) obj.lotteryState = loadJurRes.stateCode;
+        if (loadJurRes.ok && loadJurRes.stateConfig) obj.stateConfig = loadJurRes.stateConfig;
+        obj.serverRevision = Number(obj.serverRevision) || 1;
       }
       return obj;
     };
@@ -1419,70 +2475,286 @@ app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
   }
 });
 
-// 9a. Clear POS State across server & database (Isolated per storeId)
+// 9a. Clear POS State blocked permanently (returns 403 so no screen, cached PWA or direct request can wipe store data)
 app.post('/api/clear-pos-state', requireStoreActive, async (req, res) => {
+  return res.status(403).json({
+    success: false,
+    code: 'CLEAR_DATA_DISABLED',
+    message: 'Clear Data has been removed and permanently disabled to protect store records.'
+  });
+});
+
+// 9a-2. List Available POS Backup Snapshots (MySQL + Disk, isolated per storeId)
+app.get('/api/pos-backups', requireStoreActive, async (req, res) => {
   try {
-    const requestedStoreId = req.query.storeId || req.body?.storeId || 'store_amigo';
+    const requestedStoreId = req.query.storeId || 'store_amigo';
     const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
-    const targetFile = getPosStateFilePath(storeId);
-    if (fs.existsSync(targetFile)) {
-      try { fs.unlinkSync(targetFile); } catch (_) { }
-    }
+    const byId = new Map();
     if (isDbConnected && pool) {
       try {
-        await pool.query('DELETE FROM store_pos_state WHERE store_id = ?', [storeId]);
+        const [rows] = await pool.query(
+          `SELECT id, store_id, backup_reason, server_revision, shift_count, active_box_count, inventory_count, created_by, created_at
+           FROM pos_state_backups WHERE store_id = ? ORDER BY created_at DESC LIMIT 50`,
+          [storeId]
+        );
+        for (const r of (rows || [])) {
+          byId.set(r.id, {
+            id: r.id,
+            storeId: r.store_id,
+            reason: r.backup_reason,
+            serverRevision: Number(r.server_revision) || 1,
+            shiftCount: Number(r.shift_count) || 0,
+            activeBoxCount: Number(r.active_box_count) || 0,
+            inventoryCount: Number(r.inventory_count) || 0,
+            createdBy: r.created_by || 'system',
+            createdAt: r.created_at,
+            source: 'mysql'
+          });
+        }
       } catch (dbErr) {
-        console.warn('MySQL store_pos_state clear warning:', dbErr.message);
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
       }
     }
-    if (storeId === 'store_amigo') {
-      if (fs.existsSync(POS_STATE_FILE)) {
-        try { fs.unlinkSync(POS_STATE_FILE); } catch (_) { }
-      }
-      if (isDbConnected && pool) {
+    const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
+    if (fs.existsSync(backupDir)) {
+      const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+      for (const fname of fs.readdirSync(backupDir)) {
+        if (!fname.startsWith(`pos_state_${cleanId}_`) || !fname.endsWith('.json')) continue;
         try {
-          await pool.query('DELETE FROM pos_state WHERE id = 1');
-          await pool.query('DELETE FROM active_dispensers');
-        } catch (dbErr) {
-          console.warn('MySQL clear warning:', dbErr.message);
+          const env = JSON.parse(fs.readFileSync(path.join(backupDir, fname), 'utf8'));
+          const bid = env.id || fname;
+          if (!byId.has(bid) && env.storeId === storeId && env.state) {
+            byId.set(bid, {
+              id: bid,
+              storeId,
+              reason: env.reason || 'disk_backup',
+              serverRevision: Number(env.serverRevision || env.state?.serverRevision) || 1,
+              shiftCount: Array.isArray(env.state.shiftHistory) ? env.state.shiftHistory.length : 0,
+              activeBoxCount: (env.state.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber).length,
+              inventoryCount: Array.isArray(env.state.inStockInventory) ? env.state.inStockInventory.length : 0,
+              createdBy: env.createdBy || 'system',
+              createdAt: env.archivedAt,
+              source: 'disk',
+              fileName: fname
+            });
+          }
+        } catch (_) { }
+      }
+    }
+    const backups = Array.from(byId.values()).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    res.json({ success: true, storeId, backups });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 9a-3. Restore Store POS State from Backup Snapshot (MySQL or Disk, strictly scoped)
+app.post('/api/restore-pos-backup', requireStoreActive, async (req, res) => {
+  try {
+    const { backupId, storeId: bodyStoreId } = req.body || {};
+    const requestedStoreId = req.query.storeId || bodyStoreId || 'store_amigo';
+    const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
+    if (!backupId) return res.status(400).json({ success: false, message: 'backupId is required.' });
+
+    let restoredState = null;
+    if (isDbConnected && pool) {
+      const [rows] = await pool.query(
+        'SELECT state_data FROM pos_state_backups WHERE id = ? AND store_id = ? LIMIT 1',
+        [String(backupId), storeId]
+      );
+      if (rows.length > 0 && rows[0].state_data) {
+        restoredState = JSON.parse(rows[0].state_data);
+      }
+    }
+    if (!restoredState) {
+      const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
+      if (fs.existsSync(backupDir)) {
+        const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+        for (const fname of fs.readdirSync(backupDir)) {
+          if (!fname.startsWith(`pos_state_${cleanId}_`) || !fname.endsWith('.json')) continue;
+          try {
+            const env = JSON.parse(fs.readFileSync(path.join(backupDir, fname), 'utf8'));
+            if ((env.id === backupId || fname === backupId) && env.storeId === storeId && env.state) {
+              restoredState = env.state;
+              break;
+            }
+          } catch (_) { }
         }
       }
     }
-    res.json({ success: true, storeId, message: `Server POS state cleared for store ${storeId}!` });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// 9b. Multi-client User Accounts Sync
-app.post('/api/sync-users', requireStoreActive, (req, res) => {
-  try {
-    const users = req.body;
-    if (Array.isArray(users)) {
-      fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf8');
-      return res.json({ success: true });
+    if (!restoredState) {
+      return res.status(404).json({ success: false, message: `Backup "${backupId}" not found for store ${storeId}.` });
     }
-    res.status(400).json({ success: false, message: 'Expected array of users' });
+
+    const targetFile = getPosStateFilePath(storeId);
+    const currentObj = await loadExistingPosState(storeId, targetFile);
+    const actor = req.adminSession?.username || req.storeSession?.username || 'system';
+    if (currentObj && !currentObj.dataCleared) {
+      await archivePosStateBackup(storeId, currentObj, 'pre_restore', actor);
+    }
+
+    const nextRevision = Math.max(Number(currentObj?.serverRevision) || 1, Number(restoredState.serverRevision) || 1) + 1;
+    restoredState.storeId = storeId;
+    restoredState.dataCleared = false;
+    delete restoredState.__explicitWipe;
+    restoredState.serverRevision = nextRevision;
+    restoredState.restoredFromBackupId = backupId;
+    restoredState.restoredAt = new Date().toISOString();
+    const stateJson = JSON.stringify(restoredState);
+
+    writeJsonFileAtomic(targetFile, stateJson);
+    let dbWriteOk = false;
+    if (isDbConnected && pool) {
+      await pool.query(
+        `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
+        [storeId, stateJson]
+      );
+      if (storeId === 'store_amigo') {
+        await pool.query(
+          `INSERT INTO pos_state (id, state_data) VALUES (1, ?)
+           ON DUPLICATE KEY UPDATE state_data = VALUES(state_data)`,
+          [stateJson]
+        );
+        await syncStateToNormalizedTables(restoredState, pool);
+      }
+      dbWriteOk = true;
+    }
+    if (isDbPersistenceRequired() && !dbWriteOk) {
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL offline — backup restore could not persist to database.' });
+    }
+    recordAuditEvent(getAdminState(), {
+      adminUsername: actor,
+      actorRole: req.adminSession ? 'ADMIN' : 'STORE',
+      actionType: 'RESTORE_POS_BACKUP',
+      targetEntity: 'store_pos_state',
+      targetId: storeId,
+      storeId,
+      details: { backupId, nextRevision }
+    });
+    res.json({ success: true, persistedToDb: dbWriteOk, storeId, serverRevision: nextRevision, state: restoredState, message: `Restored backup ${backupId} for store ${storeId}.` });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-app.get('/api/load-users', requireStoreActive, (req, res) => {
+function getStoreUsersFilePath(storeId = 'store_amigo') {
+  const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(DATA_DIR, `registered_users_${cleanId}.json`);
+}
+
+function isPlatformAdminAccountRecord(u) {
+  if (!u || typeof u !== 'object') return false;
+  const role = String(u.role || '').toUpperCase();
+  const sName = String(u.signInName || u.username || '').toLowerCase();
+  return Boolean(u.isAdmin === true || role === 'SUPER_ADMIN' || sName === 'admin' || sName === 'superadmin');
+}
+
+function filterUsersForStorePartition(list, storeId) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const u of list) {
+    if (!u || typeof u !== 'object') continue;
+    if (isPlatformAdminAccountRecord(u)) continue;
+    if (u.storeId && u.storeId !== storeId) continue;
+    out.push({ ...u, storeId });
+  }
+  return out;
+}
+
+// 9b. Multi-client User Accounts Sync (MySQL + File fallback, strictly partitioned per storeId)
+app.post('/api/sync-users', requireStoreActive, async (req, res) => {
   try {
-    if (fs.existsSync(USERS_FILE)) {
+    const storeId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.body?.storeId || req.headers['x-store-id'] || req.authorizedStoreId || 'store_amigo');
+    const rawBody = req.body;
+    const rawUsers = Array.isArray(rawBody) ? rawBody : (Array.isArray(rawBody?.users) ? rawBody.users : null);
+    if (!rawUsers) {
+      return res.status(400).json({ success: false, message: 'Expected array of users' });
+    }
+    const scopedUsers = filterUsersForStorePartition(rawUsers, storeId);
+    const serialized = JSON.stringify(scopedUsers, null, 2);
+    writeJsonFileAtomic(getStoreUsersFilePath(storeId), serialized);
+    let dbOk = false;
+    if (isDbConnected && pool) {
+      try {
+        await pool.query(
+          `INSERT INTO platform_state_kv (state_key, state_json) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE state_json = VALUES(state_json), updated_at = CURRENT_TIMESTAMP`,
+          [`registered_users:${storeId}`, serialized]
+        );
+        dbOk = true;
+      } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      }
+    }
+    if (isDbPersistenceRequired() && !dbOk) {
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Users cached locally only — database offline.' });
+    }
+    return res.json({ success: true, storeId, persistedToDb: dbOk, count: scopedUsers.length });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/load-users', requireStoreActive, async (req, res) => {
+  try {
+    const storeId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.headers['x-store-id'] || req.authorizedStoreId || 'store_amigo');
+    const storeUsersFile = getStoreUsersFilePath(storeId);
+    if (isDbConnected && pool) {
+      try {
+        const [rows] = await pool.query(
+          'SELECT state_json FROM platform_state_kv WHERE state_key = ? LIMIT 1',
+          [`registered_users:${storeId}`]
+        );
+        if (rows.length > 0 && rows[0].state_json) {
+          const parsed = filterUsersForStorePartition(JSON.parse(rows[0].state_json), storeId);
+          return res.json({ success: true, storeId, users: parsed, source: 'mysql' });
+        }
+        if (storeId === 'store_amigo') {
+          const [legacyRows] = await pool.query("SELECT state_json FROM platform_state_kv WHERE state_key = 'registered_users' LIMIT 1");
+          if (legacyRows.length > 0 && legacyRows[0].state_json) {
+            const parsed = filterUsersForStorePartition(JSON.parse(legacyRows[0].state_json), 'store_amigo');
+            return res.json({ success: true, storeId, users: parsed, source: 'mysql' });
+          }
+        }
+      } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      }
+    }
+    if (fs.existsSync(storeUsersFile)) {
+      const raw = fs.readFileSync(storeUsersFile, 'utf8');
+      return res.json({ success: true, storeId, users: filterUsersForStorePartition(JSON.parse(raw), storeId), source: 'disk' });
+    }
+    if (storeId === 'store_amigo' && fs.existsSync(USERS_FILE)) {
       const raw = fs.readFileSync(USERS_FILE, 'utf8');
-      return res.json({ success: true, users: JSON.parse(raw) });
+      return res.json({ success: true, storeId, users: filterUsersForStorePartition(JSON.parse(raw), 'store_amigo'), source: 'disk' });
     }
-    res.json({ success: false, message: 'No users file found' });
+    res.json({ success: false, storeId, users: [], message: 'No users found for store' });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 10. Live Active Dispenser Rack (Only Loaded Boxes)
+// 10. Live Active Dispenser Rack (Isolated by storeId)
 app.get('/api/active-dispensers', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  const scopedStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+  if (scopedStoreId !== 'store_amigo') {
+    try {
+      const storeFile = getPosStateFilePath(scopedStoreId);
+      const sObj = await loadExistingPosState(scopedStoreId, storeFile);
+      const slots = (sObj?.slots || []).filter(s => s && s.status === 'ACTIVE' && s.packNumber);
+      return res.json({ success: true, storeId: scopedStoreId, dispensers: slots });
+    } catch (_) {
+      return res.json({ success: true, storeId: scopedStoreId, dispensers: [] });
+    }
+  }
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
     const [rows] = await pool.query('SELECT * FROM active_dispensers ORDER BY box_number');
     res.json({ success: true, dispensers: rows });
@@ -1491,11 +2763,14 @@ app.get('/api/active-dispensers', requireStoreActive, async (req, res) => {
   }
 });
 
-// 11. Store Inventory (Table Query)
+// 11. Store Inventory (Table Query - Scoped by store_id)
 app.get('/api/inventory', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
-    const [rows] = await pool.query('SELECT * FROM store_inventory ORDER BY location, id DESC');
+    const scopedStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    const [rows] = await pool.query('SELECT * FROM store_inventory WHERE store_id = ? ORDER BY location, id DESC', [scopedStoreId]);
     res.json({ success: true, inventory: rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1542,34 +2817,63 @@ app.post('/api/log-scan', requireStoreActive, async (req, res) => {
           barcode: s.barcode
         });
       } catch (invErr) {
+        if (invErr?.code === 'DB_OFFLINE' || invErr?.statusCode === 503) {
+          return res.status(503).json({
+            success: false,
+            persistedToDb: false,
+            code: 'DB_OFFLINE',
+            message: invErr.message
+          });
+        }
         inventoryError = invErr.message;
-        // If the pack was already depleted or oversold, log and return appropriate status
         console.warn(`[POS Inventory Notice] Sale update for pack #${cleanPack}: ${invErr.message}`);
       }
     }
 
+    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        code: 'DB_OFFLINE',
+        message: 'Database is offline — scan was not persisted to MySQL.'
+      });
+    }
+
     // 2. Insert into ticket_scans_log (MySQL when connected)
+    let scanDbOk = false;
     if (isDbConnected && pool) {
       try {
         await pool.query(
           `INSERT INTO ticket_scans_log (
             date, time, barcode, box_number, game_name, pack_number,
-            ticket_number, ticket_price, cashier
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ticket_number, ticket_price, cashier, shift_number, store_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             dateStr, timeStr, s.barcode || 'UNKNOWN', s.boxNumber || 0,
             s.gameName || 'Scratch Off', s.packNumber || '---',
             parseIntSafe(s.ticketNumber, 0), parseNum(s.price, 0),
-            s.cashier || 'master'
+            s.cashier || 'master', parseIntSafe(s.shiftNumber, 1),
+            storeId || 'store_amigo'
           ]
         );
+        scanDbOk = true;
       } catch (dbErr) {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
         console.warn('MySQL log-scan insert warning:', dbErr.message);
+        if (isDbPersistenceRequired()) {
+          return res.status(503).json({
+            success: false,
+            persistedToDb: false,
+            code: 'DB_OFFLINE',
+            message: `Database error persisting ticket scan: ${dbErr.message}`
+          });
+        }
       }
     }
 
     res.json({
       success: true,
+      persistedToDb: scanDbOk,
       message: inventoryError ? `Scan recorded (${inventoryError})` : 'Scan logged and pack inventory updated.',
       inventory: inventoryResult,
       notice: inventoryError || null
@@ -1579,21 +2883,28 @@ app.post('/api/log-scan', requireStoreActive, async (req, res) => {
   }
 });
 
-// 13. Query Human-Readable SQL Views Directly
-app.get('/api/views/:viewName', requireStoreActive, async (req, res) => {
-  if (!isDbConnected || !pool) return res.status(503).json({ success: false, message: 'MySQL is offline.' });
-  const allowedViews = [
-    'v_current_dispenser_rack',
-    'v_daily_sales_overview',
-    'v_shift_settlement_audit',
-    'v_top_selling_games'
-  ];
-  const { viewName } = req.params;
-  if (!allowedViews.includes(viewName)) {
-    return res.status(400).json({ success: false, message: 'Invalid view name. Allowed: ' + allowedViews.join(', ') });
+// 13. Query Human-Readable SQL Views Directly (Admin-only: schema views aggregate across stores with no store_id column)
+app.get('/api/views/:viewName', (req, res, next) => {
+  const rawToken = req.headers['x-admin-token'] || req.headers['authorization'] || req.headers['x-store-token'] || '';
+  if (!String(rawToken).trim()) {
+    return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', message: 'Authentication required.' });
   }
+  next();
+}, requireAdminRole, async (req, res) => {
+  const ALLOWED_VIEW_SQL = Object.freeze({
+    v_current_dispenser_rack: 'SELECT * FROM `v_current_dispenser_rack` LIMIT 200',
+    v_daily_sales_overview: 'SELECT * FROM `v_daily_sales_overview` LIMIT 200',
+    v_shift_settlement_audit: 'SELECT * FROM `v_shift_settlement_audit` LIMIT 200',
+    v_top_selling_games: 'SELECT * FROM `v_top_selling_games` LIMIT 200'
+  });
+  const { viewName } = req.params;
+  const safeViewSql = Object.prototype.hasOwnProperty.call(ALLOWED_VIEW_SQL, viewName) ? ALLOWED_VIEW_SQL[viewName] : null;
+  if (!safeViewSql) {
+    return res.status(400).json({ success: false, message: 'Invalid view name. Allowed: ' + Object.keys(ALLOWED_VIEW_SQL).join(', ') });
+  }
+  if (!isDbConnected || !pool) return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'MySQL is offline.' });
   try {
-    const [rows] = await pool.query(`SELECT * FROM \`${viewName}\` LIMIT 200`);
+    const [rows] = await pool.query(safeViewSql);
     res.json({ success: true, view: viewName, rows });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1721,6 +3032,7 @@ function generateJWT(payload, expiresInSeconds = 86400) {
   const now = Math.floor(Date.now() / 1000);
   const fullPayload = {
     ...payload,
+    jti: crypto.randomBytes(8).toString('hex'),
     iat: now,
     exp: now + expiresInSeconds
   };
@@ -1771,10 +3083,159 @@ function verifyJWT(token) {
 }
 
 const activeAdminSessions = new Map();
+const revokedAdminTokens = new Set();
+
+async function isTokenRevokedAsync(token, dbOverride = null) {
+  if (!token || typeof token !== 'string') return true;
+  const cleanToken = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
+
+  // Fast L1 in-memory check
+  if (revokedAdminTokens.has(cleanToken)) return true;
+
+  const payload = verifyJWT(cleanToken);
+  if (payload && payload.jti && revokedAdminTokens.has(payload.jti)) {
+    return true;
+  }
+
+  const activePool = dbOverride || pool;
+  const dbReady = dbOverride ? true : (isDbConnected && pool);
+
+  // L2 persistent database check
+  if (dbReady && activePool) {
+    try {
+      const tokenHash = crypto.createHash('sha256').update(cleanToken).digest('hex');
+      const jti = payload?.jti || '';
+      const [rows] = await activePool.query(
+        'SELECT 1 FROM revoked_admin_tokens WHERE jti = ? OR token_hash = ? LIMIT 1',
+        [jti, tokenHash]
+      );
+      if (rows && rows.length > 0) {
+        revokedAdminTokens.add(cleanToken);
+        if (jti) revokedAdminTokens.add(jti);
+        return true;
+      }
+    } catch (err) {
+      // Fail closed: if revocation database check fails, treat as revoked
+      console.warn('Revocation DB check failed, failing closed:', err.message);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function revokeAdminTokenAsync(token, dbOverride = null) {
+  if (!token || typeof token !== 'string') return;
+  const cleanToken = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
+
+  revokedAdminTokens.add(cleanToken);
+  activeAdminSessions.delete(cleanToken);
+
+  const payload = verifyJWT(cleanToken);
+  const tokenHash = crypto.createHash('sha256').update(cleanToken).digest('hex');
+  const jti = payload?.jti || `leg_${tokenHash.slice(0, 32)}`;
+  if (payload?.jti) revokedAdminTokens.add(payload.jti);
+
+  const activePool = dbOverride || pool;
+  const dbReady = dbOverride ? true : (isDbConnected && pool);
+
+  if (dbReady && activePool) {
+    const expSeconds = payload?.exp || (Math.floor(Date.now() / 1000) + 86400);
+    await activePool.query(
+      `INSERT INTO revoked_admin_tokens (jti, token_hash, expires_at)
+       VALUES (?, ?, FROM_UNIXTIME(?))
+       ON DUPLICATE KEY UPDATE revoked_at = CURRENT_TIMESTAMP`,
+      [jti, tokenHash, expSeconds]
+    );
+
+    // Clean up expired revocation records so table does not grow indefinitely (with 1-hour clock-skew safety margin)
+    try {
+      await activePool.query('DELETE FROM revoked_admin_tokens WHERE expires_at < (NOW() - INTERVAL 1 HOUR)');
+    } catch (_) { }
+  }
+}
+
+async function cleanExpiredRevokedTokensAsync(dbOverride = null) {
+  const activePool = dbOverride || pool;
+  const dbReady = dbOverride ? true : (isDbConnected && pool);
+  if (!dbReady || !activePool) return { affectedRows: 0 };
+  try {
+    const [result] = await activePool.query('DELETE FROM revoked_admin_tokens WHERE expires_at < (NOW() - INTERVAL 1 HOUR)');
+    return result || { affectedRows: 0 };
+  } catch (err) {
+    console.warn('Revocation cleanup warning:', err.message);
+    return { affectedRows: 0 };
+  }
+}
+
+async function getActiveAdminSessionAsync(token, dbOverride = null) {
+  if (!token || typeof token !== 'string') return null;
+  const cleanToken = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
+
+  // 1. Check persistent revocation (fail-closed)
+  const isRevoked = await isTokenRevokedAsync(cleanToken, dbOverride);
+  if (isRevoked) {
+    activeAdminSessions.delete(cleanToken);
+    return null;
+  }
+
+  // 2. Check in-memory session cache
+  const cached = activeAdminSessions.get(cleanToken);
+  if (cached) {
+    if (new Date(cached.expiresAt) <= new Date()) {
+      activeAdminSessions.delete(cleanToken);
+      return null;
+    }
+    return cached;
+  }
+
+  // 3. Verify via cryptographic JWT verification
+  if (cleanToken.split('.').length === 3) {
+    const jwtPayload = verifyJWT(cleanToken);
+    // Admin requirement: require valid session identifier (jti)
+    if (!jwtPayload || !jwtPayload.jti) {
+      return null;
+    }
+    if (jwtPayload && (jwtPayload.isAdmin || jwtPayload.role === 'SUPER_ADMIN' || jwtPayload.mode === 'ADMIN')) {
+      const session = {
+        token: cleanToken,
+        jti: jwtPayload.jti,
+        username: jwtPayload.username || jwtPayload.sub,
+        fullName: jwtPayload.fullName || jwtPayload.username,
+        email: jwtPayload.email,
+        role: jwtPayload.role || 'SUPER_ADMIN',
+        createdAt: new Date((jwtPayload.iat || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
+        expiresAt: new Date((jwtPayload.exp || Math.floor(Date.now() / 1000) + 86400) * 1000).toISOString()
+      };
+      activeAdminSessions.set(cleanToken, session);
+      return session;
+    }
+  }
+
+  // 4. Legacy admin session store
+  const st = getAdminState();
+  const sessionRecord = (st.adminSessions || []).find(s => s.token === cleanToken);
+  if (sessionRecord) {
+    if (new Date(sessionRecord.expiresAt) > new Date()) {
+      activeAdminSessions.set(cleanToken, sessionRecord);
+      return sessionRecord;
+    } else {
+      st.adminSessions = (st.adminSessions || []).filter(s => s.token !== cleanToken);
+      saveAdminState(st);
+    }
+  }
+
+  return null;
+}
 
 function getActiveAdminSession(token) {
   if (!token || typeof token !== 'string') return null;
   const cleanToken = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
+  if (revokedAdminTokens.has(cleanToken)) return null;
+
+  const payload = verifyJWT(cleanToken);
+  if (payload && payload.jti && revokedAdminTokens.has(payload.jti)) return null;
+
   const cached = activeAdminSessions.get(cleanToken);
   if (cached) {
     if (new Date(cached.expiresAt) <= new Date()) {
@@ -1786,16 +3247,17 @@ function getActiveAdminSession(token) {
 
   // 1. Verify via cryptographic JWT verification
   if (cleanToken.split('.').length === 3) {
-    const jwtPayload = verifyJWT(cleanToken);
-    if (jwtPayload && (jwtPayload.isAdmin || jwtPayload.role === 'SUPER_ADMIN' || jwtPayload.mode === 'ADMIN')) {
+    if (!payload || !payload.jti) return null;
+    if (payload && (payload.isAdmin || payload.role === 'SUPER_ADMIN' || payload.mode === 'ADMIN')) {
       const session = {
         token: cleanToken,
-        username: jwtPayload.username || jwtPayload.sub,
-        fullName: jwtPayload.fullName || jwtPayload.username,
-        email: jwtPayload.email,
-        role: jwtPayload.role || 'SUPER_ADMIN',
-        createdAt: new Date((jwtPayload.iat || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
-        expiresAt: new Date((jwtPayload.exp || Math.floor(Date.now() / 1000) + 86400) * 1000).toISOString()
+        jti: payload.jti,
+        username: payload.username || payload.sub,
+        fullName: payload.fullName || payload.username,
+        email: payload.email,
+        role: payload.role || 'SUPER_ADMIN',
+        createdAt: new Date((payload.iat || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
+        expiresAt: new Date((payload.exp || Math.floor(Date.now() / 1000) + 86400) * 1000).toISOString()
       };
       activeAdminSessions.set(cleanToken, session);
       return session;
@@ -1835,36 +3297,20 @@ const SUBSCRIPTION_PLANS = [
     name: 'Growth Pro',
     priceMonthly: 99,
     priceAnnual: 990,
-    maxBoxes: 120,
+    maxBoxes: 100,
     description: 'Complete POS automation, pack inventory reconciliation & compliance tracking.',
-    features: ['Up to 120 Dispenser Boxes', 'Automated Reconciliation & Reports', 'Priority Verification Support']
+    features: ['Up to 100 Dispenser Boxes', 'Automated Reconciliation & Reports', 'Priority Verification Support']
   },
   {
     id: 'enterprise',
     name: 'Enterprise',
     priceMonthly: 179,
     priceAnnual: 1790,
-    maxBoxes: 250,
+    maxBoxes: 100,
     description: 'Full multi-staff compliance, audit trails & dedicated onboarding.',
-    features: ['Unlimited Dispenser Capacity', 'Full Compliance Audit History', 'Dedicated Onboarding & SLA']
+    features: ['Up to 100 Dispenser Boxes', 'Full Compliance Audit History', 'Dedicated Onboarding & SLA']
   }
 ];
-
-const LIFETIME_PLAN = {
-  id: 'lifetime',
-  name: 'Lifetime POS Subscription',
-  priceMonthly: 179,
-  priceAnnual: 179,
-  maxBoxes: 250,
-  description: 'One-time $179 lifetime POS subscription.',
-  features: ['Lifetime POS Software Access', '65+ Dispenser Boxes & Shift Reports', 'Barcode & Scanner Support']
-};
-
-function findSubscriptionPlan(planId) {
-  const id = String(planId || '').toLowerCase().trim();
-  if (id === 'lifetime') return LIFETIME_PLAN;
-  return SUBSCRIPTION_PLANS.find(p => p.id === id) || null;
-}
 
 function applyStoreDbRow(target, row) {
   if (!row || typeof row !== 'object') return target;
@@ -1901,23 +3347,49 @@ function applyStoreDbRow(target, row) {
       out.subscription = typeof row.subscription_json === 'string' ? JSON.parse(row.subscription_json) : row.subscription_json;
     } catch (_) { }
   }
+  const dbJur = resolveStrictStoreJurisdiction({
+    storeId: out.storeId,
+    explicitJurisdiction: parseStrictJurisdictionCode(row.lottery_jurisdiction) || parseStrictJurisdictionCode(out.lotteryJurisdiction)
+  });
+  out.lotteryJurisdiction = dbJur.ok ? dbJur.jurisdiction : null;
+  out.lotteryState = row.lottery_state || out.lotteryState || out.lotteryJurisdiction || null;
   return normalizeStoreStatuses(out);
 }
 
-async function persistStoreComplianceToMySQL(store) {
-  if (!isDbConnected || !pool || !store || !store.storeId) return;
+async function persistStoreComplianceToMySQL(store, dbOverride = null) {
+  const activePool = dbOverride || pool;
+  const dbReady = dbOverride ? true : (isDbConnected && pool);
+  if (!dbReady || !activePool || !store || !store.storeId) return;
   normalizeStoreStatuses(store);
+
+  // Strictly validate jurisdiction/state without defaulting to GA
+  const resolvedJur = parseStrictJurisdictionCode(store.lotteryJurisdiction)
+    || parseStrictJurisdictionCode(store.lotteryState)
+    || null;
+  if (!resolvedJur) {
+    const err = new Error(`Store "${store.storeId}" has no valid lottery state/jurisdiction configured; refusing to default to GA.`);
+    err.code = 'STATE_REQUIRED';
+    throw err;
+  }
+
   try {
     const subJson = store.subscription ? JSON.stringify(store.subscription) : null;
-    await pool.query(
+    const updateJurisdiction = resolvedJur;
+    const insertJurisdiction = resolvedJur;
+    const updateState = typeof store.lotteryState === 'string' && store.lotteryState.trim()
+      ? store.lotteryState.trim().toUpperCase()
+      : updateJurisdiction;
+    const insertState = updateState;
+
+    await activePool.query(
       `INSERT INTO stores (
         store_id, store_name, owner_username, owner_name, owner_email, retailer_number, tax_id, license_expiry,
         address, phone, total_boxes, authorization_status, operational_status,
         subscription_status, document_status, retailer_auth_status, software_access_status,
         subscription_plan, subscription_billing_cycle, subscription_amount_paid, payment_ref, payment_provider, paid_at,
         token_version, suspension_reason, suspended_at, suspended_by,
-        reapproved_at, reapproved_by, reapproval_notes, last_suspension_reason, subscription_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reapproved_at, reapproved_by, reapproval_notes, last_suspension_reason, subscription_json, lottery_jurisdiction, lottery_state
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         store_name = VALUES(store_name),
         owner_username = VALUES(owner_username),
@@ -1949,6 +3421,8 @@ async function persistStoreComplianceToMySQL(store) {
         reapproval_notes = VALUES(reapproval_notes),
         last_suspension_reason = VALUES(last_suspension_reason),
         subscription_json = VALUES(subscription_json),
+        lottery_jurisdiction = COALESCE(?, lottery_jurisdiction),
+        lottery_state = COALESCE(?, lottery_state),
         updated_at = CURRENT_TIMESTAMP`,
       [
         store.storeId,
@@ -1961,7 +3435,7 @@ async function persistStoreComplianceToMySQL(store) {
         store.licenseExpiry || null,
         store.address || null,
         store.phone || null,
-        Number(store.totalBoxes) || 65,
+        Math.min(100, Math.max(1, Number(store.totalBoxes) || 65)),
         store.authorizationStatus || 'APPROVED',
         store.operationalStatus || 'ACTIVE',
         store.subscriptionStatus || 'ACTIVE',
@@ -1982,9 +3456,24 @@ async function persistStoreComplianceToMySQL(store) {
         store.reapprovedBy || null,
         store.reapprovalNotes || null,
         store.lastSuspensionReason || null,
-        subJson
+        subJson,
+        insertJurisdiction,
+        insertState,
+        updateJurisdiction,
+        updateState
       ]
     );
+
+    // Keep memory cache synchronized safely without overwriting existing jurisdiction
+    const st = getAdminState();
+    const existingStore = (st.stores || []).find(s => s.storeId === store.storeId);
+    if (updateJurisdiction) {
+      store.lotteryJurisdiction = updateJurisdiction;
+    } else if (existingStore && existingStore.lotteryJurisdiction) {
+      store.lotteryJurisdiction = existingStore.lotteryJurisdiction;
+    } else {
+      store.lotteryJurisdiction = parseStrictJurisdictionCode(store.lotteryJurisdiction) || null;
+    }
   } catch (dbErr) {
     console.warn('MySQL persistStoreCompliance error:', dbErr.message);
   }
@@ -2068,6 +3557,13 @@ function sanitizeStoreForAdmin(store, st = null) {
     }
     safeStore.auditCount = (st.auditLogs || []).filter(l => l.targetId === store.storeId || l.storeId === store.storeId).length;
   }
+  const safeJur = resolveStrictStoreJurisdiction({
+    storeId: store.storeId,
+    explicitJurisdiction: store.lotteryJurisdiction,
+    storesList: st?.stores || []
+  });
+  safeStore.lotteryJurisdiction = safeJur.ok ? safeJur.jurisdiction : null;
+  safeStore.lotteryState = store.lotteryState || safeStore.lotteryJurisdiction || null;
   return safeStore;
 }
 
@@ -2101,22 +3597,29 @@ function recordAuditEvent(st, { adminUsername = 'system', actorRole = 'ADMIN', a
   }
 }
 
-function buildCleanStorePosState({ storeId, storeName, address = '', retailerNumber = '', ownerName = '', ownerEmail = '' }) {
+function buildCleanStorePosState({ storeId, storeName, address = '', retailerNumber = '', ownerName = '', ownerEmail = '', totalBoxes = 65, lotteryJurisdiction = null, lotteryState = null }) {
+  const boxCount = Math.min(100, Math.max(1, Number(totalBoxes) || 65));
+  const strictJur = parseStrictJurisdictionCode(lotteryJurisdiction) || null;
+  const cleanState = typeof lotteryState === 'string' && lotteryState.trim() ? lotteryState.trim().toUpperCase() : strictJur;
+  const cleanEmail = String(ownerEmail || '').trim();
   return {
     storeId,
     storeName,
     storeAddress: address,
     retailerNumber,
-    totalSlots: 65,
+    totalSlots: boxCount,
+    ...(strictJur ? { lotteryJurisdiction: strictJur } : {}),
+    ...(cleanState ? { lotteryState: cleanState } : {}),
+    ...(cleanEmail ? { reportEmail: cleanEmail, settingsReportEmails: [cleanEmail] } : { reportEmail: '', settingsReportEmails: [] }),
     shiftNumber: 1,
     shiftStatus: 'SHIFT_NOT_STARTED',
     settings: {
       storeName,
       storeAddress: address,
       cashierName: ownerName || 'Owner',
-      reportEmail: ownerEmail || ''
+      reportEmail: cleanEmail
     },
-    slots: Array.from({ length: 65 }, (_, i) => ({
+    slots: Array.from({ length: boxCount }, (_, i) => ({
       boxNumber: i + 1,
       gameName: '',
       price: 1,
@@ -2188,6 +3691,7 @@ function getActiveStoreSession(token) {
         username: jwtPayload.username,
         email: jwtPayload.email,
         role: jwtPayload.role || 'STORE_USER',
+        isStoreOwner: Boolean(jwtPayload.isStoreOwner),
         tokenVersion: Number(jwtPayload.tokenVersion) || 1,
         createdAt: new Date((jwtPayload.iat || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
         expiresAt: new Date((jwtPayload.exp || Math.floor(Date.now() / 1000) + 86400) * 1000).toISOString()
@@ -2256,9 +3760,9 @@ function getAdminState() {
 
   const defHashes = getDefaultSeedHashes();
   const defaultStores = [
-    { storeId: 'store_amigo', storeName: 'AMIGO FOOD MART', ownerUsername: 'amigo', retailerNumber: 'GA-89412', address: '2300 MOODY RD WARNER ROBINS, GA, 31088', phone: '(478) 923-4567', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE' },
-    { storeId: 'store_downtown', storeName: 'DOWNTOWN QUICK MART', ownerUsername: 'downtown_owner', retailerNumber: 'GA-94103', address: '104 N COMMERCIAL BLVD, WARNER ROBINS, GA, 31088', phone: '(478) 953-8821', totalBoxes: 60, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE' },
-    { storeId: 'store_anish', storeName: 'ANISH STORE', ownerUsername: 'anish', retailerNumber: 'GA-88510', address: 'Warner Robins, GA', phone: '(478) 555-0188', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE' }
+    { storeId: 'store_amigo', storeName: 'AMIGO FOOD MART', ownerUsername: 'amigo', retailerNumber: 'GA-89412', address: '2300 MOODY RD WARNER ROBINS, GA, 31088', phone: '(478) 923-4567', reportEmail: 'amigofoodmart2300@gmail.com', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', lotteryJurisdiction: 'GA', lotteryState: 'GA' },
+    { storeId: 'store_downtown', storeName: 'DOWNTOWN QUICK MART', ownerUsername: 'downtown_owner', retailerNumber: 'GA-94103', address: '104 N COMMERCIAL BLVD, WARNER ROBINS, GA, 31088', phone: '(478) 953-8821', totalBoxes: 60, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', lotteryJurisdiction: 'GA', lotteryState: 'GA' },
+    { storeId: 'store_anish', storeName: 'ANISH STORE', ownerUsername: 'anish', retailerNumber: 'SC-88510', address: 'South Carolina, USA', phone: '(478) 555-0188', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', lotteryJurisdiction: 'SC', lotteryState: 'SC' }
   ];
 
   const defaultApps = [
@@ -2408,12 +3912,44 @@ function getAdminState() {
       fs.writeFileSync(ADMIN_STATE_FILE, JSON.stringify(st, null, 2), 'utf8');
     } catch (_) { }
   }
+  if (Array.isArray(st.stores)) {
+    st.stores.forEach(s => {
+      if (!s) return;
+      if (s.storeId === 'store_anish') {
+        s.lotteryJurisdiction = 'SC';
+        s.lotteryState = s.lotteryState && s.lotteryState !== 'GA' ? s.lotteryState : 'SC';
+      } else if (s.storeId === 'store_amigo') {
+        s.lotteryJurisdiction = 'GA';
+        s.lotteryState = s.lotteryState || 'GA';
+      }
+    });
+  }
   return st;
 }
 
 function saveAdminState(st) {
   try {
-    fs.writeFileSync(ADMIN_STATE_FILE, JSON.stringify(st, null, 2), 'utf8');
+    const payload = JSON.stringify(st, null, 2);
+    writeJsonFileAtomic(ADMIN_STATE_FILE, payload);
+    if (isDbConnected && pool && st && typeof st === 'object') {
+      // Persist non-session admin config/requests/allocations snapshot to MySQL for container restarts
+      const dbMirror = JSON.stringify({
+        stores: st.stores || [],
+        catalog: st.catalog || [],
+        ticketRequests: st.ticketRequests || [],
+        approvedTickets: st.approvedTickets || [],
+        allocations: st.allocations || [],
+        feedback: st.feedback || [],
+        lotteryStates: st.lotteryStates || []
+      });
+      pool.query(
+        `INSERT INTO platform_state_kv (state_key, state_json) VALUES ('admin_state_snapshot', ?)
+         ON DUPLICATE KEY UPDATE state_json = VALUES(state_json), updated_at = CURRENT_TIMESTAMP`,
+        [dbMirror]
+      ).catch(dbErr => {
+        if (isFatalDbConnectionError(dbErr)) markDatabaseOffline(dbErr);
+      });
+    }
   } catch (e) {
     console.error('Error saving admin state file:', e);
   }
@@ -2422,7 +3958,7 @@ function saveAdminState(st) {
 const PROVISION_KEY = process.env.ADMIN_PROVISION_KEY || 'lotto_admin_secret_key';
 
 // Security Middleware: Require Platform Administrator privileges
-function requireAdminRole(req, res, next) {
+async function requireAdminRole(req, res, next) {
   const rawToken = req.headers['x-admin-token'] || req.headers['authorization'] || '';
   const token = rawToken.startsWith('Bearer ') ? rawToken.slice(7).trim() : rawToken.trim();
 
@@ -2439,10 +3975,18 @@ function requireAdminRole(req, res, next) {
     return next();
   }
 
-  const session = getActiveAdminSession(token);
-  if (session) {
-    req.adminSession = session;
-    return next();
+  try {
+    const session = await getActiveAdminSessionAsync(token);
+    if (session) {
+      req.adminSession = session;
+      return next();
+    }
+  } catch (err) {
+    console.warn('Admin authorization verification failed closed:', err.message);
+    return res.status(403).json({
+      success: false,
+      message: 'Access Denied: Revocation verification error.'
+    });
   }
 
   return res.status(403).json({
@@ -2458,10 +4002,22 @@ async function requireStoreActive(req, res, next) {
   // Platform Administrator has root audit visibility over all stores
   const rawAdminToken = req.headers['x-admin-token'] || req.headers['authorization'] || '';
   const adminToken = rawAdminToken.startsWith('Bearer ') ? rawAdminToken.slice(7).trim() : rawAdminToken.trim();
-  if (adminToken && (adminToken === PROVISION_KEY || getActiveAdminSession(adminToken))) {
-    req.adminSession = getActiveAdminSession(adminToken) || { username: 'SUPER_ADMIN', role: 'SUPER_ADMIN' };
-    req.authorizedStoreId = explicitStoreId || 'store_admin';
-    return next();
+  if (adminToken) {
+    const adminSess = adminToken === PROVISION_KEY
+      ? { username: 'SUPER_ADMIN', role: 'SUPER_ADMIN' }
+      : await getActiveAdminSessionAsync(adminToken);
+    if (adminSess) {
+      if (!explicitStoreId) {
+        return res.status(400).json({
+          success: false,
+          code: 'STORE_REQUIRED',
+          message: 'Store ID is required when an admin accesses a store endpoint.'
+        });
+      }
+      req.adminSession = adminSess;
+      req.authorizedStoreId = explicitStoreId;
+      return next();
+    }
   }
 
   const rawToken = req.headers['x-store-token'] || req.headers['authorization'] || '';
@@ -2494,18 +4050,41 @@ async function requireStoreActive(req, res, next) {
         message: 'Access Denied: Store session is invalid or has been revoked due to store status change. Please log in again.'
       });
     }
-    if (explicitStoreId && session.storeId && explicitStoreId !== session.storeId) {
+    const requestedIds = [
+      req.headers['x-store-id'],
+      req.body?.storeId,
+      req.body?.fromStoreId,
+      req.query?.storeId
+    ].map(v => String(v || '').trim()).filter(Boolean);
+    const mismatchId = requestedIds.find(id => session.storeId && id !== session.storeId);
+    if (mismatchId) {
       return res.status(403).json({
         success: false,
         code: 'STORE_ACCESS_DENIED',
-        message: `Access Denied: Store session for "${session.storeId}" cannot access "${explicitStoreId}".`
+        message: `Access Denied: Store session for "${session.storeId}" cannot access "${mismatchId}".`
       });
     }
     req.storeSession = session;
     req.authorizedStoreId = session.storeId;
   }
 
-  const storeId = req.storeSession?.storeId || explicitStoreId || 'store_amigo';
+  // Enforce fail-closed authentication on all store POS routes (prevent anonymous access/overwrites)
+  if (!req.adminSession && !req.storeSession) {
+    return res.status(401).json({
+      success: false,
+      code: 'AUTH_REQUIRED',
+      message: 'Authentication required. Please sign in to access store POS data.'
+    });
+  }
+
+  const storeId = req.storeSession?.storeId || explicitStoreId;
+  if (!storeId) {
+    return res.status(400).json({
+      success: false,
+      code: 'STORE_REQUIRED',
+      message: 'Store ID is required.'
+    });
+  }
   req.authorizedStoreId = storeId;
 
   if (isDbConnected && pool) {
@@ -2715,6 +4294,7 @@ app.post('/api/auth/login', async (req, res) => {
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
       };
 
+      revokedAdminTokens.delete(token);
       activeAdminSessions.set(token, session);
       if (!Array.isArray(st.adminSessions)) st.adminSessions = [];
       st.adminSessions = st.adminSessions.filter(s => new Date(s.expiresAt) > new Date()).slice(-49);
@@ -2736,6 +4316,7 @@ app.post('/api/auth/login', async (req, res) => {
         mode: 'ADMIN',
         storeId: 'store_admin',
         storeName: 'ADMIN STORE',
+        lotteryJurisdiction: 'GA',
         role: matchedAdmin.role || 'SUPER_ADMIN',
         isAdmin: true,
         redirect: '/admin',
@@ -2749,7 +4330,8 @@ app.post('/api/auth/login', async (req, res) => {
           role: matchedAdmin.role || 'SUPER_ADMIN',
           email: matchedAdmin.email,
           storeId: 'store_admin',
-          storeName: 'ADMIN STORE'
+          storeName: 'ADMIN STORE',
+          lotteryJurisdiction: 'GA'
         }
       });
     }
@@ -2826,6 +4408,10 @@ app.post('/api/auth/login', async (req, res) => {
         }
       }
 
+      const isStoreOwner = Boolean(
+        storeRec && storeRec.ownerUsername && matchedStoreUser.username &&
+        String(storeRec.ownerUsername).trim().toLowerCase() === String(matchedStoreUser.username).trim().toLowerCase()
+      );
       const tokenVersion = Number(storeRec?.tokenVersion) || 1;
       const token = generateJWT({
         sub: matchedStoreUser.id || matchedStoreUser.username,
@@ -2834,6 +4420,7 @@ app.post('/api/auth/login', async (req, res) => {
         username: matchedStoreUser.username,
         email: matchedStoreUser.email,
         role: matchedStoreUser.role || 'STORE_USER',
+        isStoreOwner,
         isAdmin: false,
         mode: 'STORE',
         tokenVersion
@@ -2846,6 +4433,7 @@ app.post('/api/auth/login', async (req, res) => {
         username: matchedStoreUser.username,
         email: matchedStoreUser.email,
         role: matchedStoreUser.role || 'STORE_USER',
+        isStoreOwner,
         tokenVersion,
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
@@ -2871,6 +4459,19 @@ app.post('/api/auth/login', async (req, res) => {
         canSellLottery: true
       };
 
+      const loginJurRes = resolveStrictStoreJurisdiction({
+        storeId: targetStoreId,
+        explicitJurisdiction: storeRec?.lotteryJurisdiction,
+        lotteryState: storeRec?.lotteryState,
+        storesList: st.stores,
+        lotteryStates: getLotteryStates(st)
+      });
+      const jurisdiction = loginJurRes.ok ? loginJurRes.jurisdiction : null;
+      const lotteryFormat = loginJurRes.ok
+        ? getStoreLotteryFormat(st, { ...(storeRec || {}), storeId: targetStoreId, lotteryJurisdiction: jurisdiction, lotteryState: storeRec?.lotteryState || loginJurRes.stateCode })
+        : null;
+      const availableStates = getLotteryStates(st).filter(s => s.isActive !== false);
+
       return res.json({
         success: true,
         mode: 'STORE',
@@ -2885,6 +4486,12 @@ app.post('/api/auth/login', async (req, res) => {
         storeName: storeRec ? storeRec.storeName : (targetStoreId === 'store_amigo' ? 'Amigo Food Mart' : `${matchedStoreUser.full_name || matchedStoreUser.username || 'Store'} Mart`),
         storeAddress: storeRec?.address || '',
         retailerNumber: storeRec?.retailerNumber || '',
+        lotteryJurisdiction: jurisdiction,
+        lotteryState: loginJurRes.ok ? loginJurRes.stateCode : (storeRec?.lotteryState || null),
+        lotteryFormat,
+        lotteryStates: availableStates,
+        jurisdictionConfigured: loginJurRes.ok,
+        jurisdictionError: loginJurRes.ok ? null : loginJurRes.error,
         statuses,
         subscription: storeRec?.subscription || null,
         suspensionReason: '',
@@ -2894,10 +4501,12 @@ app.post('/api/auth/login', async (req, res) => {
           name: matchedStoreUser.full_name || matchedStoreUser.fullName || matchedStoreUser.username,
           email: matchedStoreUser.email,
           role: matchedStoreUser.role || 'STORE_USER',
+          isStoreOwner,
           storeId: targetStoreId,
           storeName: storeRec ? storeRec.storeName : (targetStoreId === 'store_amigo' ? 'Amigo Food Mart' : `${matchedStoreUser.full_name || matchedStoreUser.username || 'Store'} Mart`),
           storeAddress: storeRec?.address || '',
           retailerNumber: storeRec?.retailerNumber || '',
+          lotteryJurisdiction: jurisdiction,
           ...statuses
         }
       });
@@ -2956,17 +4565,19 @@ app.post('/api/admin/provision', async (req, res) => {
     }
     for (const [t, s] of activeAdminSessions.entries()) {
       if ((s.username || '').toLowerCase() === normUser) {
+        revokedAdminTokens.add(t);
         activeAdminSessions.delete(t);
       }
     }
 
-    recordAuditEvent(st, {
+    st.auditLogs.unshift({
+      id: `aud_${Date.now()}`,
       adminUsername: 'API_PROVISION',
-      actorRole: 'SYSTEM',
       actionType: 'ADMIN_PROVISIONED',
       targetEntity: 'admin_users',
       targetId: normUser,
-      details: { username: normUser, fullName }
+      details: { username: normUser, fullName },
+      createdAt: new Date().toISOString()
     });
 
     saveAdminState(st);
@@ -3026,13 +4637,14 @@ app.post('/api/admin/change-password', requireAdminRole, async (req, res) => {
       st.adminSessions = st.adminSessions.filter(s => s.token === currentToken || (s.username || '').toLowerCase() !== adminRec.username.toLowerCase());
     }
 
-    recordAuditEvent(st, {
+    st.auditLogs.unshift({
+      id: `aud_${Date.now()}`,
       adminUsername: adminRec.username,
-      actorRole: 'SUPER_ADMIN',
       actionType: 'ADMIN_PASSWORD_CHANGED',
       targetEntity: 'admin_users',
       targetId: adminRec.username,
-      details: { message: 'Password securely changed and hashed with PBKDF2-HMAC-SHA256 (600,000 iterations)' }
+      details: { message: 'Password securely changed and hashed with PBKDF2-HMAC-SHA256 (600,000 iterations)' },
+      createdAt: new Date().toISOString()
     });
 
     saveAdminState(st);
@@ -3055,7 +4667,7 @@ app.post('/api/admin/change-password', requireAdminRole, async (req, res) => {
 });
 
 // 14b-3. Administrator & Store Logout Endpoint (Revokes Server Session Tokens)
-app.post(['/api/admin/logout', '/api/auth/logout'], (req, res) => {
+app.post(['/api/admin/logout', '/api/auth/logout'], async (req, res) => {
   try {
     const rawAuth = req.headers['authorization'] || req.body?.token || '';
     const bearer = rawAuth.startsWith('Bearer ') ? rawAuth.slice(7).trim() : rawAuth.trim();
@@ -3066,7 +4678,7 @@ app.post(['/api/admin/logout', '/api/auth/logout'], (req, res) => {
     const st = getAdminState();
 
     if (adminToken) {
-      activeAdminSessions.delete(adminToken);
+      await revokeAdminTokenAsync(adminToken);
       if (Array.isArray(st.adminSessions)) {
         const before = st.adminSessions.length;
         st.adminSessions = st.adminSessions.filter(s => s.token !== adminToken);
@@ -3087,6 +4699,7 @@ app.post(['/api/admin/logout', '/api/auth/logout'], (req, res) => {
     if (stateChanged) saveAdminState(st);
     return res.json({ success: true, message: 'Session revoked successfully.' });
   } catch (err) {
+    console.error('Logout error:', err.message);
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -3279,23 +4892,19 @@ app.get('/api/payments/config', (req, res) => {
 app.post('/api/payments/create-checkout-session', async (req, res) => {
   try {
     const planId = String(req.body?.planId || 'pro').toLowerCase().trim();
-    const plan = findSubscriptionPlan(planId);
+    const billingCycle = String(req.body?.billingCycle || 'monthly').toLowerCase() === 'annual' ? 'annual' : 'monthly';
+    const plan = SUBSCRIPTION_PLANS.find(p => p.id === planId);
     if (!plan) return res.status(400).json({ success: false, message: `Unknown subscription plan: ${planId}` });
-    const rawCycle = String(req.body?.billingCycle || 'monthly').toLowerCase().trim();
-    const billingCycle = plan.id === 'lifetime' ? 'lifetime' : (rawCycle === 'annual' ? 'annual' : 'monthly');
 
     const expectedAmount = billingCycle === 'annual' ? plan.priceAnnual : plan.priceMonthly;
     const expectedCents = Math.round(expectedAmount * 100);
 
     if (isStripeConfigured()) {
       const origin = String(req.headers.origin || req.body?.returnOrigin || `http://localhost:${PORT}`).replace(/\/$/, '');
-      const rawReturnPath = typeof req.body?.returnPath === 'string' ? req.body.returnPath.trim() : '/';
-      const returnPath = (rawReturnPath.startsWith('/') && !rawReturnPath.startsWith('//')) ? rawReturnPath : '/';
-      const sep = returnPath.includes('?') ? '&' : '?';
       const stripeRes = await stripeHttpsRequest('POST', '/v1/checkout/sessions', {
         mode: 'payment',
-        success_url: `${origin}${returnPath}${sep}checkout_session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${origin}${returnPath}${sep}checkout_cancelled=1`,
+        success_url: `${origin}/?checkout_session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${origin}/?checkout_cancelled=1`,
         'line_items[0][quantity]': '1',
         'line_items[0][price_data][currency]': 'usd',
         'line_items[0][price_data][unit_amount]': String(expectedCents),
@@ -3406,6 +5015,11 @@ app.post('/api/payments/webhook', async (req, res) => {
     rawPayload: { eventType: event.type, paymentStatus: obj.payment_status || obj.status }
   });
 
+  // Lifetime license: provision the account even if the buyer closed the tab before returning
+  if (mappedStatus === 'PAID' && (obj.metadata?.planId || existing?.planId) === 'lifetime') {
+    try { await finalizeLifetimePurchase(paymentRef); } catch (e) { console.warn('License webhook provisioning warning:', e.message); }
+  }
+
   res.json({ received: true, paymentRef, paymentStatus: mappedStatus });
 });
 
@@ -3498,13 +5112,50 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
   try {
     const b = req.body || {};
     const planId = String(b.planId || 'pro').toLowerCase().trim();
-    const plan = findSubscriptionPlan(planId);
+    const billingCycle = String(b.billingCycle || 'monthly').toLowerCase() === 'annual' ? 'annual' : 'monthly';
+    const plan = SUBSCRIPTION_PLANS.find(p => p.id === planId);
     if (!plan) {
       return res.status(400).json({ success: false, message: `Unknown subscription plan: ${planId}` });
     }
-    const isLifetimeSignup = plan.id === 'lifetime';
-    const rawCycle = String(b.billingCycle || 'monthly').toLowerCase().trim();
-    const billingCycle = isLifetimeSignup ? 'lifetime' : (rawCycle === 'annual' ? 'annual' : 'monthly');
+
+    const storeName = String(b.storeName || b.name || '').trim();
+    const applicantName = String(b.applicantName || b.ownerName || '').trim();
+    const applicantEmail = String(b.applicantEmail || b.email || '').trim();
+    const applicantPhone = String(b.applicantPhone || b.phone || '').trim();
+    const businessTaxId = String(b.businessTaxId || b.taxId || '').trim();
+    const lotteryRetailerId = String(b.lotteryRetailerId || b.retailerId || '').trim();
+    const licenseExpiry = String(b.licenseExpiry || '').trim();
+    const address = String(b.address || '').trim();
+    const rawUsername = String(b.username || '').trim();
+    const requestedPassword = String(b.password || b.desiredPassword || '').trim();
+    const archivePassword = String(b.archivePassword || '').trim();
+    const documentsUrl = String(b.documentsUrl || b.licenseUrl || '').trim();
+    const applicantNotes = String(b.notes || b.applicantNotes || '').trim();
+    const paymentMethodLabel = String(b.paymentMethodLabel || 'Card •••• 4242').trim();
+    const chosenState = resolveLotteryStateInput(getAdminState(), b.lotteryState || b.state || b.lotteryJurisdiction);
+    if (chosenState.error) {
+      return res.status(400).json({
+        success: false,
+        field: 'lotteryState',
+        code: 'STATE_REQUIRED',
+        message: 'Please choose a valid active lottery state for your store.'
+      });
+    }
+    const lotteryJurisdiction = chosenState.entry.barcodeRule;
+    const lotteryState = chosenState.entry.code;
+
+    if (!storeName || !applicantName || !applicantEmail || !applicantPhone || !address) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store Name, Owner Name, Email, Phone Number, and Physical Address are required.'
+      });
+    }
+    if (!requestedPassword || requestedPassword.length < 4) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please create a store login password (minimum 4 characters).'
+      });
+    }
 
     const paymentRefInput = String(b.paymentSessionId || b.paymentRef || '').trim();
     const paymentVerification = await verifyAndLockSubscriptionPayment({
@@ -3520,346 +5171,831 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
       });
     }
     const paymentRef = paymentVerification.paymentRef;
-    const storeName = String(b.storeName || b.name || '').trim();
-    const rawApplicantName = String(b.applicantName || b.ownerName || '').trim();
-    const applicantName = rawApplicantName || (isLifetimeSignup ? storeName : '');
-    const applicantEmail = String(b.applicantEmail || b.email || '').trim();
-    const applicantPhone = String(b.applicantPhone || b.phone || '').trim();
-    const businessTaxId = String(b.businessTaxId || b.taxId || '').trim();
-    const lotteryRetailerId = String(b.lotteryRetailerId || b.retailerId || '').trim();
-    const licenseExpiry = String(b.licenseExpiry || '').trim();
-    const address = String(b.address || '').trim();
-    const rawUsername = String(b.username || '').trim();
-    const rawPasswordInput = String(b.password || b.desiredPassword || '').trim();
-    const archivePassword = String(b.archivePassword || '').trim();
-    const documentsUrl = String(b.documentsUrl || b.licenseUrl || '').trim();
-    const applicantNotes = String(b.notes || b.applicantNotes || '').trim();
-    const paymentMethodLabel = String(b.paymentMethodLabel || (isLifetimeSignup ? 'Lifetime $179' : 'Card •••• 4242')).trim();
 
-      if (isLifetimeSignup) {
-        if (!storeName || !applicantPhone || applicantPhone.replace(/\D/g, '').length < 7) {
-          return res.status(400).json({
-            success: false,
-            message: 'Store Name and a valid Store Mobile Number are required.'
-          });
-        }
-        if (applicantEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(applicantEmail)) {
-          return res.status(400).json({
-            success: false,
-            message: 'Please provide a valid Email address or leave it blank.'
-          });
-        }
-      } else {
-        if (!storeName || !applicantName || !applicantEmail || !applicantPhone || !address) {
-          return res.status(400).json({
-            success: false,
-            message: 'Store Name, Owner Name, Email, Phone Number, and Physical Address are required.'
-          });
-        }
-      }
-      const requestedPassword = rawPasswordInput || (isLifetimeSignup ? crypto.randomBytes(9).toString('base64url') : '');
-      if (!requestedPassword || requestedPassword.length < 4) {
-        return res.status(400).json({
-          success: false,
-          message: 'Please create a store login password (minimum 4 characters).'
-        });
-      }
+    const st = getAdminState();
+    const normEmail = applicantEmail.toLowerCase().trim();
+    const slugBase = (rawUsername || applicantEmail.split('@')[0] || storeName)
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .replace(/^_+|_+$/g, '') || 'owner';
+    const ownerUser = slugBase;
 
-      const st = getAdminState();
-      const normEmail = applicantEmail ? applicantEmail.toLowerCase().trim() : '';
-      const slugBase = (rawUsername || (applicantEmail ? applicantEmail.split('@')[0] : '') || storeName)
-        .toLowerCase()
-        .replace(/[^a-z0-9_]/g, '_')
-        .replace(/^_+|_+$/g, '') || 'owner';
-      let ownerUser = slugBase;
+    const duplicateUser = (st.storeUsers || []).find(u =>
+      (u.normalizedEmail && u.normalizedEmail === normEmail) ||
+      (u.email && u.email.toLowerCase().trim() === normEmail) ||
+      (rawUsername && u.username && u.username.toLowerCase().trim() === ownerUser)
+    );
+    if (duplicateUser) {
+      return res.status(409).json({
+        success: false,
+        message: 'An account with this email or Login ID already exists. Please sign in or choose another Login ID.'
+      });
+    }
 
-    const duplicateEmailOrExplicitUser = (st.storeUsers || []).find(u =>
-          (normEmail && ((u.normalizedEmail && u.normalizedEmail === normEmail) || (u.email && u.email.toLowerCase().trim() === normEmail))) ||
-          (rawUsername && u.username && u.username.toLowerCase().trim() === ownerUser)
-        );
-        if (duplicateEmailOrExplicitUser) {
-          return res.status(409).json({
-            success: false,
-            message: 'An account with this email or Login ID already exists. Please sign in or choose another Login ID.'
-          });
-        }
+    const nowIso = new Date().toISOString();
+    const storeSlug = storeName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'store';
+    const storeId = `store_${storeSlug}_${String(Date.now()).slice(-5)}`;
+    const appId = `app_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
 
-        // Auto-disambiguate generated username when no explicit username was supplied (e.g. lifetime signup without email)
-        if (!rawUsername && (st.storeUsers || []).some(u => u.username && u.username.toLowerCase().trim() === ownerUser)) {
-          ownerUser = `${slugBase}_${String(Date.now()).slice(-4)}`;
-        }
+    const rawUploads = Array.isArray(b.licenseFiles) ? b.licenseFiles : [];
+    const licenseFiles = saveLicenseAttachments(appId, rawUploads);
+    if (rawUploads.length > 0 && licenseFiles.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Uploaded files must be supported document/image/archive formats and under 15 MB each.'
+      });
+    }
 
-        const nowIso = new Date().toISOString();
-        const storeSlug = storeName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'store';
-        const storeId = `store_${storeSlug}_${String(Date.now()).slice(-5)}`;
-        const appId = `app_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+    const docLabels = licenseFiles.map(f => f.relativePath || f.name);
+    if (documentsUrl && /^https?:\/\//i.test(documentsUrl)) docLabels.push(documentsUrl);
 
-        const rawUploads = Array.isArray(b.licenseFiles) ? b.licenseFiles : [];
-        const licenseFiles = saveLicenseAttachments(appId, rawUploads);
-        if (rawUploads.length > 0 && licenseFiles.length === 0) {
-          return res.status(400).json({
-            success: false,
-            message: 'Uploaded files must be supported document/image/archive formats and under 15 MB each.'
-          });
-        }
+    const amountPaid = paymentVerification.amountPaid;
+    const subscriptionInfo = {
+      planId: plan.id,
+      planName: plan.name,
+      billingCycle,
+      amountPaid,
+      amountCents: paymentVerification.amountCents,
+      currency: 'USD',
+      provider: paymentVerification.provider,
+      paymentRef,
+      paymentMethodLabel,
+      status: 'ACTIVE',
+      paidAt: nowIso
+    };
 
-        const docLabels = licenseFiles.map(f => f.relativePath || f.name);
-        if (documentsUrl && /^https?:\/\//i.test(documentsUrl)) docLabels.push(documentsUrl);
+    const passwordHash = hashPassword(requestedPassword);
+    const userId = `usr_${Date.now()}`;
 
-        const amountPaid = paymentVerification.amountPaid;
-        const subscriptionInfo = {
-          planId: plan.id,
-          planName: plan.name,
-          billingCycle,
-          amountPaid,
-          amountCents: paymentVerification.amountCents,
-          currency: 'USD',
-          provider: paymentVerification.provider,
-          paymentRef,
-          paymentMethodLabel,
-          status: 'ACTIVE',
-          paidAt: nowIso
-        };
+    const newStore = {
+      storeId,
+      storeName,
+      ownerName: applicantName,
+      ownerUsername: ownerUser,
+      ownerEmail: applicantEmail,
+      retailerNumber: lotteryRetailerId || 'PENDING-VERIFY',
+      taxId: businessTaxId,
+      licenseExpiry,
+      address,
+      phone: applicantPhone,
+      totalBoxes: 65,
+      subscriptionStatus: 'ACTIVE',
+      documentStatus: 'PENDING_REVIEW',
+      retailerAuthStatus: 'PENDING_VERIFICATION',
+      softwareAccessStatus: 'ACTIVE',
+      authorizationStatus: 'APPROVED',
+      operationalStatus: 'ACTIVE',
+      lotteryJurisdiction,
+      lotteryState,
+      subscription: subscriptionInfo,
+      tokenVersion: 1,
+      suspensionReason: '',
+      suspendedAt: null,
+      suspendedBy: null,
+      reapprovedAt: null,
+      reapprovedBy: null,
+      suspensionHistory: [],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    normalizeStoreStatuses(newStore);
+    st.stores.push(newStore);
 
-        const passwordHash = hashPassword(requestedPassword);
-        const userId = `usr_${Date.now()}`;
+    if (!Array.isArray(st.storeUsers)) st.storeUsers = [];
+    st.storeUsers.push({
+      id: userId,
+      storeId,
+      username: ownerUser,
+      email: applicantEmail,
+      normalizedEmail: normEmail,
+      passwordHash,
+      fullName: applicantName,
+      role: 'Owner',
+      accountStatus: 'APPROVED',
+      isActive: true,
+      createdAt: nowIso
+    });
 
-        const newStore = {
-          storeId,
-          storeName,
-          ownerName: applicantName,
-          ownerUsername: ownerUser,
-          ownerEmail: applicantEmail,
-          retailerNumber: lotteryRetailerId || 'PENDING-VERIFY',
-          taxId: businessTaxId,
-          licenseExpiry,
-          address,
-          phone: applicantPhone,
-          totalBoxes: plan.maxBoxes || 65,
-          subscriptionStatus: 'ACTIVE',
-          documentStatus: 'PENDING_REVIEW',
-          retailerAuthStatus: 'PENDING_VERIFICATION',
-          softwareAccessStatus: 'ACTIVE',
-          authorizationStatus: 'APPROVED',
-          operationalStatus: 'ACTIVE',
-          subscription: subscriptionInfo,
-          tokenVersion: 1,
-          suspensionReason: '',
-          suspendedAt: null,
-          suspendedBy: null,
-          reapprovedAt: null,
-          reapprovedBy: null,
-          suspensionHistory: [],
-          createdAt: nowIso,
-          updatedAt: nowIso
-        };
-        normalizeStoreStatuses(newStore);
-        st.stores.push(newStore);
+    const newApp = {
+      id: appId,
+      storeId,
+      storeName,
+      lotteryJurisdiction,
+      lotteryState,
+      applicantName,
+      ownerUsername: ownerUser,
+      applicantEmail,
+      applicantPhone,
+      businessTaxId,
+      lotteryRetailerId,
+      licenseExpiry,
+      address,
+      documentsUrl: /^https?:\/\//i.test(documentsUrl) ? documentsUrl : '',
+      applicantNotes,
+      archivePassword,
+      licenseFiles,
+      documents: docLabels,
+      subscription: subscriptionInfo,
+      documentStatus: 'PENDING_REVIEW',
+      retailerAuthStatus: 'PENDING_VERIFICATION',
+      status: 'PENDING',
+      adminNotes: '',
+      reviewedBy: null,
+      reviewedAt: null,
+      reviewHistory: [],
+      resubmissionCount: 0,
+      createdAt: nowIso
+    };
+    st.applications.unshift(newApp);
 
-        if (!Array.isArray(st.storeUsers)) st.storeUsers = [];
-        st.storeUsers.push({
-          id: userId,
-          storeId,
-          username: ownerUser,
-          email: applicantEmail,
-          normalizedEmail: normEmail,
-          passwordHash,
-          fullName: applicantName,
-          role: 'Owner',
-          accountStatus: 'APPROVED',
-          isActive: true,
-          createdAt: nowIso
-        });
+    // Ensure clean isolated POS workspace exists immediately
+    const cleanState = buildCleanStorePosState({
+      storeId,
+      storeName,
+      address,
+      retailerNumber: newStore.retailerNumber,
+      ownerName: applicantName,
+      ownerEmail: applicantEmail,
+      totalBoxes: newStore.totalBoxes,
+      lotteryJurisdiction: newStore.lotteryJurisdiction,
+      lotteryState: newStore.lotteryState
+    });
+    ensureStorePosStateFile({
+      storeId,
+      storeName,
+      address,
+      retailerNumber: newStore.retailerNumber,
+      ownerName: applicantName,
+      ownerEmail: applicantEmail,
+      totalBoxes: newStore.totalBoxes,
+      lotteryJurisdiction: newStore.lotteryJurisdiction,
+      lotteryState: newStore.lotteryState
+    });
 
-        const newApp = {
-          id: appId,
-          storeId,
-          storeName,
-          applicantName,
-          ownerUsername: ownerUser,
-          applicantEmail,
-          applicantPhone,
-          businessTaxId,
-          lotteryRetailerId,
-          licenseExpiry,
-          address,
-          documentsUrl: /^https?:\/\//i.test(documentsUrl) ? documentsUrl : '',
-          applicantNotes,
-          archivePassword,
-          licenseFiles,
-          documents: docLabels,
-          subscription: subscriptionInfo,
-          documentStatus: 'PENDING_REVIEW',
-          retailerAuthStatus: 'PENDING_VERIFICATION',
-          status: 'PENDING',
-          adminNotes: '',
-          reviewedBy: null,
-          reviewedAt: null,
-          reviewHistory: [],
-          resubmissionCount: 0,
-          createdAt: nowIso
-        };
-        st.applications.unshift(newApp);
+    // Consume verified payment reference atomically so duplicate callbacks cannot create duplicate subscriptions
+    await upsertPaymentTransaction({
+      paymentRef,
+      provider: paymentVerification.provider,
+      storeId,
+      planId: plan.id,
+      billingCycle,
+      amountCents: paymentVerification.amountCents,
+      currency: 'usd',
+      paymentStatus: 'PAID',
+      consumed: true,
+      consumedAt: nowIso
+    });
 
-        // Ensure clean isolated POS workspace exists immediately
-        const cleanState = buildCleanStorePosState({
-          storeId,
-          storeName,
-          address,
-          retailerNumber: newStore.retailerNumber,
-          ownerName: applicantName,
-          ownerEmail: applicantEmail
-        });
-        ensureStorePosStateFile({
-          storeId,
-          storeName,
-          address,
-          retailerNumber: newStore.retailerNumber,
-          ownerName: applicantName,
-          ownerEmail: applicantEmail
-        });
-
-        // Consume verified payment reference atomically so duplicate callbacks cannot create duplicate subscriptions
-        await upsertPaymentTransaction({
-          paymentRef,
-          provider: paymentVerification.provider,
-          storeId,
-          planId: plan.id,
-          billingCycle,
-          amountCents: paymentVerification.amountCents,
-          currency: 'usd',
-          paymentStatus: 'PAID',
-          consumed: true,
-          consumedAt: nowIso
-        });
-
-        await persistStoreComplianceToMySQL(newStore);
-        if (isDbConnected && pool) {
-          try {
-            await pool.query(
-              `INSERT INTO store_applications (
+    await persistStoreComplianceToMySQL(newStore);
+    if (isDbConnected && pool) {
+      try {
+        await pool.query(
+          `INSERT INTO store_applications (
             store_id, store_name, applicant_name, owner_username, applicant_email, applicant_phone,
             business_tax_id, lottery_retailer_id, license_expiry, address, documents_url, applicant_notes,
             documents, license_files_json, subscription_json, document_status, retailer_auth_status, status, app_id
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW', 'PENDING_VERIFICATION', 'PENDING', ?)`,
-              [
-                storeId, storeName, applicantName, ownerUser, applicantEmail, applicantPhone,
-                businessTaxId, lotteryRetailerId, licenseExpiry, address, newApp.documentsUrl, applicantNotes,
-                JSON.stringify(docLabels), JSON.stringify(licenseFiles), JSON.stringify(subscriptionInfo), appId
-              ]
-            );
-            await pool.query(
-              `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
+          [
+            storeId, storeName, applicantName, ownerUser, applicantEmail, applicantPhone,
+            businessTaxId, lotteryRetailerId, licenseExpiry, address, newApp.documentsUrl, applicantNotes,
+            JSON.stringify(docLabels), JSON.stringify(licenseFiles), JSON.stringify(subscriptionInfo), appId
+          ]
+        );
+        await pool.query(
+          `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
            ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
-              [storeId, JSON.stringify(cleanState)]
-            );
-            await pool.query(
-              `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
+          [storeId, JSON.stringify(cleanState)]
+        );
+        await pool.query(
+          `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 'Owner', 'APPROVED', 1, 'SUBSCRIPTION_SELF_SERVICE', CURRENT_TIMESTAMP)`,
-              [userId, storeId, ownerUser, applicantEmail, normEmail, passwordHash, applicantName]
-            );
-          } catch (dbErr) {
-            console.warn('MySQL subscription provisioning warning:', dbErr.message);
-          }
-        }
+          [userId, storeId, ownerUser, applicantEmail, normEmail, passwordHash, applicantName]
+        );
+      } catch (dbErr) {
+        console.warn('MySQL subscription provisioning warning:', dbErr.message);
+      }
+    }
 
-        // Record required audit trail events (no plaintext password!)
-        recordAuditEvent(st, {
-          adminUsername: ownerUser,
-          actorRole: 'CUSTOMER',
-          actionType: 'SUBSCRIPTION_PAYMENT_COMPLETED',
-          targetEntity: 'stores',
-          targetId: storeId,
-          storeId,
-          details: { planId: plan.id, planName: plan.name, billingCycle, amountPaid, paymentRef, paymentMethodLabel }
-        });
-        recordAuditEvent(st, {
-          adminUsername: ownerUser,
-          actorRole: 'CUSTOMER',
-          actionType: 'STORE_ACCOUNT_CREATED',
-          targetEntity: 'stores',
-          targetId: storeId,
-          storeId,
-          details: { storeName, username: ownerUser, email: applicantEmail, retailerNumber: newStore.retailerNumber, immediateSoftwareAccess: 'ACTIVE' }
-        });
-        recordAuditEvent(st, {
-          adminUsername: ownerUser,
-          actorRole: 'CUSTOMER',
-          actionType: 'DOCUMENTS_SUBMITTED',
-          targetEntity: 'store_applications',
-          targetId: appId,
-          storeId,
-          details: { storeId, fileCount: licenseFiles.length, retailerNumber: lotteryRetailerId || null }
-        });
+    // Record required audit trail events (no plaintext password!)
+    recordAuditEvent(st, {
+      adminUsername: ownerUser,
+      actorRole: 'CUSTOMER',
+      actionType: 'SUBSCRIPTION_PAYMENT_COMPLETED',
+      targetEntity: 'stores',
+      targetId: storeId,
+      storeId,
+      details: { planId: plan.id, planName: plan.name, billingCycle, amountPaid, paymentRef, paymentMethodLabel }
+    });
+    recordAuditEvent(st, {
+      adminUsername: ownerUser,
+      actorRole: 'CUSTOMER',
+      actionType: 'STORE_ACCOUNT_CREATED',
+      targetEntity: 'stores',
+      targetId: storeId,
+      storeId,
+      details: { storeName, username: ownerUser, email: applicantEmail, retailerNumber: newStore.retailerNumber, immediateSoftwareAccess: 'ACTIVE' }
+    });
+    recordAuditEvent(st, {
+      adminUsername: ownerUser,
+      actorRole: 'CUSTOMER',
+      actionType: 'DOCUMENTS_SUBMITTED',
+      targetEntity: 'store_applications',
+      targetId: appId,
+      storeId,
+      details: { storeId, fileCount: licenseFiles.length, retailerNumber: lotteryRetailerId || null }
+    });
 
-        // Issue immediate live session JWT
-        const token = generateJWT({
-          sub: userId,
-          userId,
-          storeId,
-          username: ownerUser,
-          email: applicantEmail,
-          role: 'Owner',
-          isAdmin: false,
-          mode: 'STORE',
-          tokenVersion: 1
-        }, 86400);
+    // Issue immediate live session JWT
+    const token = generateJWT({
+      sub: userId,
+      userId,
+      storeId,
+      username: ownerUser,
+      email: applicantEmail,
+      role: 'Owner',
+      isAdmin: false,
+      mode: 'STORE',
+      tokenVersion: 1
+    }, 86400);
 
-        const storeSession = {
-          token,
-          userId,
-          storeId,
-          username: ownerUser,
-          email: applicantEmail,
-          role: 'Owner',
-          tokenVersion: 1,
-          createdAt: nowIso,
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-        };
-        activeStoreSessions.set(token, storeSession);
-        if (!Array.isArray(st.storeSessions)) st.storeSessions = [];
-        st.storeSessions.push(storeSession);
+    const storeSession = {
+      token,
+      userId,
+      storeId,
+      username: ownerUser,
+      email: applicantEmail,
+      role: 'Owner',
+      tokenVersion: 1,
+      createdAt: nowIso,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    };
+    activeStoreSessions.set(token, storeSession);
+    if (!Array.isArray(st.storeSessions)) st.storeSessions = [];
+    st.storeSessions.push(storeSession);
 
-        saveAdminState(st);
+    saveAdminState(st);
 
-        const statuses = {
-          subscriptionStatus: newStore.subscriptionStatus,
-          documentStatus: newStore.documentStatus,
-          retailerAuthStatus: newStore.retailerAuthStatus,
-          softwareAccessStatus: newStore.softwareAccessStatus,
-          canSellLottery: false
-        };
+    const statuses = {
+      subscriptionStatus: newStore.subscriptionStatus,
+      documentStatus: newStore.documentStatus,
+      retailerAuthStatus: newStore.retailerAuthStatus,
+      softwareAccessStatus: newStore.softwareAccessStatus,
+      canSellLottery: false
+    };
 
-        res.status(201).json({
-          success: true,
-          message: `Subscription activated (${plan.name}) and store "${storeName}" is ready for immediate software access. Lottery selling unlocks once official retailer authorization is verified.`,
-          token,
-          mode: 'STORE',
-          isAdmin: false,
-          storeId,
-          storeName,
-          storeAddress: address,
-          retailerNumber: newStore.retailerNumber,
-          subscription: subscriptionInfo,
-          statuses,
-          application: sanitizeApplicationForAdmin(newApp),
-          user: {
-            id: userId,
-            username: ownerUser,
-            name: applicantName,
-            email: applicantEmail,
-            role: 'Owner',
-            storeId,
-            storeName,
-            storeAddress: address,
-            retailerNumber: newStore.retailerNumber,
-            ...statuses
-          }
-        });
-      } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+    res.status(201).json({
+      success: true,
+      message: `Subscription activated (${plan.name}) and store "${storeName}" is ready for immediate software access. Lottery selling unlocks once official retailer authorization is verified.`,
+      token,
+      mode: 'STORE',
+      isAdmin: false,
+      storeId,
+      storeName,
+      storeAddress: address,
+      retailerNumber: newStore.retailerNumber,
+      totalBoxes: newStore.totalBoxes,
+      lotteryJurisdiction,
+      lotteryState,
+      lotteryFormat: {
+        code: chosenState.entry.code,
+        name: chosenState.entry.name,
+        bookDigits: chosenState.entry.bookDigits,
+        barcodeRule: chosenState.entry.barcodeRule
+      },
+      subscription: subscriptionInfo,
+      statuses,
+      application: sanitizeApplicationForAdmin(newApp),
+      user: {
+        id: userId,
+        username: ownerUser,
+        name: applicantName,
+        email: applicantEmail,
+        role: 'Owner',
+        isStoreOwner: true,
+        storeId,
+        storeName,
+        storeAddress: address,
+        retailerNumber: newStore.retailerNumber,
+        lotteryJurisdiction,
+        lotteryState,
+        ...statuses
       }
     });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// 14c-3b. Public: LottoTrack Pro one-time purchase ($179 lifetime license)
+// Flow: /start (validate + hold hashed signup, open checkout) -> pay -> /complete (verify payment,
+// create store + owner + auto-generated license, issue session). No admin review is required.
+const LIFETIME_LICENSE = { id: 'lifetime', name: 'LottoTrack Pro Lifetime License', price: 179, amountCents: 17900, defaultBoxes: 65, maxBoxes: 100 };
+const PENDING_SIGNUP_TTL_MS = 24 * 60 * 60 * 1000;
+
+function generateLicenseKey(userId) {
+  const hex = crypto.createHmac('sha256', JWT_SECRET).update(`ltp-license:${userId}`).digest('hex').toUpperCase();
+  return `LTP-${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
+}
+
+function storeEmailTaken(st, normEmail) {
+  return (st.storeUsers || []).some(u =>
+    (u.normalizedEmail && u.normalizedEmail === normEmail) ||
+    (u.email && String(u.email).toLowerCase().trim() === normEmail)
+  );
+}
+
+function isPolarConfigured() {
+  return Boolean(process.env.POLAR_ACCESS_TOKEN && process.env.POLAR_PRODUCT_ID);
+}
+
+async function polarRequest(method, apiPath, body) {
+  const base = process.env.POLAR_SERVER === 'sandbox' ? 'https://sandbox-api.polar.sh' : 'https://api.polar.sh';
+  const resp = await fetch(`${base}${apiPath}`, {
+    method,
+    headers: { Authorization: `Bearer ${process.env.POLAR_ACCESS_TOKEN}`, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  return { statusCode: resp.status, body: await resp.json().catch(() => ({})) };
+}
+
+function getPurchaseGateway() {
+  if (isPolarConfigured()) return 'polar';
+  if (isStripeConfigured()) return 'stripe';
+  if (isLocalTestPaymentEnabled()) return 'test';
+  return 'none';
+}
+
+app.get('/api/purchase/config', (req, res) => {
+  res.json({ success: true, price: LIFETIME_LICENSE.price, currency: 'USD', gateway: getPurchaseGateway() });
+});
+
+app.post('/api/purchase/start', async (req, res) => {
+  try {
+    const storeName = String(req.body?.storeName || '').trim();
+    const email = String(req.body?.email || '').trim();
+    const password = String(req.body?.password || '');
+    const normEmail = email.toLowerCase();
+
+    if (storeName.length < 2 || storeName.length > 80) {
+      return res.status(400).json({ success: false, field: 'storeName', message: 'Enter your store name.' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ success: false, field: 'email', message: 'Enter a valid email address.' });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ success: false, field: 'password', message: 'Password must be at least 8 characters.' });
+    }
+    const chosenState = resolveLotteryStateInput(getAdminState(), req.body?.lotteryState);
+    if (chosenState.error) {
+      return res.status(400).json({ success: false, field: 'lotteryState', message: 'Choose the state your store sells lottery in.' });
+    }
+    if (storeEmailTaken(getAdminState(), normEmail)) {
+      return res.status(409).json({ success: false, field: 'email', message: 'An account with this email already exists. Sign in instead.' });
+    }
+
+    const gateway = getPurchaseGateway();
+    if (gateway === 'none') {
+      return res.status(503).json({
+        success: false,
+        code: 'PAYMENT_GATEWAY_NOT_CONFIGURED',
+        message: 'Payments are not set up on this server yet. Set POLAR_ACCESS_TOKEN + POLAR_PRODUCT_ID (or ALLOW_LOCAL_TEST_PAYMENT=true for local testing).'
+      });
+    }
+
+    let paymentRef = '';
+    let checkoutUrl = null;
+    if (gateway === 'polar') {
+      const origin = String(req.headers.origin || `http://localhost:${PORT}`).replace(/\/$/, '');
+      const polarRes = await polarRequest('POST', '/v1/checkouts/', {
+        products: [process.env.POLAR_PRODUCT_ID],
+        customer_email: email,
+        success_url: `${origin}/signup?checkout_id={CHECKOUT_ID}`,
+        return_url: `${origin}/signup?checkout_cancelled=1`,
+        metadata: { planId: LIFETIME_LICENSE.id, storeName }
+      });
+      if (polarRes.statusCode === 422 && JSON.stringify(polarRes.body?.detail || '').includes('customer_email')) {
+        return res.status(400).json({ success: false, field: 'email', message: 'Enter a real email address you can receive mail at.' });
+      }
+      if (polarRes.statusCode >= 400 || !polarRes.body?.id || !polarRes.body?.url) {
+        console.warn('Polar checkout error:', polarRes.statusCode, JSON.stringify(polarRes.body).slice(0, 500));
+        return res.status(502).json({ success: false, code: 'PAYMENT_GATEWAY_ERROR', message: 'Could not start checkout. Please try again.' });
+      }
+      paymentRef = polarRes.body.id;
+      checkoutUrl = polarRes.body.url;
+    } else if (gateway === 'stripe') {
+      const origin = String(req.headers.origin || `http://localhost:${PORT}`).replace(/\/$/, '');
+      const stripeRes = await stripeHttpsRequest('POST', '/v1/checkout/sessions', {
+        mode: 'payment',
+        customer_email: email,
+        success_url: `${origin}/signup?checkout_session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${origin}/signup?checkout_cancelled=1`,
+        'line_items[0][quantity]': '1',
+        'line_items[0][price_data][currency]': 'usd',
+        'line_items[0][price_data][unit_amount]': String(LIFETIME_LICENSE.amountCents),
+        'line_items[0][price_data][product_data][name]': LIFETIME_LICENSE.name,
+        'metadata[planId]': LIFETIME_LICENSE.id,
+        'metadata[billingCycle]': 'one_time'
+      });
+      if (stripeRes.statusCode >= 400 || !stripeRes.body?.id) {
+        return res.status(502).json({ success: false, code: 'PAYMENT_GATEWAY_ERROR', message: stripeRes.body?.error?.message || 'Could not start checkout.' });
+      }
+      paymentRef = stripeRes.body.id;
+      checkoutUrl = stripeRes.body.url;
+    } else {
+      paymentRef = `cs_test_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    }
+
+    await upsertPaymentTransaction({
+      paymentRef,
+      provider: gateway === 'test' ? 'stripe_test_harness' : gateway,
+      planId: LIFETIME_LICENSE.id,
+      billingCycle: 'one_time',
+      amountCents: LIFETIME_LICENSE.amountCents,
+      currency: 'usd',
+      paymentStatus: 'PENDING',
+      consumed: false
+    });
+
+    // Hold the signup server-side (hashed password only) until payment is verified
+    const st = getAdminState();
+    const cutoff = Date.now() - PENDING_SIGNUP_TTL_MS;
+    st.pendingSignups = (st.pendingSignups || []).filter(p => p.normalizedEmail !== normEmail && new Date(p.createdAt).getTime() > cutoff);
+    st.pendingSignups.push({ paymentRef, storeName, email, normalizedEmail: normEmail, passwordHash: hashPassword(password), lotteryState: chosenState.entry.code, createdAt: new Date().toISOString() });
+    saveAdminState(st);
+
+    res.json({ success: true, gateway, paymentRef, checkoutUrl, amountCents: LIFETIME_LICENSE.amountCents });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Local test mode only: stands in for the card processor. Never available when a real gateway is configured.
+app.post('/api/purchase/test-confirm', async (req, res) => {
+  if (getPurchaseGateway() !== 'test') {
+    return res.status(404).json({ success: false, message: 'Not available.' });
+  }
+  const paymentRef = String(req.body?.paymentRef || '').trim();
+  const tx = await getPaymentTransaction(paymentRef);
+  if (!tx || tx.planId !== LIFETIME_LICENSE.id) {
+    return res.status(404).json({ success: false, message: 'Checkout session not found.' });
+  }
+  if (!tx.consumed) {
+    await upsertPaymentTransaction({ ...tx, paymentStatus: 'PAID', providerEventId: `evt_test_${Date.now()}` });
+  }
+  res.json({ success: true, paymentRef });
+});
+
+async function verifyLifetimePayment(paymentRef) {
+  if (isPolarConfigured()) {
+    const polarRes = await polarRequest('GET', `/v1/checkouts/${encodeURIComponent(paymentRef)}`);
+    const obj = polarRes.body || {};
+    if (polarRes.statusCode >= 400 || !obj.id) return { ok: false, status: 402, message: 'Could not verify the payment.' };
+    if (obj.status !== 'succeeded') return { ok: false, status: 402, message: 'Payment has not completed yet.' };
+    // Check the product and its list price (`amount` is before discounts, so owner-issued discount codes still activate)
+    if (obj.product_id !== process.env.POLAR_PRODUCT_ID || String(obj.currency).toLowerCase() !== 'usd' || Number(obj.amount) !== LIFETIME_LICENSE.amountCents) {
+      return { ok: false, status: 400, message: 'Payment does not match the LottoTrack Pro license.' };
+    }
+    return { ok: true, provider: 'polar' };
+  }
+  if (isStripeConfigured()) {
+    const stripeRes = await stripeHttpsRequest('GET', `/v1/checkout/sessions/${encodeURIComponent(paymentRef)}`);
+    const obj = stripeRes.body || {};
+    if (stripeRes.statusCode >= 400 || !obj.id) return { ok: false, status: 402, message: 'Could not verify the payment.' };
+    if (obj.payment_status !== 'paid') return { ok: false, status: 402, message: 'Payment has not completed yet.' };
+    if (String(obj.currency).toLowerCase() !== 'usd' || Number(obj.amount_total) !== LIFETIME_LICENSE.amountCents) {
+      return { ok: false, status: 400, message: 'Payment amount does not match the license price.' };
+    }
+    return { ok: true, provider: 'stripe' };
+  }
+  const tx = await getPaymentTransaction(paymentRef);
+  if (!tx || tx.paymentStatus !== 'PAID') return { ok: false, status: 402, message: 'Payment has not completed yet.' };
+  if (Number(tx.amountCents) !== LIFETIME_LICENSE.amountCents) return { ok: false, status: 400, message: 'Payment amount does not match the license price.' };
+  return { ok: true, provider: tx.provider || 'stripe_test_harness' };
+}
+
+async function finalizeLifetimePurchase(paymentRef) {
+  const ref = String(paymentRef || '').trim();
+  if (!ref) return { ok: false, status: 400, message: 'Missing checkout session.' };
+
+  const existingTx = await getPaymentTransaction(ref);
+  if (existingTx?.consumed) return { ok: true, alreadyActivated: true };
+
+  const verification = await verifyLifetimePayment(ref);
+  if (!verification.ok) return verification;
+
+  // Synchronous section: claim the pending signup and create the account before any await (no double provisioning)
+  const st = getAdminState();
+  const pendingIdx = (st.pendingSignups || []).findIndex(p => p.paymentRef === ref);
+  if (pendingIdx < 0) return { ok: true, alreadyActivated: true };
+  const pending = st.pendingSignups[pendingIdx];
+  st.pendingSignups.splice(pendingIdx, 1);
+  if (storeEmailTaken(st, pending.normalizedEmail)) {
+    saveAdminState(st);
+    return { ok: false, status: 409, message: 'An account with this email already exists. Sign in instead, or contact support for a refund.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const { storeName, email, normalizedEmail, passwordHash } = pending;
+  // Signups started before states existed have no lotteryState: they were Georgia
+  const stateEntry = resolveLotteryStateInput(st, pending.lotteryState || 'GA').entry || getLotteryStates(st)[0];
+  const takenNames = new Set((st.storeUsers || []).map(u => String(u.username || '').toLowerCase()));
+  const baseUser = email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'owner';
+  let username = baseUser;
+  for (let n = 2; takenNames.has(username); n++) username = `${baseUser}_${n}`;
+  const storeSlug = storeName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'store';
+  const storeId = `store_${storeSlug}_${String(Date.now()).slice(-5)}`;
+  const userId = `usr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const license = {
+    key: generateLicenseKey(userId),
+    userId,
+    type: 'LIFETIME',
+    status: 'ACTIVE',
+    issuedAt: nowIso,
+    paymentRef: ref
+  };
+  const subscriptionInfo = {
+    planId: LIFETIME_LICENSE.id,
+    planName: LIFETIME_LICENSE.name,
+    billingCycle: 'one_time',
+    amountPaid: LIFETIME_LICENSE.price,
+    amountCents: LIFETIME_LICENSE.amountCents,
+    currency: 'USD',
+    provider: verification.provider,
+    paymentRef: ref,
+    status: 'ACTIVE',
+    paidAt: nowIso
+  };
+
+  const newStore = {
+    storeId,
+    storeName,
+    ownerName: storeName,
+    ownerUsername: username,
+    ownerEmail: email,
+    retailerNumber: '',
+    address: '',
+    phone: '',
+    totalBoxes: LIFETIME_LICENSE.defaultBoxes,
+    subscriptionStatus: 'ACTIVE',
+    documentStatus: 'APPROVED',
+    retailerAuthStatus: 'VALID',
+    softwareAccessStatus: 'ACTIVE',
+    lotteryJurisdiction: stateEntry.barcodeRule,
+    lotteryState: stateEntry.code,
+    subscription: subscriptionInfo,
+    license,
+    tokenVersion: 1,
+    suspensionReason: '',
+    suspensionHistory: [],
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  normalizeStoreStatuses(newStore);
+  st.stores.push(newStore);
+  if (!Array.isArray(st.storeUsers)) st.storeUsers = [];
+  st.storeUsers.push({
+    id: userId,
+    storeId,
+    username,
+    email,
+    normalizedEmail,
+    passwordHash,
+    fullName: storeName,
+    role: 'Owner',
+    accountStatus: 'APPROVED',
+    isActive: true,
+    licenseKey: license.key,
+    createdAt: nowIso
+  });
+  recordAuditEvent(st, {
+    adminUsername: username,
+    actorRole: 'CUSTOMER',
+    actionType: 'LICENSE_PURCHASED',
+    targetEntity: 'stores',
+    targetId: storeId,
+    storeId,
+    details: { storeName, email, licenseKey: license.key, amountPaid: LIFETIME_LICENSE.price, paymentRef: ref }
+  });
+
+  const token = generateJWT({ sub: userId, userId, storeId, username, email, role: 'Owner', isAdmin: false, mode: 'STORE', tokenVersion: 1 }, 86400);
+  const storeSession = {
+    token, userId, storeId, username, email, role: 'Owner', tokenVersion: 1,
+    createdAt: nowIso, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+  };
+  activeStoreSessions.set(token, storeSession);
+  if (!Array.isArray(st.storeSessions)) st.storeSessions = [];
+  st.storeSessions.push(storeSession);
+  saveAdminState(st);
+
+  ensureStorePosStateFile({
+    storeId,
+    storeName,
+    ownerName: storeName,
+    ownerEmail: email,
+    totalBoxes: newStore.totalBoxes,
+    lotteryJurisdiction: stateEntry.barcodeRule,
+    lotteryState: stateEntry.code
+  });
+  await upsertPaymentTransaction({
+    paymentRef: ref, provider: verification.provider, storeId, planId: LIFETIME_LICENSE.id, billingCycle: 'one_time',
+    amountCents: LIFETIME_LICENSE.amountCents, currency: 'usd', paymentStatus: 'PAID', consumed: true, consumedAt: nowIso
+  });
+  await persistStoreComplianceToMySQL(newStore);
+  if (isDbConnected && pool) {
+    try {
+      await pool.query('UPDATE stores SET lottery_jurisdiction = ?, lottery_state = ? WHERE store_id = ?', [stateEntry.barcodeRule, stateEntry.code, storeId]);
+      await pool.query(
+        `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
+        [storeId, JSON.stringify(buildCleanStorePosState({ storeId, storeName, ownerName: storeName, ownerEmail: email, totalBoxes: newStore.totalBoxes, lotteryJurisdiction: stateEntry.barcodeRule, lotteryState: stateEntry.code }))]
+      );
+      await pool.query(
+        `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Owner', 'APPROVED', 1, 'LICENSE_PURCHASE', CURRENT_TIMESTAMP)`,
+        [userId, storeId, username, email, normalizedEmail, passwordHash, storeName]
+      );
+    } catch (dbErr) {
+      console.warn('MySQL license provisioning warning:', dbErr.message);
+    }
+  }
+
+  const statuses = {
+    subscriptionStatus: newStore.subscriptionStatus,
+    documentStatus: newStore.documentStatus,
+    retailerAuthStatus: newStore.retailerAuthStatus,
+    softwareAccessStatus: newStore.softwareAccessStatus,
+    canSellLottery: newStore.canSellLottery
+  };
+  sendWelcomeEmail({ email, storeName, licenseKey: license.key }).catch(e => console.warn('Welcome email warning:', e.message));
+
+  return {
+    ok: true,
+    data: {
+      success: true,
+      token,
+      mode: 'STORE',
+      isAdmin: false,
+      storeId,
+      storeName,
+      totalBoxes: newStore.totalBoxes,
+      licenseKey: license.key,
+      lotteryJurisdiction: stateEntry.barcodeRule,
+      lotteryState: stateEntry.code,
+      lotteryFormat: { code: stateEntry.code, name: stateEntry.name, bookDigits: stateEntry.bookDigits, barcodeRule: stateEntry.barcodeRule },
+      statuses,
+      user: { id: userId, username, name: storeName, email, role: 'Owner', isStoreOwner: true, storeId, storeName, lotteryJurisdiction: stateEntry.barcodeRule, lotteryState: stateEntry.code, ...statuses }
+    }
+  };
+}
+
+app.post('/api/purchase/complete', async (req, res) => {
+  try {
+    const result = await finalizeLifetimePurchase(req.body?.paymentRef || req.body?.checkoutSessionId);
+    if (!result.ok) return res.status(result.status || 400).json({ success: false, message: result.message });
+    if (result.alreadyActivated) {
+      return res.json({ success: true, alreadyActivated: true, message: 'Your license is already active. Sign in to continue.' });
+    }
+    res.status(201).json(result.data);
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// 14c-3c. Transactional email (Brevo) + password reset
+// Links always use PUBLIC_SITE_URL, never the request's Origin header (a forged Origin would send reset tokens to another site).
+const PUBLIC_SITE_URL = String(process.env.PUBLIC_SITE_URL || 'http://localhost:5173').replace(/\/$/, '');
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+const RESET_RESEND_COOLDOWN_MS = 60 * 1000;
+
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function sendEmail({ to, subject, html }) {
+  if (!process.env.BREVO_API_KEY || !process.env.MAIL_FROM_EMAIL) {
+    console.warn(`Email not sent (BREVO_API_KEY / MAIL_FROM_EMAIL missing): "${subject}" to ${to}`);
+    return false;
+  }
+  const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      sender: { email: process.env.MAIL_FROM_EMAIL, name: process.env.MAIL_FROM_NAME || 'LottoTrack Pro' },
+      to: [{ email: to }],
+      subject,
+      htmlContent: html
+    })
+  });
+  if (!resp.ok) {
+    console.warn('Brevo send error:', resp.status, (await resp.text()).slice(0, 300));
+    return false;
+  }
+  return true;
+}
+
+function emailLayout(title, bodyHtml) {
+  return `<!doctype html><html><body style="margin:0;background:#f5f5f5;font-family:Arial,Helvetica,sans-serif;color:#0a0a0a">
+<table width="100%" cellpadding="0" cellspacing="0" style="padding:24px 12px"><tr><td align="center">
+<table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:12px;overflow:hidden;border-top:4px solid #1D4ED8">
+<tr><td style="background:#0B1B3F;padding:18px 24px;color:#ffffff;font-size:18px;font-weight:800">
+<span style="display:inline-block;width:26px;height:26px;line-height:26px;text-align:center;background:#1D4ED8;color:#ffffff;border-radius:6px;font-weight:900;margin-right:8px">&#10003;</span>LottoTrack <span style="background:#ffffff;color:#0B1B3F;font-size:11px;padding:2px 6px;border-radius:4px;vertical-align:3px">PRO</span></td></tr>
+<tr><td style="padding:28px 24px 8px"><h1 style="margin:0 0 12px;font-size:22px">${title}</h1>${bodyHtml}</td></tr>
+<tr><td style="padding:16px 24px 24px;font-size:12px;color:#737373">LottoTrack Pro, retail lottery POS and shift tracking.</td></tr>
+</table></td></tr></table></body></html>`;
+}
+
+const emailButton = (href, label) =>
+  `<p style="margin:24px 0"><a href="${href}" style="background:#1D4ED8;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:6px;display:inline-block">${label}</a></p>`;
+
+function sendWelcomeEmail({ email, storeName, licenseKey }) {
+  return sendEmail({
+    to: email,
+    subject: 'Your LottoTrack Pro license',
+    html: emailLayout('Welcome to LottoTrack Pro', `
+<p style="font-size:15px;line-height:1.6">Thanks for your purchase. <strong>${escapeHtml(storeName)}</strong> is licensed to use LottoTrack Pro.</p>
+<p style="font-size:13px;color:#525252;margin:20px 0 6px">Your license key</p>
+<p style="font-family:Consolas,Menlo,monospace;font-size:18px;font-weight:700;background:#0B1B3F;color:#93C5FD;padding:12px 16px;border-radius:8px;margin:0">${escapeHtml(licenseKey)}</p>
+${emailButton(`${PUBLIC_SITE_URL}/signin`, 'Sign in to LottoTrack Pro')}
+<p style="font-size:13px;color:#525252;line-height:1.6">Sign in with this email address (${escapeHtml(email)}) and the password you chose. Keep this email for your records.</p>`)
+  });
+}
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const generic = { success: true, message: 'If an account exists for that email, a reset link is on its way. It expires in 30 minutes.' };
+  try {
+    const normEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+      return res.status(400).json({ success: false, message: 'Enter the email address you signed up with.' });
+    }
+    const st = getAdminState();
+    const user = (st.storeUsers || []).find(u =>
+      (u.normalizedEmail || String(u.email || '').toLowerCase().trim()) === normEmail && u.isActive !== false);
+    // Same answer whether or not the account exists, so the form can't be used to discover customers
+    if (!user) return res.json(generic);
+    if (user.resetRequestedAt && Date.now() - new Date(user.resetRequestedAt).getTime() < RESET_RESEND_COOLDOWN_MS) {
+      return res.json(generic);
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    user.resetTokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    user.resetTokenExpiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString();
+    user.resetRequestedAt = new Date().toISOString();
+    saveAdminState(st);
+
+    const link = `${PUBLIC_SITE_URL}/reset-password?token=${token}`;
+    await sendEmail({
+      to: user.email,
+      subject: 'Reset your LottoTrack Pro password',
+      html: emailLayout('Reset your password', `
+<p style="font-size:15px;line-height:1.6">We got a request to reset the password for <strong>${escapeHtml(user.email)}</strong>.</p>
+${emailButton(link, 'Choose a new password')}
+<p style="font-size:13px;color:#525252;line-height:1.6">This link works once and expires in 30 minutes. If you didn't ask for this, ignore this email; your password won't change.</p>`)
+    });
+    res.json(generic);
+  } catch (err) {
+    console.warn('Forgot-password error:', err.message);
+    res.json(generic);
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const token = String(req.body?.token || '').trim();
+    const password = String(req.body?.password || '');
+    if (password.length < 8) {
+      return res.status(400).json({ success: false, field: 'password', message: 'Password must be at least 8 characters.' });
+    }
+    const tokenHash = /^[0-9a-f]{64}$/.test(token) ? crypto.createHash('sha256').update(token).digest('hex') : '';
+    const st = getAdminState();
+    const user = tokenHash && (st.storeUsers || []).find(u => u.resetTokenHash === tokenHash);
+    if (!user || new Date(user.resetTokenExpiresAt).getTime() < Date.now()) {
+      return res.status(400).json({ success: false, code: 'RESET_LINK_INVALID', message: 'This reset link is invalid or has expired. Request a new one.' });
+    }
+
+    user.passwordHash = hashPassword(password);
+    delete user.resetTokenHash;
+    delete user.resetTokenExpiresAt;
+    // Sign out every existing session for this store (tokens carry the store's tokenVersion)
+    const store = (st.stores || []).find(s => s.storeId === user.storeId);
+    if (store) store.tokenVersion = Math.max(1, Number(store.tokenVersion) || 1) + 1;
+    saveAdminState(st);
+
+    if (isDbConnected && pool) {
+      try {
+        await pool.query('UPDATE store_users SET password_hash = ? WHERE id = ?', [user.passwordHash, user.id]);
+        if (store) await persistStoreComplianceToMySQL(store);
+      } catch (dbErr) {
+        console.warn('MySQL password reset warning:', dbErr.message);
+      }
+    }
+    recordAuditEvent(st, {
+      adminUsername: user.username, actorRole: 'CUSTOMER', actionType: 'PASSWORD_RESET',
+      targetEntity: 'store_users', targetId: user.id, storeId: user.storeId, details: { email: user.email }
+    });
+    saveAdminState(st);
+    res.json({ success: true, email: user.email, message: 'Password updated. Sign in with your new password.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
 
 // 14c-4. Authenticated Store: Fetch Live Account Status & Compliance Notifications
 app.get('/api/store/account-status', requireStoreActive, (req, res) => {
@@ -3894,11 +6030,22 @@ app.get('/api/store/account-status', requireStoreActive, (req, res) => {
       message: `Your store was reapproved at ${new Date(store.reapprovedAt).toLocaleString()}.${store.reapprovalNotes ? ' Note: ' + store.reapprovalNotes : ''}`
     });
   }
+  const statusJurRes = resolveStrictStoreJurisdiction({
+    storeId: store.storeId,
+    explicitJurisdiction: store.lotteryJurisdiction,
+    storesList: st.stores
+  });
+  const statusJur = statusJurRes.ok ? statusJurRes.jurisdiction : null;
   res.json({
     success: true,
     storeId: store.storeId,
     storeName: store.storeName,
     retailerNumber: store.retailerNumber,
+    isStoreOwner: isServerSessionAuthorizedForReportCorrection({ storeSession: req.storeSession, storeRecord: store }),
+    lotteryJurisdiction: statusJur,
+    lotteryFormat: statusJurRes.ok ? getStoreLotteryFormat(st, { ...store, lotteryJurisdiction: statusJur, lotteryState: store.lotteryState || statusJurRes.stateCode }) : null,
+    jurisdictionConfigured: statusJurRes.ok,
+    jurisdictionError: statusJurRes.ok ? null : statusJurRes.error,
     statuses: {
       subscriptionStatus: store.subscriptionStatus,
       documentStatus: store.documentStatus,
@@ -4156,6 +6303,7 @@ app.post('/api/admin/stores/:storeId/verify-documents', requireAdminRole, async 
     }
     store.retailerAuthStatus = retailerAuthStatus;
   }
+
   store.updatedAt = nowIso;
   normalizeStoreStatuses(store);
 
@@ -4205,6 +6353,247 @@ app.post('/api/admin/stores/:storeId/verify-documents', requireAdminRole, async 
     } catch (dbErr) { console.warn('MySQL verify-documents app update warning:', dbErr.message); }
   }
   res.json({ success: true, store: sanitizeStoreForAdmin(store, st), message: 'Store verification statuses updated.' });
+});
+
+// 14e-1b. Admin: Update Store Lottery Jurisdiction (Dedicated Isolated Endpoint)
+// ---------------------------------------------------------------------------
+// Lottery states & ticket formats (admin-managed). Each state picks how many digits a book number has
+// on screen (Georgia 7, South Carolina 6) and which barcode reader the POS uses (the GA or SC parser).
+// A store's lotteryState is the state code; lotteryJurisdiction stays the barcode reader (GA/SC).
+// ---------------------------------------------------------------------------
+const DEFAULT_LOTTERY_STATES = [
+  { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true },
+  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true }
+];
+
+function getLotteryStates(st) {
+  if (!Array.isArray(st.lotteryStates)) st.lotteryStates = [];
+  for (const def of DEFAULT_LOTTERY_STATES) {
+    const existing = st.lotteryStates.find(s => s.code === def.code);
+    if (!existing) {
+      st.lotteryStates.push({ ...def });
+    } else if (existing.firstTicketNumber === undefined || existing.firstTicketNumber === null) {
+      existing.firstTicketNumber = def.firstTicketNumber;
+    }
+  }
+  return st.lotteryStates;
+}
+
+function upsertLotteryStateInMemory(st, entry) {
+  const list = getLotteryStates(st);
+  const idx = list.findIndex(s => s.code === entry.code);
+  if (idx >= 0) list[idx] = { ...list[idx], ...entry };
+  else list.push(entry);
+}
+
+function getStoreLotteryFormat(st, store) {
+  const list = getLotteryStates(st);
+  const jurRes = resolveStrictStoreJurisdiction({
+    storeId: store?.storeId || store?.id || null,
+    explicitJurisdiction: store?.lotteryJurisdiction,
+    lotteryState: store?.lotteryState,
+    storesList: st?.stores || [],
+    lotteryStates: list
+  });
+  if (!jurRes.ok) return null;
+  const rule = jurRes.jurisdiction;
+  const entry = (store?.lotteryState && list.find(s => s.code === store.lotteryState))
+    || list.find(s => s.code === jurRes.stateCode)
+    || list.find(s => s.code === rule);
+  if (!entry) return null;
+  return {
+    code: entry.code,
+    name: entry.name,
+    bookDigits: entry.bookDigits,
+    barcodeRule: entry.barcodeRule,
+    ...(entry.firstTicketNumber !== undefined && entry.firstTicketNumber !== null ? { firstTicketNumber: Number(entry.firstTicketNumber) } : {}),
+    ...(entry.numberingDirection ? { numberingDirection: entry.numberingDirection } : {}),
+    ...(Number(entry.ticketsPerPack) > 0 ? { ticketsPerPack: Number(entry.ticketsPerPack) } : {})
+  };
+}
+
+// Returns { entry } or { error } for a state code coming from a request
+function resolveLotteryStateInput(st, raw) {
+  const code = String(raw || '').trim().toUpperCase();
+  const entry = getLotteryStates(st).find(s => s.code === code && s.isActive !== false);
+  return entry ? { entry } : { error: `Unknown or inactive lottery state: ${raw || '(none)'}` };
+}
+
+app.get('/api/lottery-states', (req, res) => {
+  const list = getLotteryStates(getAdminState()).filter(s => s.isActive !== false);
+  res.json({
+    success: true,
+    states: list.map(({ code, name, bookDigits, barcodeRule, firstTicketNumber, numberingDirection, ticketsPerPack }) => ({
+      code,
+      name,
+      bookDigits,
+      barcodeRule,
+      ...(firstTicketNumber !== undefined && firstTicketNumber !== null ? { firstTicketNumber: Number(firstTicketNumber) } : {}),
+      ...(numberingDirection ? { numberingDirection } : {}),
+      ...(Number(ticketsPerPack) > 0 ? { ticketsPerPack: Number(ticketsPerPack) } : {})
+    }))
+  });
+});
+
+app.get('/api/admin/lottery-states', requireAdminRole, (req, res) => {
+  res.json({ success: true, states: getLotteryStates(getAdminState()) });
+});
+
+// SENIOR DEVELOPER APPROVAL REQUIRED BEFORE DEPLOY:
+// Writes first_ticket_number, numbering_direction, and tickets_per_pack into MySQL lottery_states
+// when those columns exist; falls back to legacy 5 columns while admin_state_snapshot keeps all fields.
+async function saveLotteryStateToDatabase(db, entry) {
+  if (!db || !entry || !entry.code) return { persisted: false, fallbackLegacyColumns: false };
+  const baseParams = [entry.code, entry.name, entry.bookDigits, entry.barcodeRule, entry.isActive ? 1 : 0];
+  try {
+    await db.query(
+      `INSERT INTO lottery_states (code, name, book_digits, barcode_rule, is_active, first_ticket_number, numbering_direction, tickets_per_pack)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         name = VALUES(name),
+         book_digits = VALUES(book_digits),
+         barcode_rule = VALUES(barcode_rule),
+         is_active = VALUES(is_active),
+         first_ticket_number = VALUES(first_ticket_number),
+         numbering_direction = VALUES(numbering_direction),
+         tickets_per_pack = VALUES(tickets_per_pack)`,
+      [
+        ...baseParams,
+        entry.firstTicketNumber !== undefined ? Number(entry.firstTicketNumber) : null,
+        entry.numberingDirection || null,
+        Number(entry.ticketsPerPack) > 0 ? Number(entry.ticketsPerPack) : null
+      ]
+    );
+    return { persisted: true, fallbackLegacyColumns: false };
+  } catch (dbErr) {
+    if (dbErr?.code === 'ER_BAD_FIELD_ERROR' || /Unknown column/i.test(dbErr?.message || '')) {
+      try {
+        await db.query(
+          `INSERT INTO lottery_states (code, name, book_digits, barcode_rule, is_active)
+           VALUES (?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             name = VALUES(name),
+             book_digits = VALUES(book_digits),
+             barcode_rule = VALUES(barcode_rule),
+             is_active = VALUES(is_active)`,
+          baseParams
+        );
+        return { persisted: true, fallbackLegacyColumns: true };
+      } catch (legacyErr) {
+        console.warn('MySQL lottery_states legacy fallback save warning:', legacyErr.message);
+        return { persisted: false, fallbackLegacyColumns: true, error: legacyErr.message };
+      }
+    }
+    console.warn('MySQL lottery_states save warning:', dbErr.message);
+    return { persisted: false, fallbackLegacyColumns: false, error: dbErr.message };
+  }
+}
+
+app.post('/api/admin/lottery-states', requireAdminRole, async (req, res) => {
+  const b = req.body || {};
+  const code = String(b.code || '').trim().toUpperCase();
+  const name = String(b.name || '').trim();
+  const bookDigits = Number(b.bookDigits);
+  const barcodeRule = String(b.barcodeRule || '').trim().toUpperCase();
+  const isActive = b.isActive !== false;
+  if (!/^[A-Z]{2,5}$/.test(code)) return res.status(400).json({ success: false, field: 'code', message: 'State code must be 2–5 letters, e.g. FL.' });
+  if (name.length < 2 || name.length > 60) return res.status(400).json({ success: false, field: 'name', message: 'Enter the state name.' });
+  if (bookDigits !== 6 && bookDigits !== 7) return res.status(400).json({ success: false, field: 'bookDigits', message: 'Book number must be 6 or 7 digits.' });
+  if (barcodeRule !== 'GA' && barcodeRule !== 'SC') return res.status(400).json({ success: false, field: 'barcodeRule', message: 'Barcode reader must be GA or SC.' });
+
+  const st = getAdminState();
+  if (!isActive && (st.stores || []).some(s => (s.lotteryState || normalizeLotteryJurisdiction(s.lotteryJurisdiction)) === code)) {
+    return res.status(400).json({ success: false, message: `Stores still use ${code}. Move them to another state first.` });
+  }
+  const entry = {
+    code,
+    name,
+    bookDigits,
+    barcodeRule,
+    isActive,
+    ...(b.firstTicketNumber !== undefined && b.firstTicketNumber !== null && b.firstTicketNumber !== '' && Number.isFinite(Number(b.firstTicketNumber)) ? { firstTicketNumber: Number(b.firstTicketNumber) } : {}),
+    ...(typeof b.numberingDirection === 'string' && /^(ASC|DESC)$/i.test(b.numberingDirection.trim()) ? { numberingDirection: b.numberingDirection.trim().toUpperCase() } : {}),
+    ...(Number(b.ticketsPerPack) > 0 ? { ticketsPerPack: Number(b.ticketsPerPack) } : {})
+  };
+  upsertLotteryStateInMemory(st, entry);
+  recordAuditEvent(st, {
+    adminUsername: req.adminSession?.username || 'admin', actorRole: 'ADMIN', actionType: 'LOTTERY_STATE_SAVED',
+    targetEntity: 'lottery_states', targetId: code, details: entry
+  });
+  saveAdminState(st);
+  if (isDbConnected && pool) {
+    await saveLotteryStateToDatabase(pool, entry);
+  }
+  res.json({ success: true, state: entry, states: getLotteryStates(st) });
+});
+
+app.post('/api/admin/stores/:storeId/jurisdiction', requireAdminRole, async (req, res) => {
+  const { storeId } = req.params;
+  const { lotteryJurisdiction } = req.body || {};
+
+  if (lotteryJurisdiction === undefined || lotteryJurisdiction === null) {
+    return res.status(400).json({ success: false, message: 'lotteryJurisdiction is required.' });
+  }
+  if (typeof lotteryJurisdiction !== 'string') {
+    return res.status(400).json({ success: false, message: 'lotteryJurisdiction must be a string.' });
+  }
+
+  const st = getAdminState();
+  // Accepts any state from the admin's list (GA, SC, or one the admin added); SCEL is an alias for SC
+  const requested = lotteryJurisdiction.trim().toUpperCase() === 'SCEL' ? 'SC' : lotteryJurisdiction;
+  const resolved = resolveLotteryStateInput(st, requested);
+  if (resolved.error) {
+    return res.status(400).json({ success: false, message: `Invalid lotteryJurisdiction: ${lotteryJurisdiction}. Supported values: ${getLotteryStates(st).filter(s => s.isActive !== false).map(s => s.code).join(', ')}` });
+  }
+  const stateCode = resolved.entry.code;
+  const canonicalJur = resolved.entry.barcodeRule;
+
+  const store = (st.stores || []).find(s => s.storeId === storeId);
+  if (!store) {
+    return res.status(404).json({ success: false, message: 'Store not found' });
+  }
+
+  const actor = req.adminSession?.username || req.body?.adminUsername || 'admin';
+  const nowIso = new Date().toISOString();
+  const oldJur = (store.lotteryJurisdiction && String(store.lotteryJurisdiction).toUpperCase() === 'SC') ? 'SC' : 'GA';
+  const oldState = store.lotteryState || oldJur;
+  const changed = oldJur !== canonicalJur || oldState !== stateCode;
+
+  if (isDbConnected && pool) {
+    try {
+      await pool.query('UPDATE stores SET lottery_jurisdiction = ?, lottery_state = ? WHERE store_id = ?', [canonicalJur, stateCode, storeId]);
+    } catch (dbErr) {
+      console.error('MySQL update store jurisdiction error:', dbErr.message);
+      return res.status(500).json({ success: false, message: 'Database error updating store jurisdiction: ' + dbErr.message });
+    }
+  }
+
+  store.lotteryJurisdiction = canonicalJur;
+  store.lotteryState = stateCode;
+  store.updatedAt = nowIso;
+  normalizeStoreStatuses(store);
+
+  if (changed) {
+    recordAuditEvent(st, {
+      adminUsername: actor,
+      actorRole: 'ADMIN',
+      actionType: 'LOTTERY_JURISDICTION_UPDATED',
+      targetEntity: 'stores',
+      targetId: storeId,
+      storeId,
+      details: { previousJurisdiction: oldJur, lotteryJurisdiction: canonicalJur, previousState: oldState, lotteryState: stateCode }
+    });
+  }
+
+  saveAdminState(st);
+  res.json({
+    success: true,
+    lotteryJurisdiction: canonicalJur,
+    lotteryState: stateCode,
+    lotteryFormat: getStoreLotteryFormat(st, store),
+    store: sanitizeStoreForAdmin(store, st),
+    message: `Store state updated to ${resolved.entry.name} (${stateCode}).`
+  });
 });
 
 // 14e-2. Admin: Suspend Store Immediately (Reason Required, Revokes Tokens, Preserves POS Data)
@@ -4482,7 +6871,7 @@ app.post(['/api/store-applications', '/api/applications'], async (req, res) => {
     const applicantEmail = String(b.applicantEmail || b.ownerEmail || b.email || '').trim();
     const applicantPhone = String(b.applicantPhone || b.ownerPhone || b.phone || '').trim();
     const businessTaxId = String(b.businessTaxId || b.taxId || '').trim() || `TAX-${Math.floor(10000 + Math.random() * 90000)}`;
-    const lotteryRetailerId = String(b.lotteryRetailerId || b.licenseNumber || b.businessNumber || b.retailerNumber || '').trim() || `GA-${Math.floor(10000 + Math.random() * 90000)}`;
+    const lotteryRetailerId = String(b.lotteryRetailerId || b.licenseNumber || b.businessNumber || b.retailerNumber || '').trim();
     const licenseExpiry = String(b.licenseExpiry || '').trim();
     const address = String(b.address || '').trim();
     const documentsUrl = String(b.documentsUrl || b.notes || '').trim();
@@ -4494,6 +6883,17 @@ app.post(['/api/store-applications', '/api/applications'], async (req, res) => {
     if (!storeName || !applicantName) {
       return res.status(400).json({ success: false, message: 'Store Name and Applicant Name are required.' });
     }
+    const chosenState = resolveLotteryStateInput(getAdminState(), b.lotteryState || b.state || b.lotteryJurisdiction);
+    if (chosenState.error) {
+      return res.status(400).json({
+        success: false,
+        field: 'lotteryState',
+        code: 'STATE_REQUIRED',
+        message: 'Please choose a valid active lottery state.'
+      });
+    }
+    const lotteryJurisdiction = chosenState.entry.barcodeRule;
+    const lotteryState = chosenState.entry.code;
     if (requestedPassword && requestedPassword.length < 4) {
       return res.status(400).json({ success: false, message: 'Desired password must be at least 4 characters.' });
     }
@@ -4534,6 +6934,8 @@ app.post(['/api/store-applications', '/api/applications'], async (req, res) => {
       id: appId,
       storeId,
       storeName,
+      lotteryJurisdiction,
+      lotteryState,
       applicantName,
       ownerUsername: ownerUser,
       applicantEmail,
@@ -4667,6 +7069,33 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
   };
   const reviewer = (req.adminSession && req.adminSession.username) || adminUsername || 'admin';
   const nowIso = new Date().toISOString();
+  let createdStore = null;
+  let existingStore = st.stores.find(s => s.storeId === appRec.storeId) || null;
+  let approvedJurisdiction = null;
+  let approvedStateCode = null;
+
+  if (decision === 'APPROVE') {
+    const existingJurCheck = existingStore ? resolveStrictStoreJurisdiction(existingStore) : { ok: false };
+    if (existingJurCheck.ok) {
+      // Preserve existing configured store state
+      approvedJurisdiction = existingJurCheck.jurisdiction;
+      approvedStateCode = existingStore.lotteryState || approvedJurisdiction;
+    } else {
+      const requestedState = req.body?.lotteryState ?? req.body?.state ?? req.body?.lotteryJurisdiction ?? appRec.lotteryState ?? appRec.lotteryJurisdiction;
+      const resolvedState = resolveLotteryStateInput(st, requestedState);
+      if (resolvedState.error) {
+        return res.status(400).json({
+          success: false,
+          field: 'lotteryState',
+          code: 'STATE_REQUIRED',
+          message: resolvedState.error || 'Please choose a valid active lottery state before approving.'
+        });
+      }
+      approvedJurisdiction = resolvedState.entry.barcodeRule;
+      approvedStateCode = resolvedState.entry.code;
+    }
+  }
+
   appRec.status = statusMap[decision] || 'PENDING';
   appRec.adminNotes = String(notes || '').trim();
   appRec.reviewedBy = reviewer;
@@ -4685,17 +7114,19 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
   const verifyRetailerValid = req.body?.retailerAuthStatus === 'VALID' || req.body?.confirmOfficialRetailerValid === true;
   if (decision === 'APPROVE') {
     const ownerUser = (appRec.ownerUsername || appRec.applicantName || 'owner').toLowerCase().replace(/[^a-z0-9_]/g, '_');
-    const existingStore = st.stores.find(s => s.storeId === appRec.storeId);
+    existingStore = st.stores.find(s => s.storeId === appRec.storeId) || null;
     appRec.documentStatus = 'APPROVED';
+    appRec.lotteryJurisdiction = approvedJurisdiction;
+    appRec.lotteryState = approvedStateCode;
     if (verifyRetailerValid) appRec.retailerAuthStatus = 'VALID';
     if (!existingStore) {
-      const createdStore = {
+      createdStore = {
         storeId: appRec.storeId,
         storeName: appRec.storeName,
         ownerName: appRec.applicantName || '',
         ownerUsername: ownerUser,
         ownerEmail: appRec.applicantEmail || '',
-        retailerNumber: appRec.lotteryRetailerId || `GA-${Math.floor(10000 + Math.random() * 90000)}`,
+        retailerNumber: appRec.lotteryRetailerId || '',
         taxId: appRec.businessTaxId || '',
         licenseExpiry: appRec.licenseExpiry || '',
         address: appRec.address,
@@ -4707,6 +7138,8 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
         softwareAccessStatus: 'ACTIVE',
         authorizationStatus: 'APPROVED',
         operationalStatus: 'ACTIVE',
+        lotteryJurisdiction: approvedJurisdiction,
+        lotteryState: approvedStateCode,
         subscription: appRec.subscription || null,
         tokenVersion: 1,
         createdAt: nowIso,
@@ -4716,6 +7149,12 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
       st.stores.push(createdStore);
     } else {
       existingStore.documentStatus = 'APPROVED';
+      if (!resolveStrictStoreJurisdiction(existingStore).ok) {
+        existingStore.lotteryJurisdiction = approvedJurisdiction;
+        existingStore.lotteryState = approvedStateCode;
+      } else if (!existingStore.lotteryState) {
+        existingStore.lotteryState = approvedStateCode;
+      }
       if (verifyRetailerValid) existingStore.retailerAuthStatus = 'VALID';
       // Only unlock software access if already active or explicitly reapproved with valid retailer + sub
       if (existingStore.softwareAccessStatus !== 'SUSPENDED') {
@@ -4727,34 +7166,32 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
       existingStore.updatedAt = nowIso;
       normalizeStoreStatuses(existingStore);
     }
+    await persistStoreComplianceToMySQL(createdStore || existingStore);
 
     // Initialize clean POS state for the new store
-    const cleanState = {
+    const activeStoreObj = createdStore || existingStore;
+    const cleanState = buildCleanStorePosState({
       storeId: appRec.storeId,
       storeName: appRec.storeName,
-      storeAddress: appRec.address || '',
+      address: appRec.address || '',
       retailerNumber: appRec.lotteryRetailerId || '',
-      totalSlots: 65,
-      shiftNumber: 1,
-      shiftStatus: 'SHIFT_NOT_STARTED',
-      slots: Array.from({ length: 65 }, (_, i) => ({
-        boxNumber: i + 1,
-        gameName: '',
-        price: 1,
-        packNumber: '',
-        startTicket: 0,
-        currentTicket: 0,
-        ticketsSold: 0,
-        status: 'EMPTY'
-      })),
-      inStockInventory: []
-    };
-    const storeStateFile = getPosStateFilePath(appRec.storeId);
-    if (!fs.existsSync(storeStateFile)) {
-      try {
-        fs.writeFileSync(storeStateFile, JSON.stringify(cleanState, null, 2), 'utf8');
-      } catch (_) { }
-    }
+      ownerName: appRec.applicantName || '',
+      ownerEmail: appRec.applicantEmail || '',
+      totalBoxes: Math.min(100, Math.max(1, Number(activeStoreObj?.totalBoxes) || 65)),
+      lotteryJurisdiction: activeStoreObj?.lotteryJurisdiction || approvedJurisdiction,
+      lotteryState: activeStoreObj?.lotteryState || approvedStateCode
+    });
+    ensureStorePosStateFile({
+      storeId: appRec.storeId,
+      storeName: appRec.storeName,
+      address: appRec.address || '',
+      retailerNumber: appRec.lotteryRetailerId || '',
+      ownerName: appRec.applicantName || '',
+      ownerEmail: appRec.applicantEmail || '',
+      totalBoxes: Math.min(100, Math.max(1, Number(activeStoreObj?.totalBoxes) || 65)),
+      lotteryJurisdiction: activeStoreObj?.lotteryJurisdiction || approvedJurisdiction,
+      lotteryState: activeStoreObj?.lotteryState || approvedStateCode
+    });
 
     const usedApplicantPass = Boolean(appRec.requestedPasswordHash);
     const tempPassword = usedApplicantPass ? null : 'Store1234!';
@@ -4764,18 +7201,21 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
     if (isDbConnected && pool) {
       try {
         await pool.query(
-          `INSERT INTO stores (store_id, store_name, owner_username, retailer_number, address, phone, total_boxes, authorization_status, operational_status)
-           VALUES (?, ?, ?, ?, ?, ?, 65, 'APPROVED', 'ACTIVE')
-           ON DUPLICATE KEY UPDATE authorization_status = 'APPROVED', operational_status = 'ACTIVE'`,
-          [appRec.storeId, appRec.storeName, ownerUser, appRec.lotteryRetailerId || 'GA-00000', appRec.address, appRec.applicantPhone]
+          `INSERT INTO stores (store_id, store_name, owner_username, retailer_number, address, phone, total_boxes, authorization_status, operational_status, lottery_jurisdiction, lottery_state)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'ACTIVE', ?, ?)
+           ON DUPLICATE KEY UPDATE
+             authorization_status = 'APPROVED',
+             operational_status = 'ACTIVE',
+             lottery_jurisdiction = COALESCE(NULLIF(lottery_jurisdiction, ''), VALUES(lottery_jurisdiction)),
+             lottery_state = COALESCE(lottery_state, VALUES(lottery_state))`,
+          [appRec.storeId, appRec.storeName, ownerUser, appRec.lotteryRetailerId || '', appRec.address, appRec.applicantPhone, Math.min(100, Math.max(1, Number(activeStoreObj?.totalBoxes) || 65)), approvedJurisdiction, approvedStateCode]
         );
         await pool.query(
           `UPDATE store_applications SET status = 'APPROVED', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP, admin_notes = ? WHERE store_id = ?`,
           [reviewer, notes || '', appRec.storeId]
         );
         await pool.query(
-          `INSERT INTO store_pos_state (store_id, state_data) VALUES (?, ?)
-           ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
+          `INSERT IGNORE INTO store_pos_state (store_id, state_data) VALUES (?, ?)`,
           [appRec.storeId, JSON.stringify(cleanState)]
         );
 
@@ -4838,7 +7278,12 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
 
   saveAdminState(st);
   const { requestedPasswordHash: _h, ...safeApp } = appRec;
-  res.json({ success: true, application: safeApp, credentials: provisionedCredentials });
+  res.json({
+    success: true,
+    application: safeApp,
+    store: sanitizeStoreForAdmin(createdStore || existingStore, st),
+    credentials: provisionedCredentials
+  });
 });
 
 // 14h. Admin: Lottery Ticket Catalog
@@ -5156,8 +7601,9 @@ app.get('/api/admin/reports', requireAdminRole, (req, res) => {
         // Shift History
         const shifts = Array.isArray(raw.shiftHistory) ? raw.shiftHistory : [];
         shifts.forEach(sh => {
-          const shiftSold = Number(sh.totalTicketsSold ?? sh.ticketsSold ?? 0);
-          const shiftRev = Number(sh.totalSalesRevenue ?? sh.salesRevenue ?? (shiftSold * 2));
+          const resolvedSh = resolveHistoricalShiftTotals(sh);
+          const shiftSold = Number(resolvedSh.tickets ?? 0);
+          const shiftRev = Number(resolvedSh.sales ?? (shiftSold * 2));
           const shiftCash = Number(sh.cashes ?? 0);
           const shiftOverShort = Number(sh.drawerOverShort ?? 0);
           const shiftCounted = Number(sh.actualCashCounted ?? sh.countedCash ?? 0);
@@ -5258,7 +7704,7 @@ app.get('/api/admin/audit-logs', requireAdminRole, (req, res) => {
 // ----------------------------------------------------------------------------
 
 // Store user submits feedback or bug report
-app.post(['/api/feedback', '/api/store/feedback'], async (req, res) => {
+app.post(['/api/feedback', '/api/store/feedback'], requireStoreActive, async (req, res) => {
   try {
     const {
       storeId,
@@ -5276,10 +7722,16 @@ app.post(['/api/feedback', '/api/store/feedback'], async (req, res) => {
       return res.status(400).json({ success: false, message: 'Feedback message description is required.' });
     }
 
+    const effectiveStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.authorizedStoreId || storeId || req.headers['x-store-id'] || '');
+    if (!effectiveStoreId) {
+      return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
+    }
+
     const st = getAdminState();
     if (!Array.isArray(st.feedback)) st.feedback = [];
 
-    const effectiveStoreId = storeId || req.headers['x-store-id'] || 'store_amigo';
     const store = (st.stores || []).find(s => s.storeId === effectiveStoreId);
     const effectiveStoreName = storeName || (store ? store.storeName : effectiveStoreId);
 
@@ -5457,8 +7909,13 @@ app.post('/api/admin/feedback/:id/review', requireAdminRole, async (req, res) =>
 // ----------------------------------------------------------------------------
 
 // Store: Available catalog
-app.get('/api/store/catalog', (req, res) => {
-  const { storeId } = req.query;
+app.get('/api/store/catalog', requireStoreActive, (req, res) => {
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId);
+  if (!storeId) {
+    return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
+  }
   const st = getAdminState();
   const approvedIds = (st.approvedTickets || []).filter(a => a.storeId === storeId && a.status !== 'REVOKED').map(a => a.gameId);
   const requested = (st.ticketRequests || []).filter(r => r.storeId === storeId);
@@ -5480,14 +7937,19 @@ app.get('/api/store/catalog', (req, res) => {
 
 // Store: Ticket requests
 app.get('/api/store/requests', requireStoreActive, (req, res) => {
-  const { storeId } = req.query;
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
   const st = getAdminState();
   const requests = (st.ticketRequests || []).filter(r => r.storeId === storeId);
   res.json({ success: true, requests });
 });
 
 app.post('/api/store/requests', requireStoreActive, async (req, res) => {
-  const { storeId, storeName, gameId, requestedBy } = req.body || {};
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.body?.storeId || req.authorizedStoreId);
+  const { storeName, gameId, requestedBy } = req.body || {};
   if (!storeId || !gameId) {
     return res.status(400).json({ success: false, message: 'Store ID and Game ID are required.' });
   }
@@ -5537,7 +7999,9 @@ app.post('/api/store/requests', requireStoreActive, async (req, res) => {
 
 // Store: Approved ticket types
 app.get('/api/store/approved-tickets', requireStoreActive, (req, res) => {
-  const { storeId } = req.query;
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
   const st = getAdminState();
   const approvedIds = (st.approvedTickets || []).filter(a => a.storeId === storeId && a.status !== 'REVOKED').map(a => a.gameId);
   const approvedGames = (st.catalog || []).filter(g => approvedIds.includes(g.gameId));
@@ -5546,37 +8010,54 @@ app.get('/api/store/approved-tickets', requireStoreActive, (req, res) => {
 
 // Store: Physical stock allocations
 app.get('/api/store/allocations', requireStoreActive, (req, res) => {
-  const { storeId } = req.query;
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
   const st = getAdminState();
   const allocations = (st.allocations || []).filter(a => a.storeId === storeId);
   res.json({ success: true, allocations });
 });
 
+function sendInventoryRouteError(res, err, fallbackStatus = 400) {
+  if (err?.code === 'DB_OFFLINE' || err?.statusCode === 503) {
+    return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: err.message });
+  }
+  const msg = String(err?.message || 'Inventory error');
+  const status = msg.includes('Access Denied') || msg.includes('Unauthorized') ? 403 : fallbackStatus;
+  return res.status(status).json({ success: false, message: msg });
+}
+
 // Store: Receive allocated pack into store inventory
 app.post('/api/store/receive-allocation', requireStoreActive, async (req, res) => {
-  const { allocationId, storeId, receivedBy } = req.body || {};
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.body?.storeId || req.authorizedStoreId);
+  const { allocationId, receivedBy } = req.body || {};
   const st = getAdminState();
   const alloc = st.allocations.find(a => (String(a.id) === String(allocationId) || String(a.packNumber) === String(allocationId)) && a.storeId === storeId);
   if (!alloc) {
     return res.status(404).json({ success: false, message: 'Allocation record not found for this store.' });
   }
 
-  alloc.status = 'RECEIVED';
-  alloc.receivedAt = new Date().toISOString();
-  saveAdminState(st);
-
-  // Authoritatively record receipt in enterprise inventoryService
   try {
     await inventoryService.confirmStoreReceipt({
       storeId,
       packNumber: alloc.packNumber,
+      gameId: alloc.gameId,
       receivedBy: receivedBy || 'cashier'
     });
   } catch (invErr) {
+    if (invErr?.code === 'DB_OFFLINE' || invErr?.statusCode === 503) {
+      return sendInventoryRouteError(res, invErr);
+    }
     console.warn('Inventory confirmation warning:', invErr.message);
   }
 
-  res.json({ success: true, allocation: alloc, message: `Pack #${alloc.packNumber} received.` });
+  alloc.status = 'RECEIVED';
+  alloc.receivedAt = new Date().toISOString();
+  saveAdminState(st);
+
+  res.json({ success: true, persistedToDb: isDbConnected && Boolean(pool), allocation: alloc, message: `Pack #${alloc.packNumber} received.` });
 });
 
 // ============================================================================
@@ -5615,7 +8096,9 @@ app.post('/api/warehouse/allocate', requireAdminRole, async (req, res) => {
 
 // Store Inventory Summary & Packs
 app.get('/api/inventory/summary', requireStoreActive, (req, res) => {
-  const storeId = req.query.storeId || 'store_amigo';
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
   try {
     const summary = inventoryService.getStoreInventorySummary(storeId);
     res.json({ success: true, summary });
@@ -5625,48 +8108,71 @@ app.get('/api/inventory/summary', requireStoreActive, (req, res) => {
 });
 
 app.get('/api/inventory/packs', requireStoreActive, (req, res) => {
-  const storeId = req.query.storeId || 'store_amigo';
+  const storeId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
   const packs = inventoryService.getStorePackInventory(storeId, req.query);
   res.json({ success: true, packs });
 });
 
 // Store Confirms Receipt of Allocated Pack
 app.post('/api/inventory/receive', requireStoreActive, async (req, res) => {
-  const { storeId, packNumber, packId, receivedBy } = req.body || {};
+  const { storeId, packNumber, packId, gameId, receivedBy } = req.body || {};
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (storeId || req.authorizedStoreId || 'store_amigo');
   try {
     const result = await inventoryService.confirmStoreReceipt({
-      storeId: storeId || 'store_amigo',
+      storeId: effectiveStoreId,
       packNumber,
       packId,
+      gameId,
       receivedBy: receivedBy || 'cashier'
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Store Activates Pack into Box
 app.post('/api/inventory/activate', requireStoreActive, async (req, res) => {
   const { storeId, packNumber, packId, boxNumber, activatedBy } = req.body || {};
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (storeId || req.authorizedStoreId);
+  if (!effectiveStoreId) {
+    return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
+  }
+  const authChk = await checkStoreRetailerAuthForSales(req, effectiveStoreId);
+  if (!authChk.allowed) {
+    return res.status(403).json({
+      success: false,
+      code: 'RETAILER_AUTH_REQUIRED',
+      retailerAuthStatus: authChk.retailerAuthStatus,
+      message: 'Access Denied: Official lottery retailer authorization must be VALID before activating lottery packs.'
+    });
+  }
   try {
     const result = await inventoryService.activatePack({
-      storeId: storeId || 'store_amigo',
+      storeId: effectiveStoreId,
       packNumber,
       packId,
       boxNumber,
       activatedBy: activatedBy || 'cashier'
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Atomic Ticket Sale Deduction (with Idempotency, Overselling & Official Retailer Auth Guard)
 app.post('/api/inventory/sale', requireStoreActive, async (req, res) => {
   const { storeId, packNumber, packId, quantity, sourceRefId, cashier, barcode } = req.body || {};
-  const resolvedSid = req.storeSession?.storeId || storeId || 'store_amigo';
+  const resolvedSid = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (storeId || req.authorizedStoreId || 'store_amigo');
   const st = getAdminState();
   const storeRec = (st.stores || []).find(s => s.storeId === resolvedSid);
   if (storeRec) {
@@ -5682,7 +8188,7 @@ app.post('/api/inventory/sale', requireStoreActive, async (req, res) => {
   }
   try {
     const result = await inventoryService.recordTicketSale({
-      storeId: storeId || 'store_amigo',
+      storeId: resolvedSid,
       packNumber,
       packId,
       quantity: quantity || 1,
@@ -5690,39 +8196,32 @@ app.post('/api/inventory/sale', requireStoreActive, async (req, res) => {
       cashier: cashier || 'cashier',
       barcode
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    const isAuth = err.message && err.message.includes('Access Denied');
-    res.status(isAuth ? 403 : 400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Shift Opening/Closing Reconciliation with Idempotency Key
 app.post('/api/inventory/reconcile-shift', requireStoreActive, async (req, res) => {
   const { storeId, shiftId, closingScans, closedBy, posLoggedSalesByPack } = req.body || {};
-  const hasSalesInReconcile = Object.values(posLoggedSalesByPack || {}).some(v => Number(v) > 0);
-  if (hasSalesInReconcile) {
-    const authChk = await checkStoreRetailerAuthForSales(req, storeId);
-    if (!authChk.allowed) {
-      return res.status(403).json({
-        success: false,
-        code: 'RETAILER_AUTH_REQUIRED',
-        retailerAuthStatus: authChk.retailerAuthStatus,
-        message: 'Access Denied: Official lottery retailer authorization must be VALID to reconcile ticket sales.'
-      });
-    }
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (storeId || req.authorizedStoreId);
+  if (!effectiveStoreId) {
+    return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
   }
   try {
     const result = await inventoryService.reconcileShift({
-      storeId: storeId || 'store_amigo',
+      storeId: effectiveStoreId,
       shiftId: shiftId || `shift_${Date.now()}`,
       closingScans: closingScans || [],
       closedBy: closedBy || 'cashier',
       posLoggedSalesByPack: posLoggedSalesByPack || {}
     });
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -5730,9 +8229,9 @@ app.post('/api/inventory/reconcile-shift', requireStoreActive, async (req, res) 
 app.post('/api/inventory/adjust', requireAdminRole, async (req, res) => {
   try {
     const result = await inventoryService.adjustPackInventory(req.body);
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
@@ -5740,51 +8239,66 @@ app.post('/api/inventory/adjust', requireAdminRole, async (req, res) => {
 app.post('/api/inventory/discontinue', requireAdminRole, async (req, res) => {
   try {
     const result = await inventoryService.discontinuePack(req.body);
-    res.json(result);
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Return Pack to Warehouse
 app.post('/api/inventory/return', requireStoreActive, async (req, res) => {
   try {
-    const result = await inventoryService.returnPackToWarehouse(req.body);
-    res.json(result);
+    const body = req.body || {};
+    const effectiveStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (body.storeId || req.authorizedStoreId || 'store_amigo');
+    const result = await inventoryService.returnPackToWarehouse({ ...body, storeId: effectiveStoreId });
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Store-to-Store Transfer
 app.post('/api/inventory/transfer', requireStoreActive, async (req, res) => {
   try {
-    const result = await inventoryService.transferPackBetweenStores(req.body);
-    res.json(result);
+    const body = req.body || {};
+    const effectiveFromStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (body.fromStoreId || body.storeId || req.authorizedStoreId || 'store_amigo');
+    const result = await inventoryService.transferPackBetweenStores({ ...body, fromStoreId: effectiveFromStoreId });
+    res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    sendInventoryRouteError(res, err);
   }
 });
 
 // Reports & Audit Queries
 app.get('/api/inventory/pack-history', requireStoreActive, (req, res) => {
   const { packNumber, storeId } = req.query;
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (storeId || req.authorizedStoreId || 'store_amigo');
   if (!packNumber) {
     return res.status(400).json({ success: false, message: 'Pack Number is required.' });
   }
-  const history = inventoryService.getPackHistory(packNumber, storeId);
+  const history = inventoryService.getPackHistory(packNumber, effectiveStoreId);
   res.json({ success: true, ...history });
 });
 
 app.get('/api/inventory/game-summary', requireStoreActive, (req, res) => {
-  const { storeId } = req.query;
-  const summary = inventoryService.getGameWiseInventory(storeId);
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+  const summary = inventoryService.getGameWiseInventory(effectiveStoreId);
   res.json({ success: true, games: summary });
 });
 
 app.get('/api/inventory/discrepancies', requireStoreActive, (req, res) => {
-  const { storeId } = req.query;
-  const discrepancies = inventoryService.getDiscrepancyReport(storeId);
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+  const discrepancies = inventoryService.getDiscrepancyReport(effectiveStoreId);
   res.json({ success: true, discrepancies });
 });
 
@@ -5798,7 +8312,10 @@ app.post('/api/inventory/resolve-discrepancy', requireAdminRole, async (req, res
 });
 
 app.get('/api/inventory/ledger', requireStoreActive, (req, res) => {
-  const ledger = inventoryService.getInventoryLedger(req.query);
+  const effectiveStoreId = (req.storeSession && !req.adminSession)
+    ? req.storeSession.storeId
+    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+  const ledger = inventoryService.getInventoryLedger({ ...req.query, storeId: effectiveStoreId });
   res.json({ success: true, count: ledger.length, ledger });
 });
 
@@ -5810,10 +8327,12 @@ app.get('/api/inventory/ledger', requireStoreActive, (req, res) => {
 app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) => {
   try {
     const body = req.body || {};
-    const effectiveStoreId = req.user?.store_id || body.storeId || 'store_amigo';
+    const effectiveStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (body.storeId || req.authorizedStoreId || 'store_amigo');
 
     // Multi-store isolation check: Cashiers cannot modify another store's inventory
-    if (req.user?.store_id && body.storeId && body.storeId !== req.user.store_id && req.user.role !== 'SUPER_ADMIN') {
+    if (req.storeSession && body.storeId && body.storeId !== req.storeSession.storeId && !req.adminSession) {
       return res.status(403).json({ success: false, error: 'Access denied: cannot modify another store inventory.' });
     }
 
@@ -5828,6 +8347,15 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
     const cashier = String(body.cashier || req.user?.username || 'master').trim();
     const sessionInfo = body.sessionInfo ? String(body.sessionInfo).trim() : null;
 
+    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        code: 'DB_OFFLINE',
+        message: 'Database is offline — pending ticket was not persisted to MySQL.'
+      });
+    }
+
     if (isDbConnected && pool) {
       // 1. Check existing record
       const [existing] = await pool.query(
@@ -5839,6 +8367,7 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
         const row = existing[0];
         return res.json({
           success: true,
+          persistedToDb: true,
           isNew: false,
           isFirstScan: false,
           isPending: row.status === 'PENDING_SETUP',
@@ -5863,6 +8392,7 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
 
       return res.json({
         success: true,
+        persistedToDb: true,
         isNew: true,
         isFirstScan: true,
         isPending: true,
@@ -5877,9 +8407,10 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
       });
     }
 
-    // Fallback if DB is offline (In-memory / JSON)
+    // Only reachable when ALLOW_JSON_ONLY_STORAGE=true in dev
     return res.json({
       success: true,
+      persistedToDb: false,
       isNew: true,
       isFirstScan: true,
       isPending: true,
@@ -5896,6 +8427,10 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
       }
     });
   } catch (err) {
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Database connection lost — pending ticket was not persisted.' });
+    }
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -5903,7 +8438,9 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
 // 2. Query Pending Tickets for Authenticated Store
 app.get('/api/inventory/pending-tickets', requireStoreActive, async (req, res) => {
   try {
-    const effectiveStoreId = req.user?.store_id || req.query.storeId || 'store_amigo';
+    const effectiveStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
     if (isDbConnected && pool) {
       const [rows] = await pool.query(
         'SELECT * FROM store_pending_tickets WHERE store_id = ? ORDER BY discovered_at DESC',
@@ -5921,10 +8458,12 @@ app.get('/api/inventory/pending-tickets', requireStoreActive, async (req, res) =
 app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res) => {
   try {
     const body = req.body || {};
-    const effectiveStoreId = req.user?.store_id || body.storeId || 'store_amigo';
+    const effectiveStoreId = (req.storeSession && !req.adminSession)
+      ? req.storeSession.storeId
+      : (body.storeId || req.authorizedStoreId || 'store_amigo');
 
     // Multi-store isolation check
-    if (req.user?.store_id && body.storeId && body.storeId !== req.user.store_id && req.user.role !== 'SUPER_ADMIN') {
+    if (req.storeSession && body.storeId && body.storeId !== req.storeSession.storeId && !req.adminSession) {
       return res.status(403).json({ success: false, error: 'Access denied: cannot modify another store inventory.' });
     }
 
@@ -5947,6 +8486,16 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
     const boxNumber = parseInt(body.boxNumber, 10);
     if (isNaN(boxNumber) || boxNumber < 1 || boxNumber > 100) {
       return res.status(400).json({ success: false, error: 'Box number must be between 1 and 100.' });
+    }
+
+    if (isDbPersistenceRequired() && (!isDbConnected || !pool)) {
+      return res.status(503).json({
+        success: false,
+        persistedToDb: false,
+        code: 'DB_OFFLINE',
+        error: 'Database is offline — ticket configuration was not persisted to MySQL.',
+        message: 'Database is offline — ticket configuration was not persisted to MySQL.'
+      });
     }
 
     if (isDbConnected && pool) {
@@ -5975,22 +8524,24 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
         }
       }
 
-      // Check if dispenser box is occupied in active_dispensers
-      const [dispOccupied] = await pool.query(
-        "SELECT * FROM active_dispensers WHERE box_number = ? AND game_name != ? AND game_name IS NOT NULL AND game_name != ''",
-        [boxNumber, gameName]
-      );
-      if (dispOccupied.length > 0) {
-        if (body.replaceAction === 'empty' || body.replaceAction === 'replace' || body.replaceAction === 'return') {
-          await pool.query(
-            "DELETE FROM active_dispensers WHERE box_number = ?",
-            [boxNumber]
-          );
-        } else {
-          return res.status(400).json({
-            success: false,
-            error: `Box #${boxNumber} is currently occupied by active dispenser pack (${dispOccupied[0].game_name}).`
-          });
+      // Check legacy active_dispensers ONLY for store_amigo (global table has no store_id)
+      if (effectiveStoreId === 'store_amigo') {
+        const [dispOccupied] = await pool.query(
+          "SELECT * FROM active_dispensers WHERE box_number = ? AND game_name != ? AND game_name IS NOT NULL AND game_name != ''",
+          [boxNumber, gameName]
+        );
+        if (dispOccupied.length > 0) {
+          if (body.replaceAction === 'empty' || body.replaceAction === 'replace' || body.replaceAction === 'return') {
+            await pool.query(
+              "DELETE FROM active_dispensers WHERE box_number = ?",
+              [boxNumber]
+            );
+          } else {
+            return res.status(400).json({
+              success: false,
+              error: `Box #${boxNumber} is currently occupied by active dispenser pack (${dispOccupied[0].game_name}).`
+            });
+          }
         }
       }
 
@@ -6024,14 +8575,16 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
 
       return res.json({
         success: true,
+        persistedToDb: true,
         message: `Ticket successfully configured and assigned to Box #${boxNumber}`,
         ticket: updated[0]
       });
     }
 
-    // Offline / Local state fallback
+    // Only reachable when ALLOW_JSON_ONLY_STORAGE=true in dev
     res.json({
       success: true,
+      persistedToDb: false,
       message: `Ticket successfully configured and assigned to Box #${boxNumber}`,
       ticket: {
         store_id: effectiveStoreId,
@@ -6044,23 +8597,31 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
       }
     });
   } catch (err) {
+    if (isFatalDbConnectionError(err)) {
+      markDatabaseOffline(err);
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', error: 'Database connection lost — ticket configuration was not persisted.' });
+    }
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
 
 // Endpoint to verify cryptographic JWT validity
-app.all('/api/auth/verify-token', (req, res) => {
+app.all('/api/auth/verify-token', async (req, res) => {
   const raw = req.headers['authorization'] || req.headers['x-admin-token'] || req.headers['x-store-token'] || req.query.token || req.body?.token || '';
   const token = raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw.trim();
   if (!token) {
     return res.status(400).json({ valid: false, message: 'Missing token' });
   }
+  const isRevoked = await isTokenRevokedAsync(token);
+  if (isRevoked) {
+    return res.status(401).json({ valid: false, message: 'Token has been revoked' });
+  }
   const payload = verifyJWT(token);
   if (payload) {
     return res.json({ valid: true, payload });
   }
-  const adminSess = getActiveAdminSession(token);
+  const adminSess = await getActiveAdminSessionAsync(token);
   if (adminSess) {
     return res.json({ valid: true, payload: { ...adminSess, isAdmin: true, mode: 'ADMIN' } });
   }
@@ -6070,16 +8631,6 @@ app.all('/api/auth/verify-token', (req, res) => {
   }
   return res.status(401).json({ valid: false, message: 'Invalid or expired token' });
 });
-
-// Serve standalone marketing & subscription landing page at /landing
-const landingPath = path.join(__dirname, 'landing');
-if (fs.existsSync(landingPath)) {
-  app.use('/landing', express.static(landingPath, {
-    dotfiles: 'ignore',
-    etag: true,
-    lastModified: true
-  }));
-}
 
 // Serve compiled, minified production assets if dist directory exists (hides raw source files)
 const distPath = path.join(__dirname, 'dist');
@@ -6091,42 +8642,83 @@ if (fs.existsSync(distPath)) {
   }));
 }
 
-// SPA Route handler for /pos and /admin (preserves GET / API status JSON)
-app.get(/^\/(pos|admin)(\/.*)?$/, (req, res) => {
-  if (fs.existsSync(path.join(distPath, 'index.html'))) {
-    res.sendFile(path.join(distPath, 'index.html'));
-  } else {
-    res.sendFile(path.join(__dirname, 'index.html'));
-  }
+// POS app (and its #admin views) lives under /app; the marketing site + sign in/up are the root SPA
+app.get(/^\/(app|admin)(\/.*)?$/, (req, res) => {
+  const builtApp = path.join(distPath, 'app', 'index.html');
+  res.sendFile(fs.existsSync(builtApp) ? builtApp : path.join(__dirname, 'app', 'index.html'));
+});
+app.get(/^\/(signin|signup|reset-password)(\/.*)?$/, (req, res, next) => {
+  const builtSite = path.join(distPath, 'index.html');
+  if (fs.existsSync(builtSite)) return res.sendFile(builtSite);
+  next();
 });
 
 // Start listening and initialize DB
 const HOST = process.env.HOST || '0.0.0.0';
 
-const server = app.listen(PORT, HOST, () => {
-  console.log(`🚀 LottoTrack Backend API Server running at http://${HOST}:${PORT}`);
-  initDatabase().catch(err => {
-    console.warn('Database initialization warning on boot:', err.message);
+let server = null;
+if (process.env.NO_SERVER_LISTEN !== 'true') {
+  server = app.listen(PORT, HOST, () => {
+    console.log(`🚀 LottoTrack Backend API Server running at http://${HOST}:${PORT}`);
+    initDatabase().catch(err => {
+      console.warn('Database initialization warning on boot:', err.message);
+    }).finally(() => {
+      startDbReconnectLoop();
+    });
   });
-});
+}
 
 // Graceful shutdown handling for cloud containers (Railway SIGTERM)
 process.on('SIGTERM', () => {
   console.log('SIGTERM received. Gracefully shutting down LottoTrack API server...');
-  server.close(async () => {
-    if (pool) {
-      try { await pool.end(); } catch (_) { }
-    }
+  if (server) {
+    server.close(async () => {
+      if (pool) {
+        try { await pool.end(); } catch (_) { }
+      }
+      process.exit(0);
+    });
+  } else {
     process.exit(0);
-  });
+  }
 });
 
 process.on('SIGINT', () => {
   console.log('SIGINT received. Shutting down...');
-  server.close(async () => {
-    if (pool) {
-      try { await pool.end(); } catch (_) { }
-    }
+  if (server) {
+    server.close(async () => {
+      if (pool) {
+        try { await pool.end(); } catch (_) { }
+      }
+      process.exit(0);
+    });
+  } else {
     process.exit(0);
-  });
+  }
 });
+
+export {
+  app,
+  server,
+  pool,
+  persistStoreComplianceToMySQL,
+  getActiveAdminSession,
+  getActiveAdminSessionAsync,
+  isTokenRevokedAsync,
+  revokeAdminTokenAsync,
+  cleanExpiredRevokedTokensAsync,
+  migrateCleanData,
+  syncAdminStateFromDatabase,
+  getAdminState,
+  generateJWT,
+  verifyJWT,
+  revokedAdminTokens,
+  activeAdminSessions,
+  requireAdminRole,
+  computeReportBoxSoldCount,
+  buildShiftReportPersistencePayload,
+  formatLocalBusinessDate,
+  saveLotteryStateToDatabase,
+  syncStateToNormalizedTables,
+  setMockDatabaseForTest
+};

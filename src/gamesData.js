@@ -1,5 +1,6 @@
 // Reference Ticket Games Data Model & Catalog for Settings Screen
 // Matches LottoTrack Reference UI Specification
+import { SCEL_GAMES, parseStrictJurisdictionCode } from './scel.js';
 
 export const REFERENCE_SETTINGS_GAMES = [
   { id: 'sg_1', name: '5X Money', gameNumber: '1650', price: 1, ticketsPack: 300, displayTickets: 300, positionMeans: 'Next ticket to sell', lastTicket: '#299', eftCountedAs: 'Pack value $300', effective: 'Oct 1, 2026', bookValue: 300 },
@@ -15,23 +16,66 @@ export const REFERENCE_SETTINGS_GAMES = [
 ];
 
 export function getSettingsGamesList(state) {
+  const jur = parseStrictJurisdictionCode(state?.lotteryJurisdiction);
+  if (jur === 'SC') {
+    const games = SCEL_GAMES.map(g => {
+      const price = Number(g.price) || 1;
+      const tix = Number(g.packSize) || (price >= 50 ? 18 : Math.floor(300 / price));
+      return {
+        id: g.id,
+        name: g.name,
+        gameNumber: String(g.gameNumber || g.barcodePrefix || ''),
+        price,
+        ticketsPack: tix,
+        displayTickets: tix,
+        positionMeans: 'Next ticket to sell',
+        lastTicket: `#${String(Math.max(0, tix - 1)).padStart(3, '0')}`,
+        eftCountedAs: `Pack value $${Number(g.bookValue) || price * tix}`,
+        effective: 'Active SCEL',
+        bookValue: Number(g.bookValue) || (price * tix),
+        jurisdiction: 'SC'
+      };
+    });
+    if (state && Array.isArray(state.customGames)) {
+      state.customGames
+        .filter(cg => cg && parseStrictJurisdictionCode(cg.jurisdiction) === 'SC')
+        .forEach((cg, idx) => {
+          const price = Number(cg.price) || 1;
+          const tix = Number(cg.packSize || cg.ticketsPack) || (price >= 50 ? 18 : Math.floor(300 / price));
+          const bVal = Number(cg.bookValue) || (price * tix);
+          games.push({
+            id: cg.id || `custom_sc_game_${idx}`,
+            name: cg.name || 'Custom SC Game',
+            gameNumber: String(cg.gameNumber || cg.barcodePrefix || '9999'),
+            price,
+            ticketsPack: tix,
+            bookValue: bVal,
+            jurisdiction: 'SC'
+          });
+        });
+    }
+    return games;
+  }
+
   let games = JSON.parse(JSON.stringify(REFERENCE_SETTINGS_GAMES));
 
-  // If custom games have been added to state, append them
+  // If custom GA games have been added to state, append them (never mix SC custom games into GA)
   if (state && Array.isArray(state.customGames) && state.customGames.length > 0) {
-    state.customGames.forEach((cg, idx) => {
-      const price = Number(cg.price) || 1;
-      const tix = Number(cg.packSize || cg.ticketsPack) || (price >= 50 ? 20 : 300 / price);
-      const bVal = Number(cg.bookValue) || (price * tix);
-      games.push({
-        id: cg.id || `custom_game_${idx}`,
-        name: cg.name || 'Custom Game',
-        gameNumber: String(cg.gameNumber || cg.barcodePrefix || '9999'),
-        price: price,
-        ticketsPack: tix,
-        bookValue: bVal
+    state.customGames
+      .filter(cg => cg && parseStrictJurisdictionCode(cg.jurisdiction) !== 'SC')
+      .forEach((cg, idx) => {
+        const price = Number(cg.price) || 1;
+        const tix = Number(cg.packSize || cg.ticketsPack) || (price >= 50 ? 20 : 300 / price);
+        const bVal = Number(cg.bookValue) || (price * tix);
+        games.push({
+          id: cg.id || `custom_game_${idx}`,
+          name: cg.name || 'Custom Game',
+          gameNumber: String(cg.gameNumber || cg.barcodePrefix || '9999'),
+          price: price,
+          ticketsPack: tix,
+          bookValue: bVal
+        });
       });
-    });
   }
 
   return games;

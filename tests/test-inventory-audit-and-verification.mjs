@@ -5,8 +5,13 @@
 
 import { strict as assert } from 'assert';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import {
+
+const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-inv-audit-'));
+process.env.DATA_DIR = tempDataDir;
+
+const {
   resetInventoryForTesting,
   intakeWarehousePack,
   confirmStoreReceipt,
@@ -20,7 +25,7 @@ import {
   getDiscrepancyReport,
   getPackHistory,
   withInventoryLock
-} from '../inventoryService.js';
+} = await import('../inventoryService.js');
 
 let passed = 0;
 let failed = 0;
@@ -408,7 +413,7 @@ async function runAudit() {
     await Promise.all(updates);
 
     // Verify all 10 packs survived without file corruption
-    const stateFile = path.resolve('server_data/inventory_state.json');
+    const stateFile = path.join(tempDataDir, 'inventory_state.json');
     const onDiskData = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     for (let i = 0; i < 10; i++) {
       const found = onDiskData.centralWarehouse.find(p => p.pack_number === `atom_${i}`);
@@ -466,8 +471,12 @@ async function runAudit() {
   console.log('======================================================================\n');
 
   if (failed > 0) {
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
-runAudit();
+try {
+  await runAudit();
+} finally {
+  fs.rmSync(tempDataDir, { recursive: true, force: true });
+}
