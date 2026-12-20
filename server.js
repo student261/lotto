@@ -5486,10 +5486,10 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
   }
 });
 
-// 14c-3b. Public: LottoTrack Pro one-time purchase ($179 lifetime license)
+// 14c-3b. Public: LottoTrack Pro one-time purchase ($699 lifetime license)
 // Flow: /start (validate + hold hashed signup, open checkout) -> pay -> /complete (verify payment,
 // create store + owner + auto-generated license, issue session). No admin review is required.
-const LIFETIME_LICENSE = { id: 'lifetime', name: 'LottoTrack Pro Lifetime License', price: 179, amountCents: 17900, defaultBoxes: 65, maxBoxes: 100 };
+const LIFETIME_LICENSE = { id: 'lifetime', name: 'LottoTrack Pro Lifetime License', price: 699, amountCents: 69900, defaultBoxes: 65, maxBoxes: 100 };
 const PENDING_SIGNUP_TTL_MS = 24 * 60 * 60 * 1000;
 
 function generateLicenseKey(userId) {
@@ -8631,6 +8631,9 @@ app.all('/api/auth/verify-token', async (req, res) => {
   }
   return res.status(401).json({ valid: false, message: 'Invalid or expired token' });
 });
+
+// The old static /landing/ page was retired; send old links to the site home
+app.get(/^\/landing\/?$/, (req, res) => res.redirect(301, '/'));
 
 // Serve compiled, minified production assets if dist directory exists (hides raw source files)
 const distPath = path.join(__dirname, 'dist');

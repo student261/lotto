@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import AuthLayout, { PasswordField, TextField } from './AuthLayout.jsx';
 import { enterPos, postJson } from './session.js';
 
-const PRICE = 179;
+const PRICE = 699;
 const INCLUDED = [
   'Lifetime license for your store',
   'Up to 100 dispenser boxes',

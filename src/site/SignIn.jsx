@@ -198,7 +198,7 @@ export default function SignIn() {
       {showReset && <ForgotPassword initialEmail={identifier.includes('@') ? identifier.trim() : ''} />}
 
       <div className="auth-divider"><span>New to LottoTrack Pro?</span></div>
-      <Link to="/signup" className="btn btn-secondary btn-block">Get a license, $179 one time</Link>
+      <Link to="/signup" className="btn btn-secondary btn-block">Get a license, $699 one time</Link>
     </AuthLayout>
   );
 }

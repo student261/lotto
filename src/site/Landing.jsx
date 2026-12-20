@@ -111,7 +111,7 @@ export default function Landing() {
                   LottoTrack Pro is the all-in-one digital lottery register for convenience stores and gas stations. Track every scratch-off ticket, audit your counter rack in real time, and balance your cash drawer at shift close without pencil math, missing tickets, or cash shortages.
                 </p>
                 <div className="hero-cta-group">
-                  <Link to="/signup" className="btn btn-primary">Get LottoTrack Pro, $179</Link>
+                  <Link to="/signup" className="btn btn-primary">Get LottoTrack Pro, $699</Link>
                   <Link to="/signin" className="btn btn-secondary">Sign in</Link>
                 </div>
                 <div className="hero-small-line">
@@ -341,7 +341,7 @@ export default function Landing() {
                   <span className="price-card-tag">Lifetime license</span>
                 </div>
                 <div className="price-amount">
-                  <span className="price-currency">$</span>179
+                  <span className="price-currency">$</span>699
                   <span className="price-term">one time</span>
                 </div>
                 <ul className="price-features">
