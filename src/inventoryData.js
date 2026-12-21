@@ -533,7 +533,7 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
   rawInStock
     .filter(p =>
       p && (p.boxNumber === undefined || p.boxNumber === null || p.boxNumber === '') &&
-      p.status !== 'DEPLETED' && p.status !== 'SOLD_OUT'
+      p.status !== 'DEPLETED' && p.status !== 'SOLD_OUT' && p.status !== 'ARCHIVED'
     )
     .forEach(p => {
       const clone = JSON.parse(JSON.stringify(p));
@@ -545,7 +545,7 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
     state.inventory.forEach(p => {
       if (!p || !p.packNumber) return;
       if (p.boxNumber !== undefined && p.boxNumber !== null && p.boxNumber !== '') return;
-      if (p.status === 'DEPLETED' || p.status === 'SOLD_OUT') return;
+      if (p.status === 'DEPLETED' || p.status === 'SOLD_OUT' || p.status === 'ARCHIVED') return;
       // Exclude if already tracked in inStockInventory (including staged packs awaiting activation in a box)
       if (rawInStock.some(x => x && x.packNumber && isSameDisplayInventoryPack(x, p))) return;
       const clone = JSON.parse(JSON.stringify(p));
@@ -679,16 +679,56 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
     }
   });
 
-  // 4. Removed Items (strictly real, zero mock leakage)
+  // 4. Removed Items (strictly real, zero mock leakage; excludes soft-deleted ARCHIVED records)
   let removedItems = [];
+  let archivedItems = [];
+  rawInStock
+    .filter(p => p && p.status === 'ARCHIVED')
+    .forEach((p, idx) => {
+      const clone = JSON.parse(JSON.stringify(p));
+      archivedItems.push(enrichInventoryDisplayItem({
+        ...clone,
+        id: clone.id || `arch_stock_${idx}`,
+        status: 'ARCHIVED',
+        statusLabel: 'Archived',
+        statusBadgeClass: 'badge-removed',
+        receivedDate: clone.deletedAt ? new Date(clone.deletedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : (clone.receivedDate || '—'),
+        sourceList: 'inStockInventory'
+      }, 'Game —'));
+    });
   if (state?.partialTakeOuts && state.partialTakeOuts.length > 0) {
     state.partialTakeOuts
       .filter(pto => pto && pto.reason !== 'Returned' && pto.status !== 'RETURNED')
       .forEach((pto, idx) => {
         const unitPrice = Number(pto.price ?? 0);
         const sz = Number(pto.packSize) || getStandardPackDetails(unitPrice || 1).packSize;
+        if (pto.status === 'ARCHIVED') {
+          archivedItems.push(enrichInventoryDisplayItem({
+            id: pto.id || `arch_pto_${idx}`,
+            gameName: pto.gameName || 'Scratch-off',
+            gameNumber: (pto.gameCode || pto.barcodePrefix || pto.gameNumber) ? `Game ${pto.gameCode || pto.barcodePrefix || pto.gameNumber}` : '—',
+            packNumber: String(pto.packNumber),
+            basePackNumber: pto.basePackNumber,
+            checkDigit: pto.checkDigit,
+            barcodePrefix: pto.barcodePrefix,
+            jurisdiction: pto.jurisdiction,
+            price: unitPrice,
+            packSize: `${sz} tickets`,
+            packSizeNum: sz,
+            status: 'ARCHIVED',
+            statusLabel: 'Archived',
+            statusBadgeClass: 'badge-removed',
+            boxNumber: pto.fromBoxNumber || pto.boxNumber || null,
+            position: String(pto.ticket ?? pto.currentTicket ?? 0).padStart(3, '0'),
+            receivedDate: pto.deletedAt ? new Date(pto.deletedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Today',
+            deletedReason: pto.deletedReason || '',
+            deletedBy: pto.deletedBy || '',
+            sourceList: 'partialTakeOuts'
+          }, 'Game —'));
+          return;
+        }
         removedItems.push({
-          id: `rem_live_${idx}`,
+          id: pto.id || `rem_live_${idx}`,
           gameName: pto.gameName || 'Scratch-off',
           gameNumber: (pto.gameCode || pto.barcodePrefix || pto.gameNumber) ? `Game ${pto.gameCode || pto.barcodePrefix || pto.gameNumber}` : '—',
           packNumber: String(pto.packNumber),
@@ -696,9 +736,9 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
           packSize: `${sz} tickets`,
           packSizeNum: sz,
           status: 'REMOVED',
-          statusLabel: 'Removed',
+          statusLabel: pto.reason || 'Removed',
           statusBadgeClass: 'badge-removed',
-          boxNumber: pto.boxNumber || null,
+          boxNumber: pto.fromBoxNumber || pto.boxNumber || null,
           position: String(pto.ticket ?? pto.currentTicket ?? 0).padStart(3, '0'),
           receivedDate: 'Today'
         });
@@ -738,6 +778,7 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
   const filteredActive = activeItems.filter(matches);
   const filteredCompleted = completedItems.filter(matches);
   const filteredRemoved = removedItems.filter(matches);
+  const filteredArchived = archivedItems.filter(matches);
   const filteredAll = allItems.filter(matches);
 
   // Normalize active tab (support both new Image 1 tabs and legacy names)
@@ -752,6 +793,7 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
   if (normalizedTab === 'active') currentItems = filteredActive;
   else if (normalizedTab === 'completed') currentItems = filteredCompleted;
   else if (normalizedTab === 'removed') currentItems = filteredRemoved;
+  else if (normalizedTab === 'archived') currentItems = filteredArchived;
   else if (normalizedTab === 'all') currentItems = filteredAll;
 
   // Real data only: never count SOLD_OUT or PENDING_ACTIVATION boxes as empty
@@ -796,6 +838,7 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
       active: activeItems.length,
       completed: completedItems.length,
       removed: removedItems.length,
+      archived: archivedItems.length,
       all: allItems.length,
       totalBoxes: boxCounts.totalBoxes,
       soldOutBoxes: boxCounts.soldOut,
@@ -813,6 +856,7 @@ export function getInventoryScreenData(state, activeTab = 'in_stock', searchQuer
     activeItems: filteredActive,
     completedItems: filteredCompleted,
     removedItems: filteredRemoved,
+    archivedItems: filteredArchived,
     allItems: filteredAll,
     // Legacy properties
     rackItems: filteredActive,

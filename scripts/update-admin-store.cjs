@@ -94,7 +94,11 @@ if (fs.existsSync(adminStatePath)) {
       authorizationStatus: 'APPROVED',
       operationalStatus: 'ACTIVE'
     });
-    fs.writeFileSync(adminStatePath, JSON.stringify(adminState, null, 2), 'utf8');
+    const tmpAdmin = `${adminStatePath}.tmp.${process.pid}.${Date.now()}`;
+    const fdAdmin = fs.openSync(tmpAdmin, 'w');
+    try { fs.writeFileSync(fdAdmin, JSON.stringify(adminState, null, 2), 'utf8'); fs.fsyncSync(fdAdmin); } finally { fs.closeSync(fdAdmin); }
+    try { JSON.parse(fs.readFileSync(adminStatePath, 'utf8')); fs.copyFileSync(adminStatePath, `${adminStatePath}.bak`); } catch (_) { }
+    fs.renameSync(tmpAdmin, adminStatePath);
     console.log('✓ Added store_admin to server_data/admin_state.json');
   }
 }
@@ -120,7 +124,10 @@ if (!fs.existsSync(adminPosPath)) {
     })),
     inStockInventory: []
   };
-  fs.writeFileSync(adminPosPath, JSON.stringify(cleanAdminState, null, 2), 'utf8');
+  const tmpPos = `${adminPosPath}.tmp.${process.pid}.${Date.now()}`;
+  const fdPos = fs.openSync(tmpPos, 'w');
+  try { fs.writeFileSync(fdPos, JSON.stringify(cleanAdminState, null, 2), 'utf8'); fs.fsyncSync(fdPos); } finally { fs.closeSync(fdPos); }
+  fs.renameSync(tmpPos, adminPosPath);
   console.log('✓ Initialized clean pos_state_store_admin.json');
 }
 

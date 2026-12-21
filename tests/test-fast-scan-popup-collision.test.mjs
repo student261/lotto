@@ -172,11 +172,13 @@ async function connectCdpPage(cdpPort) {
 }
 
 async function signInStore(evalJs, username, password, expectedJur) {
-  for (let i = 0; i < 30; i++) {
-    const ready = await evalJs(`Boolean(document.querySelector('input[type="text"], input[name="username"], #signin-username'))`);
-    if (ready) break;
-    await sleep(250);
+  let signInReady = false;
+  for (let i = 0; i < 100; i++) {
+    signInReady = await evalJs(`Boolean(document.querySelector('input[type="text"], input[name="username"], #signin-username'))`).catch(() => false);
+    if (signInReady) break;
+    await sleep(200);
   }
+  assert.equal(signInReady, true, '/signin form mounted');
   await evalJs(`(() => {
     const inputs = Array.from(document.querySelectorAll('input'));
     const u = inputs.find(i => i.type === 'text' || i.type === 'email');

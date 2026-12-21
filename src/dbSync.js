@@ -55,6 +55,12 @@ async function handleStoreAccessForbidden(res) {
   if (!res || res.status !== 403) return false;
   try {
     const data = await res.clone().json().catch(() => null);
+    if (data && data.code === 'READ_ONLY_CLIENT_STORE') {
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('lotto:read-only-client-store', { detail: data }));
+      }
+      return true;
+    }
     if (data && (data.code === 'STORE_SUSPENDED' || data.code === 'SESSION_REVOKED' || data.code === 'SUBSCRIPTION_INACTIVE')) {
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
         window.dispatchEvent(new CustomEvent('jackpotlo:store-suspended', { detail: data }));
@@ -129,15 +135,37 @@ function readJsonList(key) {
   }
 }
 
-function writeJsonList(key, items, maxLen = 250) {
+function writeJsonList(key, items, maxLen = null) {
   try {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined') return true;
     if (!items || items.length === 0) {
       localStorage.removeItem(key);
     } else {
-      localStorage.setItem(key, JSON.stringify(items.slice(-maxLen)));
+      const toStore = (typeof maxLen === 'number' && maxLen > 0 && items.length > maxLen)
+        ? items.slice(-maxLen)
+        : items;
+      if (toStore.length < items.length) {
+        console.warn(`⚠️ [SyncQueue] Capping ${key} from ${items.length} to ${toStore.length} entries.`);
+        emitSyncStatus({
+          status: 'error',
+          storeId: cleanQueueStoreId(null),
+          queueCapped: true,
+          error: `Sync queue ${key} exceeded ${maxLen} entries; oldest ${items.length - toStore.length} archived out.`
+        });
+      }
+      localStorage.setItem(key, JSON.stringify(toStore));
     }
-  } catch (_) { }
+    return true;
+  } catch (err) {
+    console.error(`Failed persisting sync queue ${key}:`, err?.message || err);
+    emitSyncStatus({
+      status: 'error',
+      storeId: cleanQueueStoreId(null),
+      storageQuotaExceeded: err?.name === 'QuotaExceededError' || /quota/i.test(String(err?.message || '')),
+      error: `Browser storage failed for offline queue (${err?.message || 'storage full'}). Stay online until synced.`
+    });
+    return false;
+  }
 }
 
 // One-time partition of any legacy global v1 queue items so Store B never sends Store A's items
@@ -209,7 +237,38 @@ function recordFailedSyncItem(storeId, item, status, errorData, errMsg) {
     failedAt: new Date().toISOString(),
     payload: item?.payload || item
   });
-  writeJsonList(key, list, 100);
+  writeJsonList(key, list, 500);
+}
+
+export async function retryFailedSyncItems(targetStoreId = null, currentState = null) {
+  const sid = targetStoreId || cleanQueueStoreId(null);
+  const failed = readJsonList(getFailedSyncKey(sid));
+  if (failed.length === 0) return { retried: 0, remainingFailed: 0 };
+  const remaining = [];
+  let retried = 0;
+  for (const item of failed) {
+    const kind = String(item?.kind || '');
+    const payload = item?.payload;
+    if (!payload) { remaining.push(item); continue; }
+    if (kind === 'day_report' || kind === 'shift_report') {
+      const type = kind === 'shift_report' ? 'shift' : 'day';
+      queueStoreItem(getPendingReportsKey, sid, { kind: 'report', type, storeId: sid, dedupKey: `${type}:${payload.clientReportId || item.queueId}`, payload });
+      retried++;
+    } else if (kind === 'scan') {
+      queueStoreItem(getPendingScansKey, sid, { kind: 'scan', storeId: sid, dedupKey: payload.sourceRefId || item.queueId, payload });
+      retried++;
+    } else if (kind === 'configure_ticket' || kind === 'pending_ticket') {
+      queueStoreItem(getPendingInventoryKey, sid, { kind: 'inventory', opType: kind, storeId: sid, dedupKey: `${kind}:${sid}:${payload.barcode || item.queueId}`, payload });
+      retried++;
+    } else {
+      remaining.push(item);
+    }
+  }
+  writeJsonList(getFailedSyncKey(sid), remaining, 500);
+  if (retried > 0) {
+    await flushPendingOfflineQueues(currentState);
+  }
+  return { retried, remainingFailed: readJsonList(getFailedSyncKey(sid)).length };
 }
 
 export function getPendingOfflineCounts(targetStoreId = null) {
@@ -236,7 +295,7 @@ async function classifyFailureResponse(res, storeId) {
   }
   if (status === 403) {
     const handled = await handleStoreAccessForbidden(res);
-    const revocableAuth = handled || code === 'SESSION_REVOKED' || code === 'STORE_SUSPENDED' || code === 'SUBSCRIPTION_INACTIVE';
+    const revocableAuth = handled || code === 'SESSION_REVOKED' || code === 'STORE_SUSPENDED' || code === 'SUBSCRIPTION_INACTIVE' || code === 'RETAILER_AUTH_REQUIRED';
     if (revocableAuth) {
       return { retryable: true, authRequired: true, permanent: false, status, code, errData, msg };
     }
@@ -248,7 +307,7 @@ async function classifyFailureResponse(res, storeId) {
   return { retryable: true, authRequired: false, permanent: false, status, code, errData, msg };
 }
 
-function emitSyncStatus(detail) {
+export function emitSyncStatus(detail) {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent('lotto:sync-status', { detail }));
   }
@@ -329,13 +388,48 @@ export async function saveShiftReportToDB(shiftData) {
   return Boolean(res?.ok);
 }
 
-// Identifies this browser so the server can tell its own back-to-back saves from another device's
+export async function fetchReportEmailStatuses(targetStoreId = null) {
+  const storeId = targetStoreId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : '');
+  if (!storeId) return null;
+  try {
+    const res = await fetch(`/api/reports/email-status?storeId=${encodeURIComponent(storeId)}`, {
+      headers: getAuthHeaders({ 'x-store-id': storeId }),
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function sendReportEmailViaServer(payload = {}) {
+  const storeId = payload.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : '');
+  try {
+    const res = await fetch('/api/reports/send-email', {
+      method: 'POST',
+      headers: getAuthHeaders({ 'x-store-id': storeId }),
+      body: JSON.stringify({ ...payload, storeId }),
+      signal: AbortSignal.timeout(8000)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && Boolean(data?.success), status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, data: { message: err?.message || 'Network error' } };
+  }
+}
+
+// Identifies this browser tab so two tabs on one PC never bypass 409 STALE_STATE conflict checks
 export function getDeviceId() {
-  if (typeof localStorage === 'undefined') return 'node';
-  let id = localStorage.getItem('lotto_device_id');
+  const storage = (typeof sessionStorage !== 'undefined')
+    ? sessionStorage
+    : (typeof localStorage !== 'undefined' ? localStorage : null);
+  if (!storage) return 'node';
+  const key = 'lotto_tab_device_id';
+  let id = storage.getItem(key);
   if (!id) {
     id = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2);
-    localStorage.setItem('lotto_device_id', id);
+    storage.setItem(key, id);
   }
   return id;
 }
@@ -347,13 +441,26 @@ let syncDebounceTimer = null;
 
 function persistSyncFlagsToLocal(state, storeId) {
   try {
-    if (typeof localStorage === 'undefined' || !state || !storeId) return;
+    if (typeof localStorage === 'undefined' || !state || !storeId) return true;
     localStorage.setItem(`lotto_track_pos_data_v3_${storeId}`, JSON.stringify(state));
-  } catch (_) { }
+    return true;
+  } catch (err) {
+    console.error(`Failed saving sync flags locally for ${storeId}:`, err?.message || err);
+    emitSyncStatus({
+      status: 'error',
+      storeId,
+      storageQuotaExceeded: err?.name === 'QuotaExceededError' || /quota/i.test(String(err?.message || '')),
+      error: `Browser storage full (${err?.message || 'QuotaExceededError'}). Changes are being synced to server — do not close this tab.`
+    });
+    return false;
+  }
 }
 
 export async function syncPOSStateToDB(state, immediate = false) {
   if (!state) return { ok: false, offline: false, persistedToDb: false, status: 400, error: 'Missing state' };
+  if (typeof window !== 'undefined' && typeof window.__isAdminReadOnlyClientStore === 'function' && window.__isAdminReadOnlyClientStore(state.storeId)) {
+    return { ok: false, offline: false, persistedToDb: false, readOnly: true, status: 403, error: 'REAL CLIENT STORE: view only. Enable editing to make changes.' };
+  }
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
 
   const storeId = state.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
@@ -391,6 +498,18 @@ export async function syncPOSStateToDB(state, immediate = false) {
         return { ok: false, offline: false, persistedToDb: false, authRequired: true, status: 401, error: 'Authentication required' };
       }
       if (res.status === 409) {
+        const errData = await res.clone().json().catch(() => null);
+        if (errData && errData.code === 'STALE_SHIFT') {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('lotto:stale-shift-rejected', { detail: { storeId, ...errData } }));
+          }
+          emitSyncStatus({ status: 'conflict', storeId, error: errData.message || 'Old data replaced. Latest store data loaded.' });
+          return { ok: false, offline: false, persistedToDb: false, staleShift: true, conflict: true, code: 'STALE_SHIFT', status: 409, error: errData.message || 'Old data replaced. Latest store data loaded.' };
+        }
+        if (errData && errData.code === 'INTEGRITY_VIOLATION') {
+          emitSyncStatus({ status: 'error', storeId, error: errData.message || 'Report blocked by integrity check.' });
+          return { ok: false, offline: false, persistedToDb: false, integrityViolation: true, violations: errData.violations || [], code: 'INTEGRITY_VIOLATION', status: 409, error: errData.message || 'Report blocked by integrity check.' };
+        }
         // Preserve unsent local edits until reconciled with the newer server state
         state.pendingServerSync = true;
         persistSyncFlagsToLocal(state, storeId);
@@ -415,6 +534,13 @@ export async function syncPOSStateToDB(state, immediate = false) {
         return { ok: false, offline: false, persistedToDb: false, status: res.status, error: msg };
       }
       const okData = await res.json().catch(() => null);
+      if (okData && okData.ignored) {
+        state.pendingServerSync = true;
+        persistSyncFlagsToLocal(state, storeId);
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('lotto:server-state-newer', { detail: { storeId, reason: 'ignored_uninitialized' } }));
+        emitSyncStatus({ status: 'conflict', storeId, error: okData.message || 'Server state preserved — pulling latest store data' });
+        return { ok: false, offline: false, ignored: true, persistedToDb: false, conflict: true, status: res.status, serverRevision: okData.serverRevision, error: okData.message || 'Server preserved existing state' };
+      }
       if (okData && okData.persistedToDb === false) {
         state.pendingServerSync = true;
         persistSyncFlagsToLocal(state, storeId);
@@ -678,6 +804,12 @@ export async function loadPOSStateFromDB(targetStoreId = null) {
     const res = await fetch(`/api/load-pos-state?storeId=${encodeURIComponent(storeId)}`, { headers, signal: AbortSignal.timeout(4000) });
     if (res.status === 403) {
       await handleStoreAccessForbidden(res);
+      const errData = await res.clone().json().catch(() => null);
+      emitSyncStatus({ status: 'error', storeId, error: errData?.message || 'Store access denied loading state' });
+      return null;
+    }
+    if (res.status === 401) {
+      emitSyncStatus({ status: 'error', storeId, authRequired: true, error: 'Sign-in required to load store state from server' });
       return null;
     }
     if (res.ok) {
@@ -688,9 +820,20 @@ export async function loadPOSStateFromDB(targetStoreId = null) {
           return data.state;
         }
       }
+      return null;
     }
+    const errData = await res.clone().json().catch(() => null);
+    emitSyncStatus({
+      status: res.status >= 500 ? 'pending' : 'error',
+      storeId,
+      error: errData?.message || errData?.error || `Failed to load store state (HTTP ${res.status})`
+    });
   } catch (err) {
-    // Silently continue
+    emitSyncStatus({
+      status: 'pending',
+      storeId,
+      error: err?.message || 'Network error loading store state from server'
+    });
   }
   return null;
 }

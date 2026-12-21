@@ -105,7 +105,19 @@ async function provisionAdmin() {
     created_at: new Date().toISOString()
   });
 
-  fs.writeFileSync(adminStateFile, JSON.stringify(adminState, null, 2), 'utf8');
+  const content = JSON.stringify(adminState, null, 2);
+  const tmpFile = `${adminStateFile}.tmp.${process.pid}.${Date.now()}`;
+  const fd = fs.openSync(tmpFile, 'w');
+  try {
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (fs.existsSync(adminStateFile)) {
+    try { JSON.parse(fs.readFileSync(adminStateFile, 'utf8')); fs.copyFileSync(adminStateFile, `${adminStateFile}.bak`); } catch (_) { }
+  }
+  fs.renameSync(tmpFile, adminStateFile);
 
   // 2. Provision into MySQL if running
   try {

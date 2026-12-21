@@ -143,7 +143,19 @@ async function syncToDatabase(adminUser) {
 
 function saveState(st) {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(ADMIN_STATE_FILE, JSON.stringify(st, null, 2), 'utf8');
+  const content = JSON.stringify(st, null, 2);
+  const tmpFile = `${ADMIN_STATE_FILE}.tmp.${process.pid}.${Date.now()}`;
+  const fd = fs.openSync(tmpFile, 'w');
+  try {
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (fs.existsSync(ADMIN_STATE_FILE)) {
+    try { JSON.parse(fs.readFileSync(ADMIN_STATE_FILE, 'utf8')); fs.copyFileSync(ADMIN_STATE_FILE, `${ADMIN_STATE_FILE}.bak`); } catch (_) { }
+  }
+  fs.renameSync(tmpFile, ADMIN_STATE_FILE);
 }
 
 const args = process.argv.slice(2);

@@ -21,7 +21,8 @@ import {
   getStoresList,
   getStateFirstTicketNumber,
   isCountUpOnly,
-  isSlotCountdownDisplay
+  isSlotCountdownDisplay,
+  getShiftRemovedCount
 } from './data.js';
 import {
   resolveStoreLotteryEngine,
@@ -240,8 +241,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:02 AM — 3:00 PM',
     tickets: 214,
     sales: 1284.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -258,8 +259,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:04 PM — 10:05 PM',
     tickets: 251,
     sales: 1512.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -276,8 +277,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:00 AM — 3:01 PM',
     tickets: 198,
     sales: 1173.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -294,8 +295,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:02 PM — 10:02 PM',
     tickets: 233,
     sales: 1396.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -312,8 +313,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:05 AM — 3:00 PM',
     tickets: 176,
     sales: 1045.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -330,8 +331,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:00 PM — 10:04 PM',
     tickets: 240,
     sales: 1420.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -348,8 +349,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:01 AM — 3:02 PM',
     tickets: 187,
     sales: 1098.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -366,8 +367,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:03 PM — 10:00 PM',
     tickets: 228,
     sales: 1331.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -384,8 +385,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:00 AM — 3:01 PM',
     tickets: 185,
     sales: 1105.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   }
@@ -1057,7 +1058,7 @@ function buildReportFinancialSummary({
       sold: soldOutCount,
       discontinued: returnedCount,
       removed: liveOnly
-        ? (Array.isArray(state?.partialTakeOuts) ? state.partialTakeOuts.length : 0)
+        ? getShiftRemovedCount(state)
         : Number(latestShift?.removedCount ?? 0),
       backInventory: backInv,
       totalInventory: endingCount + backInv,

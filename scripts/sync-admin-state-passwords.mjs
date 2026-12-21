@@ -44,6 +44,18 @@ adminUser.password_hash = ADMIN_HASH;
 adminUser.email = 'amigofoodmart2300@gmail.com';
 adminUser.is_active = 1;
 
-fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+const content = JSON.stringify(data, null, 2);
+const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+const fd = fs.openSync(tmpFile, 'w');
+try {
+  fs.writeFileSync(fd, content, 'utf8');
+  fs.fsyncSync(fd);
+} finally {
+  fs.closeSync(fd);
+}
+if (fs.existsSync(filePath)) {
+  try { JSON.parse(fs.readFileSync(filePath, 'utf8')); fs.copyFileSync(filePath, `${filePath}.bak`); } catch (_) { }
+}
+fs.renameSync(tmpFile, filePath);
 console.log('✓ Successfully synchronized server_data/admin_state.json with verified credentials');
 

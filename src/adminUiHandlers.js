@@ -32,7 +32,9 @@ import {
   fetchLotteryStates,
   saveLotteryState,
   suspendStoreWithReason,
-  reapproveSuspendedStore
+  reapproveSuspendedStore,
+  fetchAdminEmailStatus,
+  sendAdminTestEmail
 } from './adminStoreSync.js';
 import { DEFAULT_FIRST_TICKET_NUMBER } from './scel.js';
 import {
@@ -98,6 +100,7 @@ function syncAdminStoresIntoPosList(adminStores = []) {
         if (s.retailerNumber && existing.retailerNumber !== s.retailerNumber) { existing.retailerNumber = s.retailerNumber; changed = true; }
         if (jur && existing.lotteryJurisdiction !== jur) { existing.lotteryJurisdiction = jur; changed = true; }
         if (s.lotteryState && existing.lotteryState !== s.lotteryState) { existing.lotteryState = s.lotteryState; changed = true; }
+        if (Boolean(existing.isTestStore) !== Boolean(s.isTestStore)) { existing.isTestStore = Boolean(s.isTestStore); changed = true; }
       } else {
         posStores.push({
           id: s.storeId,
@@ -109,7 +112,8 @@ function syncAdminStoresIntoPosList(adminStores = []) {
           totalBoxes: Number(s.totalBoxes) || 65,
           status: s.softwareAccessStatus || s.authorizationStatus || 'ACTIVE',
           lotteryJurisdiction: jur,
-          lotteryState: s.lotteryState || jur || null
+          lotteryState: s.lotteryState || jur || null,
+          isTestStore: Boolean(s.isTestStore)
         });
         changed = true;
       }
@@ -695,7 +699,8 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         requests: 'paneAdminFeedback',
         allocations: 'paneAdminFeedback',
         audit: 'paneAdminAudit',
-        states: 'paneAdminStates'
+        states: 'paneAdminStates',
+        emailStatus: 'paneAdminEmailStatus'
       };
 
       Object.entries(paneMap).forEach(([tabKey, paneId]) => {
@@ -716,6 +721,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
 
       renderActiveAdminPane();
       if (activeAdminTab === 'states') renderLotteryStatesPane();
+      if (activeAdminTab === 'emailStatus') renderAdminEmailStatusPane();
     });
   });
 
@@ -747,13 +753,36 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
     const jurLabel = jurInfo.ok ? `${jurInfo.jurisdiction} · ${jurInfo.bookDigits}-digit` : 'Unconfigured State';
     showToast(`Switched to ${storeRec?.storeName || cleanStoreId} POS (${jurLabel}).`, 'info');
   };
-  // Topbar/sidebar "Switch to Store POS" strictly enters Admin's own store_admin context
+  // Topbar/sidebar "Switch to Store POS" opens a small chooser for Test GA / Test SC sandbox stores
+  const posChooserModal = document.getElementById('adminSwitchPosChooserModal');
   const handleSwitchToPos = () => {
-    const targetStoreId = 'store_admin';
-    switchAdminToStorePos(targetStoreId);
+    sfx.keypad?.();
+    if (posChooserModal) {
+      if (typeof posChooserModal.showModal === 'function') {
+        if (!posChooserModal.open) posChooserModal.showModal();
+      } else {
+        posChooserModal.setAttribute('open', '');
+      }
+      return;
+    }
+    switchAdminToStorePos('store_admin_test_ga');
   };
   document.getElementById('btnAdminSwitchToStore')?.addEventListener('click', handleSwitchToPos);
   document.getElementById('btnAdminTopSwitchPos')?.addEventListener('click', handleSwitchToPos);
+  document.getElementById('btnCloseAdminPosChooser')?.addEventListener('click', () => {
+    if (posChooserModal?.open && typeof posChooserModal.close === 'function') posChooserModal.close();
+    else posChooserModal?.removeAttribute('open');
+  });
+  document.getElementById('btnChooseTestStoreGa')?.addEventListener('click', () => {
+    if (posChooserModal?.open && typeof posChooserModal.close === 'function') posChooserModal.close();
+    else posChooserModal?.removeAttribute('open');
+    switchAdminToStorePos('store_admin_test_ga');
+  });
+  document.getElementById('btnChooseTestStoreSc')?.addEventListener('click', () => {
+    if (posChooserModal?.open && typeof posChooserModal.close === 'function') posChooserModal.close();
+    else posChooserModal?.removeAttribute('open');
+    switchAdminToStorePos('store_admin_test_sc');
+  });
 
   // Return to Store POS button from Ticket Request page
   document.getElementById('btnStoreReturnToPos')?.addEventListener('click', () => {
@@ -1261,7 +1290,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
     document.getElementById('btnAdminLogout')?.addEventListener('click', async () => {
       await adminLogout();
       if (typeof window.signOutUser === 'function') {
-        window.signOutUser();
+        await window.signOutUser();
         return;
       }
       sessionStorage.clear();
@@ -1561,11 +1590,13 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
 
     async function renderActiveAdminPane() {
       if (window.location.hash.startsWith('#admin/')) {
-        const sub = window.location.hash.replace('#admin/', '').trim().toLowerCase();
-        if (['overview', 'applications', 'stores', 'feedback', 'audit', 'states'].includes(sub)) {
-          activeAdminTab = sub;
+        const sub = window.location.hash.replace('#admin/', '').trim();
+        const subLower = sub.toLowerCase();
+        const normalizedSub = subLower === 'emailstatus' || subLower === 'email-status' ? 'emailStatus' : subLower;
+        if (['overview', 'applications', 'stores', 'feedback', 'audit', 'states', 'emailStatus'].includes(normalizedSub)) {
+          activeAdminTab = normalizedSub;
           document.querySelectorAll('#adminDashboardSubnav .admin-subnav-tab').forEach(b => {
-            b.classList.toggle('active', b.dataset.adminTab === sub);
+            b.classList.toggle('active', b.dataset.adminTab === normalizedSub);
           });
         }
       }
@@ -1576,7 +1607,8 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         stores: 'paneAdminStores',
         feedback: 'paneAdminFeedback',
         audit: 'paneAdminAudit',
-        states: 'paneAdminStates'
+        states: 'paneAdminStates',
+        emailStatus: 'paneAdminEmailStatus'
       };
 
       Object.entries(paneMap).forEach(([tabKey, paneId]) => {
@@ -1594,6 +1626,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       else if (activeAdminTab === 'feedback') renderFeedback();
       else if (activeAdminTab === 'audit') renderAudit();
       else if (activeAdminTab === 'states') renderLotteryStatesPane();
+      else if (activeAdminTab === 'emailStatus') renderAdminEmailStatusPane();
     }
 
     function updateAdminBadges() {
@@ -1601,12 +1634,13 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       const pendingApps = st.applications.filter(a => a.status === 'PENDING').length;
       const pendingReqs = st.ticketRequests.filter(r => r.status === 'PENDING').length;
       const pendingFeedback = (st.feedback || []).filter(f => f.status === 'PENDING').length;
+      const clientStoresCount = (st.stores || []).filter(s => !s?.isTestStore && s?.storeId !== 'store_admin_test_ga' && s?.storeId !== 'store_admin_test_sc').length;
 
       const bApps = document.getElementById('adminCountPendingAppsBadge');
       if (bApps) bApps.textContent = String(pendingApps);
 
       const bStores = document.getElementById('adminCountStoresBadge');
-      if (bStores) bStores.textContent = String(st.stores.length);
+      if (bStores) bStores.textContent = String(clientStoresCount);
 
       const bCat = document.getElementById('adminCountCatalogBadge');
       if (bCat) bCat.textContent = String(st.catalog.length);
@@ -2319,7 +2353,12 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       const tbody = document.getElementById('adminStoresTableBody');
       if (!tbody) return;
 
-      tbody.innerHTML = st.stores.map(s => {
+      const isTestStore = (s) => Boolean(s?.isTestStore || s?.storeId === 'store_admin_test_ga' || s?.storeId === 'store_admin_test_sc');
+      const orderedStores = [...(st.stores || [])].sort((a, b) => Number(isTestStore(b)) - Number(isTestStore(a)));
+
+      tbody.innerHTML = orderedStores.map(s => {
+        const testFlag = isTestStore(s);
+        const testBadge = testFlag ? ` <span class="badge-status info" style="font-size:0.68rem; vertical-align:middle;">TEST</span>` : '';
         const subSt = s.subscriptionStatus || 'ACTIVE';
         const docSt = s.documentStatus || 'APPROVED';
         const retSt = s.retailerAuthStatus || 'VALID';
@@ -2338,7 +2377,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
           : `<span class="badge-status pending">Unconfigured</span>
              <div style="font-size:0.72rem; color:#94a3b8; margin-top:3px;">Set GA or SC</div>`;
 
-        const planLabel = s.subscription ? `${s.subscription.planName} ($${s.subscription.amountPaid || 0})` : 'Standard';
+        const planLabel = testFlag ? 'Admin Sandbox' : (s.subscription ? `${s.subscription.planName} ($${s.subscription.amountPaid || 0})` : 'Standard');
         const docsLabel = s.licenseFilesCount ? `${s.licenseFilesCount} file(s)` : '';
         const resubTag = s.resubmissionCount > 0 ? `<div style="font-size:0.7rem; color:#f59e0b; font-weight:700;">Corrected Docs Submitted (${s.resubmissionCount}x)</div>` : '';
         const reasonLine = isSuspended && s.suspensionReason ? `<div style="font-size:0.72rem; color:#ef4444; max-width:200px;">Reason: ${escapeHtml(s.suspensionReason)}</div>` : '';
@@ -2346,7 +2385,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         return `
         <tr>
           <td>
-            <strong style="color:var(--admin-heading-color);">${escapeHtml(s.storeName)}</strong>
+            <strong style="color:var(--admin-heading-color);">${escapeHtml(s.storeName)}</strong>${testBadge}
             <div style="font-family:var(--mono); font-size:0.72rem; color:#94a3b8;">${escapeHtml(s.storeId)} · ${escapeHtml(planLabel)}</div>
           </td>
           <td>${jurCellHtml}</td>
@@ -2718,6 +2757,91 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
           <span class="audit-time">${timeStr}</span>
         </div>
       `;
+      }).join('');
+    }
+
+    let _adminEmailStatusBound = false;
+    async function renderAdminEmailStatusPane() {
+      const summaryEl = document.getElementById('adminEmailConfigSummary');
+      const tbody = document.getElementById('adminEmailOutboxTableBody');
+      const resultEl = document.getElementById('adminSendTestEmailResult');
+      const refreshBtn = document.getElementById('btnAdminEmailStatusRefresh');
+      const testBtn = document.getElementById('btnAdminSendTestEmail');
+      if (summaryEl) summaryEl.textContent = 'Checking email...';
+      if (!_adminEmailStatusBound) {
+        _adminEmailStatusBound = true;
+        refreshBtn?.addEventListener('click', () => { void renderAdminEmailStatusPane(); });
+        testBtn?.addEventListener('click', async () => {
+          if (!testBtn) return;
+          testBtn.disabled = true;
+          const prevLabel = testBtn.textContent;
+          testBtn.textContent = 'Sending...';
+          if (resultEl) {
+            resultEl.style.display = 'block';
+            resultEl.style.background = '#eff6ff';
+            resultEl.style.color = '#1e40af';
+            resultEl.textContent = 'Sending test email...';
+          }
+          const res = await sendAdminTestEmail();
+          testBtn.disabled = false;
+          testBtn.textContent = prevLabel;
+          if (resultEl) {
+            resultEl.style.display = 'block';
+            if (res.ok) {
+              resultEl.style.background = '#ecfdf5';
+              resultEl.style.color = '#065f46';
+              resultEl.textContent = `Test email sent to ${res.recipient || 'admin'}${res.messageId ? ` (ID: ${res.messageId})` : ''}.`;
+            } else if (res.notConfigured) {
+              resultEl.style.background = '#fffbeb';
+              resultEl.style.color = '#92400e';
+              resultEl.textContent = `Email not set up: ${res.error || 'Email provider not configured'}`;
+            } else {
+              const shortErr = String(res.error || res.message || 'Send failed').replace(/\s+/g, ' ').trim().slice(0, 80);
+              resultEl.style.background = '#fef2f2';
+              resultEl.style.color = '#991b1b';
+              resultEl.textContent = `Email failed: ${shortErr}`;
+            }
+          }
+          void renderAdminEmailStatusPane();
+        });
+      }
+      const data = await fetchAdminEmailStatus();
+      if (!data.ok && !data.success) {
+        if (summaryEl) summaryEl.textContent = `Email failed: ${data.message || data.reason || 'Could not load status'}`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#dc2626;">Could not load email outbox.</td></tr>`;
+        return;
+      }
+      if (summaryEl) {
+        summaryEl.textContent = data.configured
+          ? `Provider: ${data.provider || 'brevo'} (configured) · Admin email: ${data.adminEmail || 'not set'}`
+          : `Email not set up (${data.reason || 'missing configuration'}) · Admin email: ${data.adminEmail || 'not set'}`;
+      }
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      if (!tbody) return;
+      if (rows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#94a3b8;">No report emails in outbox yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = rows.map(r => {
+        const st = String(r.status || '').toUpperCase();
+        const badgeCls = st === 'SENT' ? 'approved' : (st === 'FAILED' ? 'rejected' : 'pending');
+        const shortErr = r.last_error ? String(r.last_error).replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+        const statusText = st === 'SENT'
+          ? 'Emailed'
+          : (st === 'FAILED'
+            ? (shortErr ? `Email failed: ${shortErr}` : 'Email failed')
+            : (data.configured ? 'Email queued' : 'Email not set up'));
+        const ts = r.sent_at || r.created_at;
+        const tsText = ts ? new Date(ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '—';
+        return `<tr>
+          <td style="font-family:var(--mono); font-size:0.78rem;">${escapeHtml(r.store_id || '—')}</td>
+          <td style="font-size:0.8rem;">${escapeHtml(r.report_type || '')} <span style="font-family:var(--mono); color:#64748b;">${escapeHtml(r.report_id || '')}</span></td>
+          <td style="font-size:0.8rem;">${escapeHtml(r.recipient || '—')}</td>
+          <td><span class="badge-status ${badgeCls}">${escapeHtml(statusText)}</span></td>
+          <td style="text-align:center;">${Number(r.attempts) || 0}</td>
+          <td style="font-size:0.76rem; color:#dc2626; max-width:220px; word-break:break-word;">${escapeHtml(r.last_error || '—')}</td>
+          <td style="font-size:0.76rem; white-space:nowrap;">${escapeHtml(tsText)}</td>
+        </tr>`;
       }).join('');
     }
 

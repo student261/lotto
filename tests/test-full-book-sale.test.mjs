@@ -489,6 +489,7 @@ async function runTests() {
     );
 
     // 1C: Fast double tap -> still counted ONCE (double-tap protection), then Undo reverses cleanly
+    await sleep(1050);
     await ga.evalJs(`window.processScannedBarcode('14170100011000')`);
     await sleep(200);
     await ga.evalJs(`(() => {
@@ -542,6 +543,7 @@ async function runTests() {
     check(!keepSafeAddStock.detailsOpen && keepSafeAddStock.inStockHas22 && keepSafeAddStock.slotsUsed === 0, 'GA "Add to In-Stock" on #setTicketDetailsModal still saves to Safe without assigning a box', JSON.stringify(keepSafeAddStock));
 
     // Confirm 0100011 one-tap "Not in box" full book sale for final report verification (box = null, 300/$300)
+    await sleep(1050);
     await ga.evalJs(`window.processScannedBarcode('14170100011000')`);
     await sleep(200);
     await ga.evalJs(`document.getElementById('btnSetBoxFullBookSale')?.click()`);

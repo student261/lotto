@@ -403,10 +403,13 @@ async function runLiveScannerAndWorkflowTraining() {
     await new Promise(r => { ws.onopen = r; });
     await send('Runtime.enable');
 
-    for (let i = 0; i < 30; i++) {
-      if (await evalJs(`Boolean(document.getElementById('signin-identifier'))`).catch(() => false)) break;
-      await sleep(250);
+    let signInReady = false;
+    for (let i = 0; i < 100; i++) {
+      signInReady = await evalJs(`Boolean(document.getElementById('signin-identifier'))`).catch(() => false);
+      if (signInReady) break;
+      await sleep(200);
     }
+    assert.equal(signInReady, true, '/signin form mounted');
     await evalJs(`(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const u = document.getElementById('signin-identifier');

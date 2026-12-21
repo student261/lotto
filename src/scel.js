@@ -16,6 +16,36 @@ export const SC_CSV_ADDED_NUMBERS = new Set([
   '1669', '1672', '1680', '1681', '1692', '1694', '1700', '1716', '1722'
 ]);
 
+// Single place to add confirmed pack sizes for the 25 null-packSize SC games once verified
+// from physical ticket (RRR) brackets. Keep null until owner confirms each real pack size.
+export const SC_PENDING_PACK_SIZES = Object.freeze({
+  '1578': null, // Giant Jumbo Bucks ($5)
+  '1613': null, // Hit $100 ($2)
+  '1626': null, // Jumbo Bucks ($2)
+  '1646': null, // Match 2 Win ($1)
+  '1648': null, // Epic Riches ($10)
+  '1658': null, // Mighty Jumbo Bucks ($10)
+  '1660': null, // $100, $200 or $300! ($10)
+  '1665': null, // 200X ($20)
+  '1666': null, // Junior Jumbo Bucks ($1)
+  '1667': null, // 3 Times Lucky ($1)
+  '1668': null, // Star Power ($5)
+  '1669': null, // Winning Spree ($10)
+  '1672': null, // Treasure Hunt ($3)
+  '1676': null, // Cash Lines ($3)
+  '1677': null, // Aces High ($1)
+  '1680': null, // Tenfold Lucky ($10)
+  '1681': null, // Lady Jumbo Bucks Crossword ($3)
+  '1683': null, // Magnificent Jumbo Bucks ($20)
+  '1688': null, // THE PRICE IS RIGHT™ ($5)
+  '1691': null, // Big Match Bonus ($10)
+  '1692': null, // Ultimate Millions ($20)
+  '1694': null, // High Voltage ($5)
+  '1700': null, // Hit $500 ($10)
+  '1716': null, // Power Spot Bingo ($3)
+  '1722': null  // Lady Jumbo Bucks Crossword ($3)
+});
+
 export const SCEL_GAMES = [
   // Updated from data/SC_Games_with_Prices.csv (56 games: 39 Official SCEL, 17 scratchsmarter.com)
   // Plus 11 older SCEL games kept for existing packs. Note: 18 newly added CSV games and 7 repriced
@@ -119,6 +149,10 @@ export function findScelGame(gameNumber, { includeCsvAdded = true } = {}) {
   const cleanNum = str.replace(/^scel_|^sc_?/, '');
   const found = SCEL_GAMES.find(g => g.gameNumber === str || g.barcodePrefix === str || g.id === str || g.gameNumber === cleanNum || g.barcodePrefix === cleanNum) || null;
   if (found && !includeCsvAdded && SC_CSV_ADDED_NUMBERS.has(found.gameNumber)) return null;
+  if (found && found.packSize == null && Number(SC_PENDING_PACK_SIZES[found.gameNumber]) > 0) {
+    const confirmedSize = Number(SC_PENDING_PACK_SIZES[found.gameNumber]);
+    return { ...found, packSize: confirmedSize, bookValue: found.price * confirmedSize };
+  }
   return found;
 }
 

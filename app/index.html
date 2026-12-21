@@ -1139,6 +1139,11 @@
       font-weight: 700 !important;
     }
 
+    .badge-status-queued {
+      color: #92400e !important;
+      font-weight: 700 !important;
+    }
+
     .btn-email-retry {
       background: #fee2e2 !important;
       color: #dc2626 !important;
@@ -1801,6 +1806,14 @@
           <span id="posRetailerAuthBannerText">Lottery ticket sales are locked until Admin verifies Official Retailer Auth as VALID.</span>
         </div>
 
+        <div id="adminReadOnlyBanner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px 0; padding: 10px 14px; border-radius: 10px; background: #fef2f2; border: 1px solid #ef4444; color: #991b1b; font-size: 0.88rem; font-weight: 700;">
+          <span id="adminReadOnlyBannerText">REAL CLIENT STORE: view only</span>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button type="button" id="btnAdminEnableEdit" style="background:#dc2626; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:0.8rem; font-weight:700; cursor:pointer;">Enable editing</button>
+            <button type="button" id="btnAdminLockEditNow" style="display:none; background:#334155; color:#fff; border:none; border-radius:8px; padding:6px 12px; font-size:0.8rem; font-weight:700; cursor:pointer;">Lock now</button>
+          </div>
+        </div>
+
         <!-- DASHBOARD CONTROL PANEL: 2-Row Left Column + LAST SCAN Card on Right -->
         <div class="dashboard-control-panel">
           <div class="control-left-column">
@@ -2063,21 +2076,16 @@
                 Oct 20 &middot; Shift 13 Report 4.pdf</strong>
             </div>
             <div class="shift-rep-toolbar-right">
-              <div class="shift-rep-email-badge">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <rect width="20" height="16" x="2" y="4" rx="2" />
-                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                </svg>
-                <span id="shiftRepEmail1">mark@amigofoodmart.com</span>
-                <span class="badge-status-sent">Sent</span>
-              </div>
-              <div class="shift-rep-email-badge">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <rect width="20" height="16" x="2" y="4" rx="2" />
-                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                </svg>
-                <span id="shiftRepEmail2">account@amigofoodmart.com</span>
-                <span class="badge-status-sent">Sent</span>
+              <div id="shiftRepEmailBadges" class="shift-rep-email-badges" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div class="shift-rep-email-badge">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect width="20" height="16" x="2" y="4" rx="2" />
+                    <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                  </svg>
+                  <span id="shiftRepEmail1">Report email</span>
+                  <span id="shiftRepEmailStatus" class="badge-status-queued">—</span>
+                  <button type="button" class="btn-email-retry" id="btnShiftRepRetryEmail" style="display:none;">Retry</button>
+                </div>
               </div>
               <button type="button" class="btn-shift-rep-tool" id="btnShiftRepCorrect" title="Edit / Correct Report" style="background: #fef3c7 !important; color: #92400e !important; border-color: #f59e0b !important;">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -2540,7 +2548,7 @@
             <div class="sc-card-row">
               <span class="sc-row-lbl" id="scCardEmailLabel">Email to store manager</span>
               <div class="sc-row-val">
-                <span class="sc-badge-sent">Sent</span>
+                <span class="sc-badge-queued" id="scCardEmailStatus">—</span>
               </div>
             </div>
             <div class="sc-card-row">
@@ -3499,6 +3507,10 @@
                 <span>Removed</span>
                 <span class="inv-seg-count" id="invSegCountRemoved">1</span>
               </button>
+              <button type="button" class="inv-seg-tab" data-tab="archived" id="invTabArchived">
+                <span>Archived</span>
+                <span class="inv-seg-count" id="invSegCountArchived">0</span>
+              </button>
               <button type="button" class="inv-seg-tab" data-tab="all" id="invTabAll">
                 <span>All</span>
                 <span class="inv-seg-count" id="invSegCountAll">27</span>
@@ -3919,7 +3931,7 @@
                     placeholder="name@example.com">
                   <button type="button" class="btn-add-report-email" id="btnAddReportEmail">Add</button>
                 </div>
-                <span class="settings-field-caption">Every closed shift report is emailed here as a PDF.</span>
+                <span class="settings-field-caption">Every closed shift report is emailed here.</span>
               </div>
 
               <!-- Add New Store Card -->
@@ -4410,6 +4422,11 @@
           <span class="nav-label">States &amp; Formats</span>
         </button>
 
+        <button type="button" class="admin-subnav-tab" data-admin-tab="emailStatus">
+          <span class="nav-icon">✉️</span>
+          <span class="nav-label">Email status</span>
+        </button>
+
         <div class="admin-nav-section-label">Support &amp; Feedback</div>
         <button type="button" class="admin-subnav-tab" data-admin-tab="feedback">
           <span class="nav-icon">💬</span>
@@ -4717,6 +4734,40 @@
           </div>
         </div>
 
+        <div class="admin-tab-pane" id="paneAdminEmailStatus" style="display: none;">
+          <div class="admin-card-surface">
+            <div class="admin-card-header" style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;">
+              <div>
+                <h2>Email status &amp; Outbox (Last 50)</h2>
+                <p id="adminEmailConfigSummary" style="margin: 4px 0 0; color: #94a3b8; font-size: 0.84rem;">Checking email...</p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <button type="button" id="btnAdminEmailStatusRefresh" class="btn-action-sm btn-secondary">Refresh</button>
+                <button type="button" id="btnAdminSendTestEmail" class="btn-action-sm btn-info">Send test email</button>
+              </div>
+            </div>
+            <div id="adminSendTestEmailResult" style="display:none; margin: 0 0 12px 0; padding: 10px 12px; border-radius: 8px; font-size: 0.84rem; font-weight: 600;"></div>
+            <div style="overflow-x:auto;">
+              <table class="admin-data-table" style="width:100%; border-collapse:collapse;">
+                <thead>
+                  <tr>
+                    <th>Store</th>
+                    <th>Report</th>
+                    <th>Recipient</th>
+                    <th>Status</th>
+                    <th>Attempts</th>
+                    <th>Last Error</th>
+                    <th>Time</th>
+                  </tr>
+                </thead>
+                <tbody id="adminEmailOutboxTableBody">
+                  <tr><td colspan="7" style="text-align:center; padding:24px; color:#94a3b8;">Checking email...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <div class="admin-tab-pane" id="paneAdminAudit" style="display: none;">
           <div class="admin-card-surface">
             <div class="admin-card-header">
@@ -4736,6 +4787,38 @@
   </div>
 
   <!-- Admin Action Modals -->
+  <dialog id="adminSwitchPosChooserModal" class="admin-modal" style="max-width:420px; width:92%;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <h3 style="margin:0; font-size:1.1rem;">Switch to Test Store POS</h3>
+      <button type="button" id="btnCloseAdminPosChooser" class="btn-action-sm btn-secondary" aria-label="Close">×</button>
+    </div>
+    <p style="margin:0 0 14px; font-size:0.84rem; color:#94a3b8;">Choose a sandbox test store. Real client stores stay view-only from Store Management.</p>
+    <div style="display:grid; gap:10px;">
+      <button type="button" id="btnChooseTestStoreGa" class="btn-action-sm btn-approve" style="padding:12px; text-align:left; font-size:0.9rem;">
+        <strong>Test GA store</strong><br><span style="font-size:0.78rem; opacity:0.85;">Admin Test Store (GA) · 7-digit book</span>
+      </button>
+      <button type="button" id="btnChooseTestStoreSc" class="btn-action-sm btn-info" style="padding:12px; text-align:left; font-size:0.9rem;">
+        <strong>Test SC store</strong><br><span style="font-size:0.78rem; opacity:0.85;">Admin Test Store (SC) · 6-digit pack</span>
+      </button>
+    </div>
+  </dialog>
+
+  <dialog id="adminUnlockEditModal" class="admin-modal" style="max-width:460px; width:92%;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <h3 style="margin:0; font-size:1.1rem; color:#dc2626;">Enable editing on real client store</h3>
+      <button type="button" id="btnCloseAdminUnlockEdit" class="btn-action-sm btn-secondary" aria-label="Close">×</button>
+    </div>
+    <p style="margin:0 0 10px; font-size:0.84rem; color:#64748b;">
+      This unlocks edits for <strong>30 minutes</strong>. Every unlock and change is recorded in the audit log.
+    </p>
+    <label class="admin-form-label" for="inputConfirmUnlockStoreName">Type exact store name: <strong id="labelConfirmUnlockStoreName"></strong></label>
+    <input type="text" id="inputConfirmUnlockStoreName" class="admin-form-input" autocomplete="off" placeholder="Type store name to confirm..." style="width:100%; margin:6px 0 8px;">
+    <div id="adminUnlockEditError" style="display:none; color:#dc2626; font-size:0.82rem; font-weight:600; margin-bottom:8px;"></div>
+    <div style="display:flex; justify-content:flex-end; gap:8px;">
+      <button type="button" id="btnCancelAdminUnlockEdit" class="btn-action-sm btn-secondary">Cancel</button>
+      <button type="button" id="btnConfirmAdminUnlockEdit" class="btn-action-sm btn-suspend">Unlock for 30 min</button>
+    </div>
+  </dialog>
   <!-- Modal: Review Store Feedback & Issue Report -->
   <dialog id="adminReviewFeedbackModal" class="admin-modal">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -7276,6 +7359,11 @@
     <div style="padding: 20px; text-align: center;">
       <div id="largeJumpConfirmTitle" style="font-weight: 800; font-size: 1.02rem; color: #0f172a; margin-bottom: 8px;"></div>
       <p id="largeJumpConfirmMsg" style="color: #334155; font-weight: 600; font-size: 0.94rem; margin-bottom: 18px;"></p>
+      <div id="largeJumpReasonWrap" style="display: none; text-align: left; margin: 0 0 16px 0;">
+        <label for="largeJumpReasonInput" style="display: block; font-size: 0.82rem; font-weight: 700; color: #334155; margin-bottom: 6px;">Owner / Manager override reason (required)</label>
+        <textarea id="largeJumpReasonInput" rows="2" placeholder="Explain why this shift should proceed..." style="width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.88rem;"></textarea>
+        <div id="largeJumpReasonError" style="display: none; color: #dc2626; font-size: 0.8rem; font-weight: 700; margin-top: 4px;"></div>
+      </div>
       <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;">
         <button type="button" class="btn btn-primary" id="btnConfirmLargeJump" style="font-weight: 700;">Yes, confirm</button>
         <button type="button" class="btn btn-secondary" id="btnCancelLargeJump" style="font-weight: 700;">Cancel</button>
@@ -9264,7 +9352,8 @@
               <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
             </svg>
             <span id="modalShiftRepEmail">Store report email</span>
-            <span class="badge-status-sent">Sent</span>
+            <span id="modalShiftRepEmailStatus" class="badge-status-queued">—</span>
+            <button type="button" class="btn-email-retry" id="btnModalShiftRepRetryEmail" style="display:none;">Retry</button>
           </div>
           <button type="button" class="btn-shift-rep-tool" id="btnModalShiftRepCorrect" title="Edit / Correct Report" style="background: #fef3c7 !important; color: #92400e !important; border-color: #f59e0b !important;">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">

@@ -1059,10 +1059,13 @@ async function runBrowserAndServerSuite() {
       localStorage.removeItem('lotto_session_user');
     })()`);
     await send('Page.navigate', { url: `${BASE_URL}/signin` });
-    for (let i = 0; i < 40; i++) {
-      if (await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false)) break;
+    let signInReadyCash = false;
+    for (let i = 0; i < 100; i++) {
+      signInReadyCash = await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (signInReadyCash) break;
       await sleep(200);
     }
+    assert.equal(signInReadyCash, true, '/signin form mounted');
     await evalJs(`(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const uEl = document.getElementById('signin-identifier');
@@ -1166,10 +1169,13 @@ async function runBrowserAndServerSuite() {
     // Wait: sign in back as Owner on browser to test real End Day / Start New Day carry-forward (Q5 E2E)
     await evalJs(`(() => { sessionStorage.clear(); localStorage.removeItem('lotto_store_token'); localStorage.removeItem('lotto_session_user'); })()`);
     await send('Page.navigate', { url: `${BASE_URL}/signin` });
-    for (let i = 0; i < 40; i++) {
-      if (await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false)) break;
+    let signInReadyOwner = false;
+    for (let i = 0; i < 100; i++) {
+      signInReadyOwner = await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (signInReadyOwner) break;
       await sleep(200);
     }
+    assert.equal(signInReadyOwner, true, '/signin form mounted');
     await evalJs(`(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const uEl = document.getElementById('signin-identifier');
@@ -1285,10 +1291,13 @@ async function runBrowserAndServerSuite() {
 
     await evalJs(`(() => { sessionStorage.clear(); localStorage.clear(); })()`);
     await send('Page.navigate', { url: `${BASE_URL}/signin` });
-    for (let i = 0; i < 40; i++) {
-      if (await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false)) break;
+    let signInReadyFl = false;
+    for (let i = 0; i < 100; i++) {
+      signInReadyFl = await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (signInReadyFl) break;
       await sleep(200);
     }
+    assert.equal(signInReadyFl, true, '/signin form mounted');
     await evalJs(`(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const uEl = document.getElementById('signin-identifier');
@@ -1399,10 +1408,13 @@ async function runBrowserAndServerSuite() {
 
     await evalJs(`(() => { sessionStorage.clear(); localStorage.clear(); })()`);
     await send('Page.navigate', { url: `${BASE_URL}/signin` });
-    for (let i = 0; i < 40; i++) {
-      if (await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false)) break;
+    let signInReadyClr = false;
+    for (let i = 0; i < 100; i++) {
+      signInReadyClr = await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (signInReadyClr) break;
       await sleep(200);
     }
+    assert.equal(signInReadyClr, true, '/signin form mounted');
     await evalJs(`(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const uEl = document.getElementById('signin-identifier');
@@ -1869,10 +1881,13 @@ async function runBrowserAndServerSuite() {
 
     await evalJs(`(() => { sessionStorage.clear(); localStorage.clear(); })()`);
     await send('Page.navigate', { url: `${BASE_URL}/signin` });
-    for (let i = 0; i < 40; i++) {
-      if (await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false)) break;
+    let signInReadySc = false;
+    for (let i = 0; i < 100; i++) {
+      signInReadySc = await evalJs(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (signInReadySc) break;
       await sleep(200);
     }
+    assert.equal(signInReadySc, true, '/signin form mounted');
     await evalJs(`(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const u = document.getElementById('signin-identifier');
@@ -2655,11 +2670,13 @@ async function runBrowserAndServerSuite() {
 
     // Cashier cannot see #drModalCorrectBtn and server rejects 403 on correction tampering
     await evalJs(`if (typeof window.signOutUser === 'function') window.signOutUser();`);
-    for (let i = 0; i < 30; i++) {
-      const atSignIn = await evalJs(`location.pathname === '/signin' && Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
-      if (atSignIn) break;
+    let signInReady16Cash = false;
+    for (let i = 0; i < 100; i++) {
+      signInReady16Cash = await evalJs(`location.pathname === '/signin' && Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`).catch(() => false);
+      if (signInReady16Cash) break;
       await sleep(200);
     }
+    assert.equal(signInReady16Cash, true, '/signin form mounted');
     await evalJs(`(() => {
       const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const u = document.getElementById('signin-identifier');

@@ -717,6 +717,61 @@ CREATE TABLE IF NOT EXISTS `platform_state_kv` (
   `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- -------------------------------------------------------
+-- 28. PERSISTENT REPORT EMAIL OUTBOX (BREVO / MAILER)
+-- -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `report_email_outbox` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `store_id` VARCHAR(60) NOT NULL,
+  `report_type` ENUM('SHIFT', 'DAY') NOT NULL,
+  `report_id` VARCHAR(120) NOT NULL,
+  `version` INT NOT NULL DEFAULT 1,
+  `recipient` VARCHAR(190) NOT NULL,
+  `subject` VARCHAR(255) NOT NULL,
+  `html_body` MEDIUMTEXT NOT NULL,
+  `status` ENUM('QUEUED', 'SENT', 'FAILED') NOT NULL DEFAULT 'QUEUED',
+  `attempts` INT NOT NULL DEFAULT 0,
+  `next_attempt_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `last_error` TEXT NULL,
+  `brevo_message_id` VARCHAR(190) NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `sent_at` TIMESTAMP NULL,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_outbox_dedupe` (`store_id`, `report_type`, `report_id`, `recipient`, `version`),
+  INDEX `idx_outbox_due` (`status`, `next_attempt_at`),
+  INDEX `idx_outbox_store` (`store_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- -------------------------------------------------------
+-- 29. NIGHTLY INTEGRITY CHECK ISSUES (READ-ONLY AUDITOR)
+-- -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `integrity_issues` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `issue_key` VARCHAR(190) NOT NULL,
+  `store_id` VARCHAR(60) NOT NULL,
+  `store_name` VARCHAR(120) NULL,
+  `issue_type` ENUM(
+    'OPEN_LOWER_THAN_PREV_CLOSE',
+    'PACK_REAPPEARED_AFTER_CLOSED',
+    'REPORT_TOTAL_MISMATCH',
+    'CLOSING_COUNT_MISMATCH'
+  ) NOT NULL,
+  `shift_id` VARCHAR(120) NULL,
+  `shift_number` INT NULL,
+  `shift_date` VARCHAR(40) NULL,
+  `box_number` INT NULL,
+  `pack_number` VARCHAR(60) NULL,
+  `game_name` VARCHAR(120) NULL,
+  `expected_value` VARCHAR(80) NULL,
+  `actual_value` VARCHAR(80) NULL,
+  `estimated_diff_dollars` DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  `message` VARCHAR(500) NOT NULL,
+  `detected_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_integrity_issue_key` (`issue_key`),
+  INDEX `idx_integrity_store_date` (`store_id`, `detected_at`),
+  INDEX `idx_integrity_type` (`issue_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 
 
 

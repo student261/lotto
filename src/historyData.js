@@ -13,7 +13,8 @@ import {
   isBoxEmpty,
   getDispenserBoxCounts,
   isPackNumberMatch,
-  isStrictPackCollision
+  isStrictPackCollision,
+  getShiftRemovedCount
 } from './data.js';
 import { resolveStoreLotteryEngine, matchStoreLotteryPack, deduplicateSoldOutRecords, isTrueSoldOutRecord, isSameSoldOutPackForBoxReport } from './lotteryEngine.js';
 
@@ -202,8 +203,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:02 AM — 3:00 PM',
     tickets: 214,
     sales: 1284.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -220,8 +221,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:04 PM — 10:05 PM',
     tickets: 251,
     sales: 1512.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -238,8 +239,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:00 AM — 3:01 PM',
     tickets: 198,
     sales: 1173.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -256,8 +257,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:02 PM — 10:02 PM',
     tickets: 233,
     sales: 1396.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -274,8 +275,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:05 AM — 3:00 PM',
     tickets: 176,
     sales: 1045.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -292,8 +293,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:00 PM — 10:04 PM',
     tickets: 240,
     sales: 1420.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -310,8 +311,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:01 AM — 3:02 PM',
     tickets: 187,
     sales: 1098.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -328,8 +329,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '3:03 PM — 10:00 PM',
     tickets: 228,
     sales: 1331.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   },
@@ -346,8 +347,8 @@ export const REFERENCE_CLOSED_SHIFTS = [
     openClose: '7:00 AM — 3:01 PM',
     tickets: 185,
     sales: 1105.00,
-    email: 'Sent',
-    emailStatus: 'sent',
+    email: '—',
+    emailStatus: 'none',
     version: 'Final v1',
     versionBadge: 'final'
   }
@@ -463,7 +464,7 @@ function buildCurrentClosedShiftRecord(state) {
       ? Number(state.shiftOpeningActiveCount)
       : slots.filter(s => (isBoxActive(s) || (isBoxSoldOut(s) && !s.carriedOverSoldOut)) && !s.activatedThisShift).length,
     inStockSafeCount: Array.isArray(state.inStockInventory) ? state.inStockInventory.length : 0,
-    removedCount: Array.isArray(state.partialTakeOuts) ? state.partialTakeOuts.length : 0,
+    removedCount: getShiftRemovedCount(state),
     emptySlotsCount: getDispenserBoxCounts(state, state.storeId, state.storesList || []).empty,
     slotsSnapshot: JSON.parse(JSON.stringify(slots.map(s => (isBoxSoldOut(s) && !s.carriedOverSoldOut) ? { ...s, ticketsSold: calculateReportSlotSoldTickets(s, { ...eng, jurisdiction: jur, storeId: state.storeId }) } : s))),
     soldOutSnapshot: JSON.parse(JSON.stringify(dedupedSoldOut.map(so => ({ ...so, ticketsSold: calculateSoldOutRecordTickets(so, { ...eng, jurisdiction: jur, storeId: state.storeId }), salesAmount: calculateSoldOutRecordSalesAmount(so, { ...eng, jurisdiction: jur, storeId: state.storeId }) })))),
@@ -536,8 +537,12 @@ export function getHistoryScreenData(state) {
       openClose: h.openClose || `${startStr} — ${closeStr}`,
       tickets,
       sales,
-      email: h.emailStatus === 'pending' ? 'Pending' : 'Sent',
-      emailStatus: h.emailStatus || 'sent',
+      email: h.emailStatus === 'sent'
+        ? 'Emailed'
+        : (h.emailStatus === 'failed'
+          ? 'Email failed - Retry'
+          : (h.emailStatus === 'not_configured' ? 'Email not set up' : (h.emailStatus === 'queued' ? 'Email queued' : '—'))),
+      emailStatus: h.emailStatus || 'none',
       version: h.version || 'Final v1',
       versionBadge: h.versionBadge || 'final',
       slotsSnapshot: Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : null,

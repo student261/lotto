@@ -148,7 +148,7 @@ async function run() {
       try {
         const r = await fetch(`http://127.0.0.1:${noStripePort}/api/subscription/plans`);
         if (r.ok) { noStripeUp = true; break; }
-      } catch (_) {}
+      } catch (_) { }
       await sleep(200);
     }
     assert(noStripeUp, 'Isolated no-Stripe check server booted');
@@ -161,8 +161,8 @@ async function run() {
       'Isolated server fails closed with 503 PAYMENT_GATEWAY_NOT_CONFIGURED when Stripe keys are absent'
     );
   } finally {
-    try { noStripeProc.kill(); } catch (_) {}
-    try { rmSync(noStripeDataDir, { recursive: true, force: true }); } catch (_) {}
+    try { noStripeProc.kill(); } catch (_) { }
+    try { rmSync(noStripeDataDir, { recursive: true, force: true }); } catch (_) { }
   }
 
   const tmpDataDir = mkdtempSync(join(tmpdir(), 'lotto-sub-e2e-data-'));
@@ -600,11 +600,13 @@ async function run() {
     await evalCode(`document.getElementById('closeAdminStoreCtrlModalBtn')?.click();`);
 
     await evalCode(`if (typeof signOutUser === 'function') signOutUser();`);
-    for (let i = 0; i < 30; i++) {
-      const backAtSignIn = await evalCode(`location.pathname === '/signin' && Boolean(document.getElementById('signin-identifier'))`).catch(() => false);
-      if (backAtSignIn) break;
+    let signInReady = false;
+    for (let i = 0; i < 100; i++) {
+      signInReady = await evalCode(`location.pathname === '/signin' && Boolean(document.getElementById('signin-identifier'))`).catch(() => false);
+      if (signInReady) break;
       await sleep(200);
     }
+    assert.equal(signInReady, true, '/signin form mounted');
     await evalCode(`(() => {
       try { localStorage.removeItem('lotto_track_pos_data_v3_' + ${JSON.stringify(storeId)}); } catch (_) {}
       const setVal = (el, val) => {

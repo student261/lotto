@@ -1,5 +1,5 @@
 // State Management & Lottery POS Data Model
-import { syncPOSStateToDB, clearPOSStateOnDB, getDeviceId } from './dbSync.js';
+import { syncPOSStateToDB, clearPOSStateOnDB, getDeviceId, emitSyncStatus } from './dbSync.js';
 
 const STORAGE_KEY = 'lotto_track_pos_data_v3';
 
@@ -2957,6 +2957,21 @@ export function loadState(targetStoreId = null) {
         parsed.slots.forEach(s => {
           if (!s) return;
           if (s.status === 'EMPTY' || (!s.packNumber && !s.needsActivation && s.status !== 'PENDING_ACTIVATION')) {
+            const hadMetadata = Boolean(s.gameName || s.gameId || s.price || Number(s.ticketsSold) > 0 || Number(s.currentTicket) > 0);
+            if (hadMetadata) {
+              const quarantinedEntry = {
+                id: `qslot_${Date.now()}_${s.boxNumber}_${Math.random().toString(36).slice(2, 6)}`,
+                action: 'QUARANTINED_SLOT_MISSING_PACK',
+                boxNumber: s.boxNumber,
+                timestamp: new Date().toISOString(),
+                reason: 'Slot loaded without packNumber; metadata preserved before clearing',
+                snapshot: { ...s }
+              };
+              if (!Array.isArray(parsed.quarantinedSlots)) parsed.quarantinedSlots = [];
+              parsed.quarantinedSlots.unshift(quarantinedEntry);
+              if (!Array.isArray(parsed.auditTrail)) parsed.auditTrail = [];
+              parsed.auditTrail.unshift(quarantinedEntry);
+            }
             s.status = 'EMPTY';
             s.packNumber = null;
             s.basePackNumber = null;
@@ -3275,11 +3290,8 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
   }
   merged.shiftHistory = Array.from(histMap.values()).sort((a, b) => new Date(a?.endedAt || a?.startedAt || 0) - new Date(b?.endedAt || b?.startedAt || 0));
 
-  // Preserve same-shift soldOutThisShift entries across reloads so sold-out packs replaced before sync completes are not lost.
-  const localShiftNum = Number(localState?.shiftNumber ?? 0);
-  const serverShiftNum = Number(serverState?.shiftNumber ?? 0);
-  const sameShiftWindow = (localShiftNum === serverShiftNum) &&
-    (!localState?.shiftStartedAt || !serverState?.shiftStartedAt || localState.shiftStartedAt === serverState.shiftStartedAt);
+  // Preserve same-shift soldOutThisShift entries across reloads (never compare by shiftNumber).
+  const sameShiftWindow = compareShiftRecency(localState, serverState) === 0;
   if (sameShiftWindow && Array.isArray(localState?.soldOutThisShift) && localState.soldOutThisShift.length > 0) {
     const soMap = new Map();
     const soKey = (so) => {
@@ -3287,11 +3299,14 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
       const pk = String(so.basePackNumber || so.packNumber || '').replace(/\D/g, '') || String(so.gameName || '');
       return `${Number(so.boxNumber || 0)}|${pk}|${Boolean(so.isReturned)}|${Boolean(so.isPartialTakeOut)}|${Boolean(so.isFullBookSale)}|${Number(so.startTicket ?? 0)}|${Number(so.closeTicket ?? so.currentTicket ?? 0)}`;
     };
+    const effShift = { shiftId: serverState?.shiftId || localState?.shiftId || null, shiftStartedAt: serverState?.shiftStartedAt || localState?.shiftStartedAt || null };
     for (const so of (Array.isArray(serverState?.soldOutThisShift) ? serverState.soldOutThisShift : [])) {
+      if (!isEntryInShiftWindow(so, effShift, null, { allowLegacyUnstamped: true })) continue;
       const k = soKey(so);
       if (k) soMap.set(k, so);
     }
     for (const so of localState.soldOutThisShift) {
+      if (!isEntryInShiftWindow(so, effShift, null, { allowLegacyUnstamped: true })) continue;
       const k = soKey(so);
       if (!k) continue;
       const prev = soMap.get(k);
@@ -3360,6 +3375,39 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
   if (Array.isArray(merged.dayReportCorrections) && merged.dayReportCorrections.length > 0 && !merged.dayReportCorrection) {
     merged.dayReportCorrection = merged.dayReportCorrections[merged.dayReportCorrections.length - 1];
   }
+  // Preserve unsynced local inventory/take-outs/pending tickets when server revision is higher
+  if (localState?.pendingServerSync) {
+    const locJur = merged.lotteryJurisdiction || serverState?.lotteryJurisdiction || localState?.lotteryJurisdiction || null;
+    const isOccupiedSlot = (s) => Boolean(s && s.packNumber && s.packNumber !== '---' && s.status !== 'EMPTY');
+    const matchesAny = (list, item) => Array.isArray(list) && list.some(x => x && x.packNumber && isStrictPackCollision(x, item, merged.customGames || [], x.jurisdiction || item.jurisdiction || locJur));
+    const mergeInvList = (listKey) => {
+      const srvList = Array.isArray(serverState?.[listKey]) ? [...serverState[listKey]] : [];
+      const locList = Array.isArray(localState?.[listKey]) ? localState[listKey] : [];
+      for (const li of locList) {
+        if (!li || !li.packNumber) continue;
+        if (matchesAny(srvList, li)) continue;
+        if (matchesAny((merged.slots || []).filter(isOccupiedSlot), li)) continue;
+        if (matchesAny(merged.soldOutThisShift, li)) continue;
+        if (listKey === 'inStockInventory' && matchesAny(merged.partialTakeOuts, li)) continue;
+        srvList.push(li);
+      }
+      if (srvList.length > 0 || Array.isArray(serverState?.[listKey])) merged[listKey] = srvList;
+    };
+    mergeInvList('inStockInventory');
+    mergeInvList('inventory');
+    mergeInvList('partialTakeOuts');
+    if (Array.isArray(localState?.pendingTickets) && localState.pendingTickets.length > 0) {
+      const ptList = Array.isArray(serverState?.pendingTickets) ? [...serverState.pendingTickets] : [];
+      const ptKeys = new Set(ptList.map(pt => pt?.barcode).filter(Boolean));
+      for (const lpt of localState.pendingTickets) {
+        if (lpt?.barcode && !ptKeys.has(lpt.barcode)) {
+          ptList.push(lpt);
+          ptKeys.add(lpt.barcode);
+        }
+      }
+      merged.pendingTickets = ptList;
+    }
+  }
   return merged;
 }
 
@@ -3367,20 +3415,377 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
  * Conflict reconciliation for 409 STALE_STATE: preserves newer server progress AND
  * unsent local sales, box changes, inventory changes, partial take-outs, and corrections.
  */
+export function parseFullDateMs(val) {
+  if (!val) return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val > 1e11 ? val : 0;
+  if (typeof val !== 'string') return 0;
+  const str = val.trim();
+  if (!/\d{4}-\d{2}-\d{2}|[A-Za-z]{3,}\s+\d{1,2},?\s+\d{4}|\d{1,2}\/\d{1,2}\/\d{2,4}/.test(str)) return 0;
+  const ms = Date.parse(str);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function generateShiftId(storeId = 'store', startedAtIso = null) {
+  const cleanSid = String(storeId || 'store').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'store';
+  const ts = parseFullDateMs(startedAtIso) || Date.now();
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `sh_${cleanSid}_${ts}_${rand}`;
+}
+
+export function getShiftWindowMs(st) {
+  if (!st || typeof st !== 'object') return 0;
+  const startMs = parseFullDateMs(st.shiftStartedAt);
+  if (startMs > 0) return startMs;
+  const endMs = parseFullDateMs(st.shiftEndedAt);
+  if (endMs > 0) return endMs;
+  const hist = Array.isArray(st.shiftHistory) ? st.shiftHistory : [];
+  let maxHistMs = 0;
+  for (const h of hist) {
+    const ms = Math.max(parseFullDateMs(h?.endedAt), parseFullDateMs(h?.startedAt));
+    if (ms > maxHistMs) maxHistMs = ms;
+  }
+  return maxHistMs;
+}
+
+// Compares two states' shift windows strictly by shiftId / shiftStartedAt / shiftHistory (NEVER shiftNumber).
+// Returns 1 if a is strictly newer, -1 if a is strictly older, 0 if same shift window.
+export function compareShiftRecency(aState, bState) {
+  if (!aState || !bState) return 0;
+  const aId = typeof aState.shiftId === 'string' && aState.shiftId.trim() ? aState.shiftId.trim() : '';
+  const bId = typeof bState.shiftId === 'string' && bState.shiftId.trim() ? bState.shiftId.trim() : '';
+  if (aId && bId && aId === bId) return 0;
+
+  const aStart = parseFullDateMs(aState.shiftStartedAt);
+  const bStart = parseFullDateMs(bState.shiftStartedAt);
+  if (aStart > 0 && bStart > 0) {
+    if (aStart !== bStart) return aStart > bStart ? 1 : -1;
+    // Identical shiftStartedAt timestamp — treat as same shift unless one explicitly closed the other
+    return 0;
+  }
+
+  // If one state's shiftId/startedAt already appears inside the other's closed shiftHistory, the holder is newer
+  const aHist = Array.isArray(aState.shiftHistory) ? aState.shiftHistory : [];
+  const bHist = Array.isArray(bState.shiftHistory) ? bState.shiftHistory : [];
+  const histContains = (hist, targetId, targetStart) => hist.some(h =>
+    h && ((targetId && (h.shiftId === targetId || h.id === targetId)) || (targetStart > 0 && parseFullDateMs(h.startedAt) === targetStart))
+  );
+  if (histContains(aHist, bId, bStart) && !histContains(bHist, aId, aStart)) return 1;
+  if (histContains(bHist, aId, aStart) && !histContains(aHist, bId, bStart)) return -1;
+
+  // Fallback when one side is missing shiftStartedAt: compare only full-date shift timestamps / latest closed shift
+  const aWin = getShiftWindowMs(aState);
+  const bWin = getShiftWindowMs(bState);
+  if (aWin > 0 && bWin > 0 && aWin !== bWin) {
+    // Only treat as strictly different shift when the difference spans distinct shift records or closed status differs
+    if ((aStart > 0 && bStart === 0) || (bStart > 0 && aStart === 0)) {
+      return aWin > bWin ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
+export function isEntryInShiftWindow(entry, shiftStateOrId, shiftStartedAt = null, { allowLegacyUnstamped = false } = {}) {
+  if (!entry || typeof entry !== 'object') return false;
+  const stId = typeof shiftStateOrId === 'string' ? shiftStateOrId : (shiftStateOrId?.shiftId || '');
+  const stStartRaw = shiftStartedAt ?? (typeof shiftStateOrId === 'object' ? shiftStateOrId?.shiftStartedAt : null);
+  const stStartMs = parseFullDateMs(stStartRaw);
+
+  if (entry.shiftId && stId) return entry.shiftId === stId;
+  const entryTs = parseFullDateMs(entry.takenOutAt || entry.removedAt || entry.soldAtIso || entry.soldAt || entry.activatedAtIso || entry.timestamp);
+  if (stStartMs > 0 && entryTs > 0) return entryTs >= stStartMs;
+  if (stStartMs > 0 && !entry.shiftId && entryTs === 0) return allowLegacyUnstamped;
+  return true;
+}
+
+export function getShiftRemovedCount(stateObj) {
+  const list = Array.isArray(stateObj?.partialTakeOuts) ? stateObj.partialTakeOuts : [];
+  if (list.length === 0) return 0;
+  return list.filter(pto => pto && pto.status !== 'ARCHIVED' && isEntryInShiftWindow(pto, stateObj)).length;
+}
+
+export function isTrulySoldOutRecord(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  if (rec.carriedOverSoldOut) return false;
+  if (rec.isReturned || rec.isPartialTakeOut || rec.isPartial || rec.isDiscontinued || rec.isDamaged) return false;
+  const st = String(rec.status || '').toUpperCase();
+  if (st === 'RETURNED' || st === 'PARTIAL' || st === 'NOT_FOR_SALE' || st === 'DISCONTINUED' || st === 'DAMAGED' || st === 'ARCHIVED') {
+    return false;
+  }
+  const reason = String(rec.reason || '').toUpperCase();
+  if (reason === 'RETURNED' || reason === 'DISCONTINUED' || reason === 'DAMAGED') return false;
+  return true;
+}
+
+export function collectPriorClosedPackState(stateObj, { historyOverride = null, partialTakeOutsOverride = null, excludeShiftId = null, excludeShiftStartedAt = null } = {}) {
+  const customGames = Array.isArray(stateObj?.customGames) ? stateObj.customGames : [];
+  const jur = stateObj?.lotteryJurisdiction || null;
+  const exId = excludeShiftId ?? (stateObj?.shiftId || null);
+  const exStartMs = parseFullDateMs(excludeShiftStartedAt ?? stateObj?.shiftStartedAt);
+
+  const histRaw = [];
+  const seenH = new Set();
+  for (const h of [
+    ...(Array.isArray(historyOverride) ? historyOverride : []),
+    ...(Array.isArray(stateObj?.shiftHistory) ? stateObj.shiftHistory : [])
+  ]) {
+    if (!h) continue;
+    const hKey = h.shiftId || h.id || `${h.shiftNumber}|${h.startedAt || ''}|${h.endedAt || ''}`;
+    if (seenH.has(hKey)) continue;
+    seenH.add(hKey);
+    if (exId && (h.shiftId === exId || h.id === exId)) continue;
+    if (exStartMs > 0 && parseFullDateMs(h.startedAt) === exStartMs) continue;
+    histRaw.push(h);
+  }
+  // Chronological oldest -> newest so last seen active closeTicket is authoritative
+  histRaw.sort((a, b) => (parseFullDateMs(a.endedAt || a.startedAt) || 0) - (parseFullDateMs(b.endedAt || b.startedAt) || 0));
+
+  const lastActiveByPack = [];
+  const closedForever = [];
+  const findInList = (list, rec) => list.find(x => isStrictPackCollision(x.ref, rec, customGames, rec?.jurisdiction || x.ref?.jurisdiction || jur));
+  const upsertActive = (entry) => {
+    const idx = lastActiveByPack.findIndex(x => isStrictPackCollision(x.ref, entry.ref, customGames, entry.ref?.jurisdiction || x.ref?.jurisdiction || jur));
+    if (idx >= 0) lastActiveByPack[idx] = entry;
+    else lastActiveByPack.push(entry);
+  };
+
+  for (const h of histRaw) {
+    const shNum = h.shiftNumber ?? '?';
+    const shDate = String(h.endedAt || h.startedAt || '').slice(0, 10) || 'prior shift';
+    const shId = h.shiftId || h.id || null;
+    for (const so of (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : [])) {
+      if (!so || !so.packNumber || so.packNumber === '---' || !isTrulySoldOutRecord(so)) continue;
+      if (!findInList(closedForever, so)) {
+        closedForever.push({ ref: so, kind: 'sold out', shiftNumber: shNum, shiftDate: shDate, shiftId: shId });
+      }
+    }
+    for (const sl of (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : [])) {
+      if (!sl || !sl.packNumber || sl.packNumber === '---' || sl.status === 'EMPTY' || sl.status === 'PENDING_ACTIVATION') continue;
+      if (sl.status === 'SOLD_OUT' || sl.isSoldOut) {
+        if (isTrulySoldOutRecord(sl) && !findInList(closedForever, sl)) {
+          closedForever.push({ ref: sl, kind: 'sold out', shiftNumber: shNum, shiftDate: shDate, shiftId: shId });
+        }
+        continue;
+      }
+      if (sl.status === 'ACTIVE') {
+        upsertActive({
+          ref: sl,
+          closeTicket: Number(sl.currentTicket ?? sl.startTicket ?? 0),
+          startTicket: Number(sl.startTicket ?? 0),
+          boxNumber: Number(sl.boxNumber || 0),
+          shiftNumber: shNum,
+          shiftDate: shDate,
+          shiftId: shId,
+          isCountdown: isCountUpOnly(sl, { jurisdiction: sl.jurisdiction || jur, customGames }) ? false : Boolean(sl.isCountdown)
+        });
+      }
+    }
+  }
+
+  return {
+    lastActiveByPack,
+    closedForever,
+    findLastActive: (rec) => findInList(lastActiveByPack, rec) || null,
+    findClosedForever: (rec) => findInList(closedForever, rec) || null
+  };
+}
+
+export function findShiftIntegrityViolations(stateObj, options = {}) {
+  const violations = [];
+  if (!stateObj || typeof stateObj !== 'object') return violations;
+  const customGames = Array.isArray(stateObj.customGames) ? stateObj.customGames : [];
+  const jur = stateObj.lotteryJurisdiction || null;
+  const pad3 = (n) => String(Math.max(0, Number(n) || 0)).padStart(3, '0');
+  const prior = collectPriorClosedPackState(stateObj, options);
+
+  const overrides = [
+    ...(Array.isArray(options.existingOverrides) ? options.existingOverrides : []),
+    ...(Array.isArray(stateObj.integrityOverrides) ? stateObj.integrityOverrides : [])
+  ];
+  const isOverridden = (type, rec) => overrides.some(ov =>
+    ov && ov.type === type &&
+    String(ov.reason || '').trim().length > 0 &&
+    (!ov.shiftId || !stateObj.shiftId || ov.shiftId === stateObj.shiftId) &&
+    isStrictPackCollision(ov, rec, customGames, rec?.jurisdiction || jur)
+  );
+
+  const checkPackRec = (rec, isSoldOutRow = false) => {
+    if (!rec || !rec.packNumber || rec.packNumber === '---' || rec.carriedOverSoldOut) return;
+    if (!isSoldOutRow && (rec.status === 'EMPTY' || rec.status === 'PENDING_ACTIVATION')) return;
+    const closedHit = prior.findClosedForever(rec);
+    if (closedHit && !rec.isReturned && !isOverridden('PACK_REAPPEARED_AFTER_CLOSED', rec)) {
+      const boxLbl = rec.boxNumber ? `Box ${rec.boxNumber}` : 'Unboxed';
+      violations.push({
+        type: 'PACK_REAPPEARED_AFTER_CLOSED',
+        boxNumber: rec.boxNumber ?? null,
+        packNumber: rec.packNumber,
+        gameName: rec.gameName || 'Scratch-Off',
+        previousShiftNumber: closedHit.shiftNumber,
+        previousShiftDate: closedHit.shiftDate,
+        kind: closedHit.kind,
+        message: `${boxLbl} (${rec.gameName || 'Scratch-Off'} #${rec.packNumber}) was already ${closedHit.kind} in Shift #${closedHit.shiftNumber} (${closedHit.shiftDate}). Remove or replace it before closing.`
+      });
+      return;
+    }
+    const lastActive = prior.findLastActive(rec);
+    if (lastActive && !lastActive.isCountdown && (isCountUpOnly(rec, { jurisdiction: rec.jurisdiction || jur, customGames }) || !rec.isCountdown)) {
+      const openNum = Number(rec.startTicket ?? 0);
+      if (openNum < lastActive.closeTicket && !isOverridden('OPEN_LOWER_THAN_LAST_CLOSE', rec)) {
+        const boxLbl = rec.boxNumber ? `Box ${rec.boxNumber}` : 'Unboxed';
+        violations.push({
+          type: 'OPEN_LOWER_THAN_LAST_CLOSE',
+          boxNumber: rec.boxNumber ?? null,
+          packNumber: rec.packNumber,
+          gameName: rec.gameName || 'Scratch-Off',
+          expectedOpen: lastActive.closeTicket,
+          actualOpen: openNum,
+          previousShiftNumber: lastActive.shiftNumber,
+          previousShiftDate: lastActive.shiftDate,
+          message: `${boxLbl} (${rec.gameName || 'Scratch-Off'}) opens at ${pad3(openNum)}, but it closed at ${pad3(lastActive.closeTicket)} last shift.`
+        });
+      }
+    }
+  };
+
+  for (const sl of (Array.isArray(stateObj.slots) ? stateObj.slots : [])) {
+    checkPackRec(sl, false);
+  }
+  for (const so of (Array.isArray(stateObj.soldOutThisShift) ? stateObj.soldOutThisShift : [])) {
+    if (isEntryInShiftWindow(so, stateObj, null, { allowLegacyUnstamped: true })) checkPackRec(so, true);
+  }
+  return violations;
+}
+
+/**
+ * Conflict reconciliation for 409 STALE_STATE: preserves newer server progress AND
+ * unsent local sales, box changes, inventory changes, partial take-outs, and corrections.
+ * Layer 1 rules:
+ *  - Never compare by shiftNumber.
+ *  - Different shifts: the newer shift wins cleanly for slots, soldOutThisShift, activations, and removed.
+ *  - Same shift, same pack: never pick "more sold"; keep authoritative opening ticket & furthest currentTicket.
+ *  - Never return a pack that was sold out, returned, or removed in ANY earlier shift or the other copy.
+ */
 export function reconcileConflictingStates(localState = {}, serverState = {}) {
+  const shiftCmp = compareShiftRecency(localState, serverState);
   const merged = mergePreservedClientFields(localState, serverState);
   const customGames = Array.isArray(merged.customGames) ? merged.customGames : [];
   const jur = merged.lotteryJurisdiction || serverState?.lotteryJurisdiction || localState?.lotteryJurisdiction || null;
+  const isOccupied = (s) => Boolean(s && s.packNumber && s.packNumber !== '---' && s.status !== 'EMPTY');
+  const auditList = Array.isArray(merged.auditTrail) ? [...merged.auditTrail] : [];
+  const recordAudit = (action, boxNumber, packNumber, reason, localSlot, serverSlot) => {
+    auditList.unshift({
+      id: `${action.toLowerCase()}_${Date.now()}_${boxNumber ?? 0}_${Math.random().toString(36).slice(2, 6)}`,
+      action,
+      boxNumber,
+      packNumber: packNumber || '',
+      reason,
+      timestamp: new Date().toISOString(),
+      localVersion: localSlot ? { ...localSlot } : null,
+      serverVersion: serverSlot ? { ...serverSlot } : null
+    });
+  };
 
+  // Different shift windows: newer shift wins completely; never mix boxes or sold-out lists across shifts
+  if (shiftCmp !== 0) {
+    const newer = shiftCmp > 0 ? localState : serverState;
+    const older = shiftCmp > 0 ? serverState : localState;
+    const newerSlots = Array.isArray(newer?.slots) ? newer.slots.map(s => (s ? { ...s } : s)) : [];
+    const olderSlots = Array.isArray(older?.slots) ? older.slots : [];
+    const olderByBox = new Map(olderSlots.filter(s => s && s.boxNumber != null).map(s => [Number(s.boxNumber), s]));
+    for (const ns of newerSlots) {
+      if (!ns || ns.boxNumber == null) continue;
+      const os = olderByBox.get(Number(ns.boxNumber)) || null;
+      const changed = (isOccupied(ns) !== isOccupied(os)) ||
+        (isOccupied(ns) && isOccupied(os) && (!isStrictPackCollision(ns, os, customGames, jur) || Number(ns.startTicket ?? 0) !== Number(os.startTicket ?? 0) || Number(ns.currentTicket ?? 0) !== Number(os.currentTicket ?? 0)));
+      if (changed) {
+        recordAudit(
+          'STALE_SHIFT_DISCARDED',
+          ns.boxNumber,
+          os?.packNumber || ns?.packNumber || '',
+          shiftCmp < 0 ? 'Discarded older local shift box in favor of newer server shift' : 'Discarded older server shift box in favor of newer local shift',
+          shiftCmp < 0 ? os : ns,
+          shiftCmp < 0 ? ns : os
+        );
+      }
+    }
+    merged.slots = newerSlots;
+    merged.totalSlots = Math.max(Number(newer?.totalSlots) || 0, newerSlots.length);
+    merged.shiftId = newer?.shiftId || generateShiftId(newer?.storeId || merged.storeId || 'store', newer?.shiftStartedAt);
+    merged.shiftStartedAt = newer?.shiftStartedAt || merged.shiftStartedAt || null;
+    merged.shiftEndedAt = newer?.shiftEndedAt || null;
+    merged.shiftStatus = newer?.shiftStatus || merged.shiftStatus;
+    merged.shiftNumber = newer?.shiftNumber ?? merged.shiftNumber;
+    merged.soldOutThisShift = (Array.isArray(newer?.soldOutThisShift) ? newer.soldOutThisShift : [])
+      .filter(so => so && so.packNumber && isEntryInShiftWindow(so, newer, null, { allowLegacyUnstamped: true }));
+    merged.auditTrail = auditList.slice(0, 500);
+    // Preserve non-closed in-stock packs across both copies
+    const closedAll = collectPriorClosedPackState(merged, { historyOverride: [...(serverState?.shiftHistory || []), ...(localState?.shiftHistory || [])] });
+    const invList = [];
+    for (const rawInv of [
+      ...(Array.isArray(newer?.inStockInventory) ? newer.inStockInventory : []),
+      ...(Array.isArray(older?.inStockInventory) ? older.inStockInventory : [])
+    ]) {
+      if (!rawInv || !rawInv.packNumber) continue;
+      if (merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, rawInv, customGames, jur))) continue;
+      if (merged.soldOutThisShift.some(so => !so.isReturned && isStrictPackCollision(so, rawInv, customGames, jur))) continue;
+      if (closedAll.findClosedForever(rawInv)) continue;
+      if (!invList.some(ex => isStrictPackCollision(ex, rawInv, customGames, jur))) invList.push(rawInv);
+    }
+    merged.inStockInventory = invList;
+    merged.serverRevision = Number(serverState?.serverRevision) || Number(localState?.serverRevision) || 1;
+    if (shiftCmp < 0) {
+      merged._staleLocalArchived = true;
+      delete merged.pendingServerSync;
+    } else {
+      merged.pendingServerSync = true;
+    }
+    return merged;
+  }
+
+  // Same shift window
   const srvSlots = Array.isArray(serverState?.slots) ? serverState.slots : [];
   const locSlots = Array.isArray(localState?.slots) ? localState.slots : [];
   const total = Math.max(srvSlots.length, locSlots.length, Number(merged.totalSlots) || 0, Number(localState?.totalSlots) || 0);
   const srvByBox = new Map(srvSlots.filter(s => s && s.boxNumber != null).map(s => [Number(s.boxNumber), s]));
   const locByBox = new Map(locSlots.filter(s => s && s.boxNumber != null).map(s => [Number(s.boxNumber), s]));
-
-  const isOccupied = (s) => Boolean(s && s.packNumber && s.packNumber !== '---' && s.status !== 'EMPTY');
-  const srvSavedMs = new Date(serverState?.lastSavedAt || 0).getTime() || 0;
+  const getSlotActionMs = (s) => (
+    parseFullDateMs(s?.activatedAtIso) ||
+    parseFullDateMs(s?.scannedAt) ||
+    parseFullDateMs(s?.lastSoldAt) ||
+    parseFullDateMs(s?.activatedAt) ||
+    0
+  );
+  const priorClosed = collectPriorClosedPackState(merged, {
+    historyOverride: [...(serverState?.shiftHistory || []), ...(localState?.shiftHistory || [])],
+    partialTakeOutsOverride: [...(serverState?.partialTakeOuts || []), ...(localState?.partialTakeOuts || [])],
+    excludeShiftId: merged.shiftId || serverState?.shiftId || localState?.shiftId || null,
+    excludeShiftStartedAt: serverState?.shiftStartedAt || localState?.shiftStartedAt || null
+  });
+  const srvSoldOutAll = Array.isArray(serverState?.soldOutThisShift) ? serverState.soldOutThisShift : [];
+  const srvPartialAll = Array.isArray(serverState?.partialTakeOuts) ? serverState.partialTakeOuts : [];
+  const locSoldOutAll = Array.isArray(localState?.soldOutThisShift) ? localState.soldOutThisShift : [];
+  const locPartialAll = Array.isArray(localState?.partialTakeOuts) ? localState.partialTakeOuts : [];
+  const isClosedInAnyCopy = (packSlot) => {
+    if (!packSlot || !packSlot.packNumber) return false;
+    if (priorClosed.findClosedForever(packSlot)) return true;
+    if (srvSoldOutAll.some(so => so && so.packNumber && isTrulySoldOutRecord(so) && isStrictPackCollision(so, packSlot, customGames, jur))) return true;
+    if (locSoldOutAll.some(so => so && so.packNumber && isTrulySoldOutRecord(so) && isStrictPackCollision(so, packSlot, customGames, jur))) return true;
+    // For partial take-outs (Returned/Removed), only let removal win if newer than the slot's activation
+    const slotActMs = getSlotActionMs(packSlot);
+    const isRemovedNewer = (pt) => pt && pt.packNumber && pt.status !== 'ARCHIVED' &&
+      isStrictPackCollision(pt, packSlot, customGames, jur) &&
+      (parseFullDateMs(pt.takenOutAt || pt.removedAt) > slotActMs || slotActMs === 0);
+    if (srvPartialAll.some(isRemovedNewer)) return true;
+    if (locPartialAll.some(isRemovedNewer)) return true;
+    return false;
+  };
+  const isPackOnServerElsewhere = (packSlot, excludeBox) => {
+    if (!packSlot || !packSlot.packNumber) return false;
+    if (isClosedInAnyCopy(packSlot)) return true;
+    return srvSlots.some(s => isOccupied(s) && Number(s.boxNumber) !== Number(excludeBox) && isStrictPackCollision(s, packSlot, customGames, jur));
+  };
+  const srvSavedMs = parseFullDateMs(serverState?.lastSavedAt);
   const displacedPacks = [];
+  const displacedExcludedFromStock = new Set();
   const nextSlots = [];
 
   for (let b = 1; b <= total; b++) {
@@ -3391,42 +3796,112 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
 
     if (srvOcc && locOcc) {
       if (isStrictPackCollision(srv, loc, customGames, jur)) {
-        const srvSold = srv.status === 'SOLD_OUT' ? Number.MAX_SAFE_INTEGER : calculateSlotSoldTickets(srv);
-        const locSold = loc.status === 'SOLD_OUT' ? Number.MAX_SAFE_INTEGER : calculateSlotSoldTickets(loc);
-        nextSlots.push(locSold > srvSold ? { ...loc } : { ...srv });
+        // Same shift, same pack: NEVER pick "more sold" — lock startTicket to authoritative opening,
+        // take furthest currentTicket seen in either copy so no sale from either device is lost.
+        const countUp = isCountUpOnly(srv, { jurisdiction: srv.jurisdiction || jur, customGames }) || !srv.isCountdown;
+        const priorAct = priorClosed.findLastActive(srv);
+        const srvStart = srv.startTicket !== undefined && srv.startTicket !== null ? Number(srv.startTicket) : null;
+        const locStart = loc.startTicket !== undefined && loc.startTicket !== null ? Number(loc.startTicket) : null;
+        const authStart = (priorAct && countUp)
+          ? priorAct.closeTicket
+          : (srvStart !== null ? srvStart : (locStart ?? 0));
+        const srvCur = Number(srv.currentTicket ?? authStart);
+        const locCur = Number(loc.currentTicket ?? authStart);
+        const mergedCur = countUp ? Math.max(srvCur, locCur, authStart) : Math.min(srvCur, locCur);
+        const eitherSoldOut = srv.status === 'SOLD_OUT' || Boolean(srv.isSoldOut) || loc.status === 'SOLD_OUT' || Boolean(loc.isSoldOut);
+        const base = (countUp ? locCur > srvCur : locCur < srvCur) ? { ...srv, ...loc } : { ...loc, ...srv };
+        const nextSlot = {
+          ...base,
+          startTicket: authStart,
+          currentTicket: eitherSoldOut ? Math.max(srvCur, locCur) : mergedCur,
+          ...(eitherSoldOut ? { status: 'SOLD_OUT', isSoldOut: true } : {}),
+          scannedInEndShift: Boolean(srv.scannedInEndShift || loc.scannedInEndShift)
+        };
+        if (nextSlot.status === 'ACTIVE') {
+          nextSlot.ticketsSold = calculateSlotSoldTickets(nextSlot, null, null, { jurisdiction: nextSlot.jurisdiction || jur, customGames });
+        }
+        nextSlots.push(nextSlot);
       } else {
-        const srvActMs = new Date(srv.activatedAt || srv.scannedAt || 0).getTime() || 0;
-        const locActMs = new Date(loc.activatedAt || loc.scannedAt || 0).getTime() || 0;
-        if (locActMs > srvActMs) {
-          nextSlots.push({ ...loc });
-          displacedPacks.push(srv);
-        } else {
+        const srvClosed = isClosedInAnyCopy(srv);
+        const locClosed = isClosedInAnyCopy(loc);
+        if (locClosed && !srvClosed) {
           nextSlots.push({ ...srv });
-          displacedPacks.push(loc);
+          recordAudit('STALE_SHIFT_DISCARDED', b, loc.packNumber, 'Local pack was already sold out, returned, or removed', loc, srv);
+          displacedExcludedFromStock.add(loc);
+        } else if (srvClosed && !locClosed) {
+          nextSlots.push({ ...loc });
+          recordAudit('STALE_SHIFT_DISCARDED', b, srv.packNumber, 'Server pack was already sold out, returned, or removed', loc, srv);
+          displacedExcludedFromStock.add(srv);
+        } else {
+          const srvActMs = getSlotActionMs(srv);
+          const locActMs = getSlotActionMs(loc);
+          if (locActMs > srvActMs) {
+            nextSlots.push({ ...loc });
+            displacedPacks.push(srv);
+          } else if (srvActMs > locActMs) {
+            nextSlots.push({ ...srv });
+            displacedPacks.push(loc);
+          } else {
+            nextSlots.push({ ...srv });
+            displacedPacks.push(loc);
+            recordAudit('SYNC_CONFLICT', b, loc.packNumber || srv.packNumber, 'Equal or unreadable activation timestamps; kept server slot and logged both versions', loc, srv);
+          }
         }
       }
     } else if (locOcc && !srvOcc) {
-      const locActMs = new Date(loc.activatedAt || loc.scannedAt || loc.lastSoldAt || 0).getTime() || 0;
-      const keepLocal = !srvSavedMs || locActMs >= srvSavedMs || calculateSlotSoldTickets(loc) > 0;
+      const onServerElsewhere = isPackOnServerElsewhere(loc, b);
+      const locActMs = getSlotActionMs(loc);
+      // Never bypass with calculateSlotSoldTickets(loc) > 0; require not-closed-in-history + timestamp or same-shift pending sync
+      const keepLocal = onServerElsewhere
+        ? false
+        : (locActMs > 0
+          ? (!srvSavedMs || locActMs >= srvSavedMs)
+          : Boolean(localState?.pendingServerSync));
       if (keepLocal) {
         nextSlots.push({ ...loc });
       } else {
         nextSlots.push(srv ? { ...srv } : { boxNumber: b, status: 'EMPTY', packNumber: null });
+        recordAudit(
+          'SYNC_CONFLICT',
+          b,
+          loc.packNumber,
+          onServerElsewhere
+            ? 'STALE_SHIFT_DISCARDED: Pack already sold out, returned, removed, or moved in history/server; kept server state'
+            : 'Server state is newer than local slot; kept server state',
+          loc,
+          srv
+        );
+        if (onServerElsewhere) {
+          displacedExcludedFromStock.add(loc);
+        } else {
+          displacedPacks.push(loc);
+        }
       }
     } else if (srvOcc) {
-      nextSlots.push({ ...srv });
+      if (isClosedInAnyCopy(srv)) {
+        nextSlots.push(loc ? { ...loc, status: 'EMPTY', packNumber: null } : { boxNumber: b, status: 'EMPTY', packNumber: null });
+        recordAudit('STALE_SHIFT_DISCARDED', b, srv.packNumber, 'Server pack was already sold out, returned, or removed in the other copy', loc, srv);
+        displacedExcludedFromStock.add(srv);
+      } else {
+        nextSlots.push({ ...srv });
+      }
     } else {
       nextSlots.push(srv ? { ...srv } : (loc ? { ...loc } : { boxNumber: b, status: 'EMPTY', packNumber: null }));
     }
   }
   merged.slots = nextSlots;
   merged.totalSlots = Math.max(total, nextSlots.length);
+  if (auditList.length > 0 || Array.isArray(merged.auditTrail)) {
+    merged.auditTrail = auditList.slice(0, 500);
+  }
 
-  // Union soldOutThisShift (plus any displaced slot with sales progress)
-  const soldOutList = [...(Array.isArray(serverState?.soldOutThisShift) ? serverState.soldOutThisShift : [])];
-  const localSoldOut = Array.isArray(localState?.soldOutThisShift) ? localState.soldOutThisShift : [];
+  // Union soldOutThisShift ONLY for entries belonging to the current shift window
+  const effShiftState = { shiftId: merged.shiftId || serverState?.shiftId || localState?.shiftId || null, shiftStartedAt: serverState?.shiftStartedAt || localState?.shiftStartedAt || null };
+  const soldOutList = srvSoldOutAll.filter(so => so && isEntryInShiftWindow(so, effShiftState, null, { allowLegacyUnstamped: true }));
+  const localSoldOut = (Array.isArray(localState?.soldOutThisShift) ? localState.soldOutThisShift : [])
+    .filter(so => so && isEntryInShiftWindow(so, effShiftState, null, { allowLegacyUnstamped: true }));
   for (const dp of displacedPacks) {
-    if ((calculateSlotSoldTickets(dp) > 0 || dp.status === 'SOLD_OUT')) {
+    if (!displacedExcludedFromStock.has(dp) && (calculateSlotSoldTickets(dp) > 0 || dp.status === 'SOLD_OUT')) {
       localSoldOut.push({ ...dp, ticketsSold: calculateSlotSoldTickets(dp) });
     }
   }
@@ -3434,6 +3909,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   const soMap = new Map();
   for (const so of [...soldOutList, ...localSoldOut]) {
     if (!so || !so.packNumber) continue;
+    if (priorClosed.findClosedForever(so)) continue;
     const k = soldOutKey(so);
     const existing = soMap.get(k);
     if (!existing || (Number(so.ticketsSold) || 0) > (Number(existing.ticketsSold) || 0)) {
@@ -3442,31 +3918,38 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   }
   merged.soldOutThisShift = Array.from(soMap.values());
 
-  // Union inStockInventory (excluding packs currently active in merged slots or sold out)
-  const invMap = new Map();
-  const extraUnusedDisplaced = displacedPacks.filter(dp => calculateSlotSoldTickets(dp) === 0 && dp.status !== 'SOLD_OUT');
-  for (const inv of [
+  // Union inStockInventory (excluding packs active, sold out this shift, or closed in any earlier shift)
+  const isSoComplete = (so) => Boolean(so && !so.isReturned && !so.isPartial && so.status !== 'RETURNED' && so.status !== 'PARTIAL' && so.reason !== 'DISCONTINUED' && so.reason !== 'DAMAGED');
+  const invList = [];
+  const extraUnusedDisplaced = displacedPacks
+    .filter(dp => !displacedExcludedFromStock.has(dp) && calculateSlotSoldTickets(dp) === 0 && dp.status !== 'SOLD_OUT')
+    .map(dp => ({ ...dp, status: 'IN_STOCK', boxNumber: null, box: null, needsActivation: false }));
+  for (const rawInv of [
     ...(Array.isArray(serverState?.inStockInventory) ? serverState.inStockInventory : []),
     ...(Array.isArray(localState?.inStockInventory) ? localState.inStockInventory : []),
     ...extraUnusedDisplaced
   ]) {
-    if (!inv || !inv.packNumber) continue;
-    const activeMatch = merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, inv, customGames, jur)) ||
-      merged.soldOutThisShift.some(so => isStrictPackCollision(so, inv, customGames, jur));
+    if (!rawInv || !rawInv.packNumber) continue;
+    if (priorClosed.findClosedForever(rawInv)) continue;
+    const activeMatch = merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, rawInv, customGames, jur)) ||
+      merged.soldOutThisShift.some(so => isSoComplete(so) && isStrictPackCollision(so, rawInv, customGames, jur));
     if (activeMatch) continue;
-    const k = `${inv.gameNumber || ''}|${normalizePackNumber(inv.packNumber)}`;
-    if (!invMap.has(k)) invMap.set(k, inv);
+    const inv = (rawInv.boxNumber != null || rawInv.box != null || rawInv.needsActivation)
+      ? { ...rawInv, boxNumber: null, box: null, needsActivation: false }
+      : rawInv;
+    const alreadyInList = invList.some(existing => isStrictPackCollision(existing, inv, customGames, jur));
+    if (!alreadyInList) invList.push(inv);
   }
-  merged.inStockInventory = Array.from(invMap.values());
+  merged.inStockInventory = invList;
 
-  // Union partialTakeOuts
+  // Keep full partialTakeOuts history (Layer 3 / Removed tab); report counts filter by shift window via getShiftRemovedCount()
   const ptoMap = new Map();
   for (const pto of [
     ...(Array.isArray(serverState?.partialTakeOuts) ? serverState.partialTakeOuts : []),
     ...(Array.isArray(localState?.partialTakeOuts) ? localState.partialTakeOuts : [])
   ]) {
     if (!pto || !pto.packNumber) continue;
-    const k = `${pto.boxNumber || ''}|${normalizePackNumber(pto.packNumber)}|${pto.removedAt || ''}`;
+    const k = `${pto.boxNumber || pto.fromBoxNumber || ''}|${normalizePackNumber(pto.packNumber)}|${pto.takenOutAt || pto.removedAt || ''}`;
     if (!ptoMap.has(k)) ptoMap.set(k, pto);
   }
   merged.partialTakeOuts = Array.from(ptoMap.values());
@@ -3478,6 +3961,8 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
 
 export function shouldUseServerState(serverState, localState, deviceId = getDeviceId()) {
   if (!serverState || !Array.isArray(serverState.slots)) return false;
+  // Layer 2: server is ALWAYS authoritative when local state is from an older shift (even if pendingServerSync or higher localRev)
+  if (compareShiftRecency(localState, serverState) < 0) return true;
   const serverRev = Number(serverState.serverRevision) || 1;
   const localRev = Number(localState?.serverRevision) || 0;
   if (serverRev <= localRev) return false;
@@ -3511,6 +3996,15 @@ export function saveState(state, targetStoreId = null, options = {}) {
     return true;
   } catch (e) {
     console.error('Failed to save state to localStorage:', e);
+    emitSyncStatus({
+      status: 'error',
+      storeId,
+      storageQuotaExceeded: e?.name === 'QuotaExceededError' || /quota/i.test(String(e?.message || '')),
+      error: `Browser storage full (${e?.message || 'save failed'}). Syncing directly to server — do not close this tab.`
+    });
+    if (!options?.skipSync) {
+      try { syncPOSStateToDB(state); } catch (_) { }
+    }
     return false;
   }
 }
@@ -3609,7 +4103,69 @@ export function getCleanEmptyState(existingState = null) {
   };
 }
 
-export function resetToDefaults() {
+export function recordInventoryMutation(state, mutation = {}) {
+  if (!state || typeof state !== 'object') return null;
+  if (!Array.isArray(state.inventoryMutations)) state.inventoryMutations = [];
+  const entry = {
+    id: mutation.id || `mut_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    action: String(mutation.action || 'UNKNOWN').toUpperCase(),
+    packNumber: mutation.packNumber ? String(mutation.packNumber) : null,
+    basePackNumber: mutation.basePackNumber ? String(mutation.basePackNumber) : null,
+    checkDigit: mutation.checkDigit ?? null,
+    gameNumber: mutation.gameNumber ? String(mutation.gameNumber) : null,
+    gameId: mutation.gameId ?? null,
+    jurisdiction: mutation.jurisdiction || state.lotteryJurisdiction || null,
+    boxNumber: mutation.boxNumber ?? null,
+    recordId: mutation.recordId || null,
+    barcode: mutation.barcode || null,
+    reason: String(mutation.reason || '').trim(),
+    actor: String(mutation.actor || state.cashierName || 'system'),
+    role: String(mutation.role || ''),
+    at: mutation.at || new Date().toISOString()
+  };
+  state.inventoryMutations.push(entry);
+  if (state.inventoryMutations.length > 500) {
+    state.inventoryMutations = state.inventoryMutations.slice(-500);
+  }
+  return entry;
+}
+
+export function recordInventoryAudit(state, action, details = {}) {
+  if (!state || typeof state !== 'object') return null;
+  if (!Array.isArray(state.auditTrail)) state.auditTrail = [];
+  const entry = {
+    id: details.id || `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    action: String(action || 'INVENTORY_CHANGE'),
+    ...details,
+    timestamp: details.timestamp || new Date().toISOString()
+  };
+  state.auditTrail.unshift(entry);
+  if (state.auditTrail.length > 500) {
+    state.auditTrail = state.auditTrail.slice(0, 500);
+  }
+  return entry;
+}
+
+function archiveLocalPreResetBackup(storeId, existingState) {
+  try {
+    if (typeof localStorage === 'undefined' || !existingState || !storeId) return;
+    localStorage.setItem(`lotto_pre_reset_backup_${storeId}`, JSON.stringify({
+      savedAt: new Date().toISOString(),
+      storeId,
+      state: existingState
+    }));
+  } catch (_) { }
+}
+
+export function resetToDefaults(options = {}) {
+  const existingRaw = typeof localStorage !== 'undefined' ? localStorage.getItem('lotto_track_pos_data_v3_store_amigo') : null;
+  let existing = null;
+  try { existing = existingRaw ? JSON.parse(existingRaw) : null; } catch (_) { }
+  if (existing?.pendingServerSync && !options?.allowUnsafeLocalReset) {
+    console.warn('Refusing resetToDefaults while unsynced local changes exist.');
+    return existing;
+  }
+  if (existing) archiveLocalPreResetBackup('store_amigo', existing);
   try {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem('lotto_track_pos_data_v3_store_amigo');
@@ -3674,6 +4230,11 @@ export function resolveNextShiftNumber(currentState, now = new Date()) {
 
 export function resetToCleanState(existingState = null, options = { syncToServer: true }) {
   const storeId = (existingState && existingState.storeId) ? existingState.storeId : getCurrentStoreId();
+  if (existingState?.pendingServerSync && !options?.allowUnsafeLocalReset) {
+    console.warn(`Refusing resetToCleanState for ${storeId} while unsynced local changes exist.`);
+    return existingState;
+  }
+  if (existingState) archiveLocalPreResetBackup(storeId, existingState);
   const empty = getCleanEmptyState(existingState);
   empty.storeId = storeId;
   empty.dataCleared = true;

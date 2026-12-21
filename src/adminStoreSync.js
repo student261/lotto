@@ -354,10 +354,11 @@ export async function fetchAdminOverview() {
   } catch (err) { }
 
   const st = getLocalAdminState();
-  const totalStores = st.stores.length;
+  const clientStores = (st.stores || []).filter(s => !s?.isTestStore && s?.storeId !== 'store_admin_test_ga' && s?.storeId !== 'store_admin_test_sc');
+  const totalStores = clientStores.length;
   const pendingApps = st.applications.filter(a => a.status === 'PENDING').length;
-  const approvedStores = st.stores.filter(s => s.authorizationStatus === 'APPROVED').length;
-  const suspendedStores = st.stores.filter(s => s.authorizationStatus === 'SUSPENDED').length;
+  const approvedStores = clientStores.filter(s => s.authorizationStatus === 'APPROVED').length;
+  const suspendedStores = clientStores.filter(s => s.authorizationStatus === 'SUSPENDED').length;
   const totalCatalog = st.catalog.length;
   const pendingRequests = st.ticketRequests.filter(r => r.status === 'PENDING').length;
   const totalAllocations = st.allocations.length;
@@ -962,3 +963,66 @@ export async function fetchPaymentGatewayConfig() {
 
     return { allowed: true };
   }
+
+export async function fetchStoreEditLockStatus(storeId) {
+  if (!storeId) return { success: false, unlocked: false, isTestStore: false, isRealClientStore: false };
+  try {
+    const res = await fetch(`/api/admin/stores/${encodeURIComponent(storeId)}/edit-lock-status`, {
+      headers: getAdminHeaders()
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...data, ok: res.ok, status: res.status };
+  } catch (err) {
+    return { success: false, ok: false, unlocked: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function unlockAdminStoreEdit(storeId, confirmStoreName) {
+  try {
+    const res = await fetch(`/api/admin/stores/${encodeURIComponent(storeId)}/unlock-edit`, {
+      method: 'POST',
+      headers: getAdminHeaders(),
+      body: JSON.stringify({ confirmStoreName })
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...data, ok: res.ok, status: res.status };
+  } catch (err) {
+    return { success: false, ok: false, message: err?.message || 'Network error' };
+  }
+}
+
+export async function lockAdminStoreEdit(storeId) {
+  try {
+    const res = await fetch(`/api/admin/stores/${encodeURIComponent(storeId)}/lock-edit`, {
+      method: 'POST',
+      headers: getAdminHeaders()
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...data, ok: res.ok, status: res.status };
+  } catch (err) {
+    return { success: false, ok: false, message: err?.message || 'Network error' };
+  }
+}
+
+export async function fetchAdminEmailStatus() {
+  try {
+    const res = await fetch('/api/admin/email-status', { headers: getAdminHeaders() });
+    const data = await res.json().catch(() => ({}));
+    return { ...data, ok: res.ok, status: res.status };
+  } catch (err) {
+    return { success: false, ok: false, configured: false, reason: err?.message || 'Network error', rows: [] };
+  }
+}
+
+export async function sendAdminTestEmail() {
+  try {
+    const res = await fetch('/api/admin/email-status/send-test', {
+      method: 'POST',
+      headers: getAdminHeaders()
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ...data, httpOk: res.ok, status: res.status };
+  } catch (err) {
+    return { success: false, ok: false, error: err?.message || 'Network error' };
+  }
+}

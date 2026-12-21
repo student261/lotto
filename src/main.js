@@ -2,7 +2,7 @@
 import './style.css';
 import './design-system.css';
 import './responsive.css';
-import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, reconcileConflictingStates, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber } from './data.js';
+import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, reconcileConflictingStates, generateShiftId, compareShiftRecency, getShiftRemovedCount, isEntryInShiftWindow, isTrulySoldOutRecord, collectPriorClosedPackState, findShiftIntegrityViolations, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, recordInventoryMutation, recordInventoryAudit, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber } from './data.js';
 import { sfx, voice } from './audio.js';
 import { setupDayReportHandlers, openDayReportModal, printDayReport, populateDayReportDOM } from './dayReportRenderer.js';
 import { getDayReportData, getScreenDayReportData, canUserCorrectReports, applyManualReportCorrection, applyCorrectionsToShiftRows, getCorrectionsForDate } from './dayReportData.js';
@@ -10,10 +10,10 @@ import { getInventoryScreenData, REFERENCE_IN_STOCK_PACKS } from './inventoryDat
 import { getHistoryScreenData, getDailyReportData } from './historyData.js';
 import { getSettingsGamesList, REFERENCE_MODERN_SETTINGS_GAMES } from './gamesData.js';
 import { getSettingsPeopleList, getSettingsRolesPeopleList, REFERENCE_MODERN_SETTINGS_PEOPLE, findUserByCredentials, lookupUserAssignedStore, getAllAuthUsers, getRegisteredUsers, saveRegisteredUsers, isCurrentAdmin, verifyAdminCredentials } from './clerksData.js';
-import { initDatabaseSync, checkMySQLStatus, getAuthHeaders, saveShiftReportToDB, syncHistoricalShiftsToDB, flushPendingOfflineQueues, logTicketScanToDB, loadPOSStateFromDB, syncPOSStateToDB, savePendingTicketToDB, configureTicketOnDB, getPendingOfflineCounts } from './dbSync.js';
+import { initDatabaseSync, checkMySQLStatus, getAuthHeaders, saveShiftReportToDB, syncHistoricalShiftsToDB, flushPendingOfflineQueues, logTicketScanToDB, loadPOSStateFromDB, syncPOSStateToDB, savePendingTicketToDB, configureTicketOnDB, getPendingOfflineCounts, retryFailedSyncItems, fetchReportEmailStatuses, sendReportEmailViaServer } from './dbSync.js';
 import { openDaySettlementModal, openPastDaysModal } from './settlementHistoryModals.js';
 import { initAdminDashboardScreen, initManageTicketsScreen } from './adminUiHandlers.js';
-import { checkStoreCanSell, getLocalAdminState, saveLocalAdminState } from './adminStoreSync.js';
+import { checkStoreCanSell, getLocalAdminState, saveLocalAdminState, fetchStoreEditLockStatus, unlockAdminStoreEdit, lockAdminStoreEdit } from './adminStoreSync.js';
 import { findScelGame, isLegacyScelGameNumber } from './scel.js';
 import {
   lookupScPackCorrection,
@@ -155,9 +155,6 @@ function sanitizeStatePacks(appState) {
       const explicitSize = resolveExplicitPackSize(s);
       if (!s.packSize) {
         s.packSize = explicitSize || std.packSize;
-        changed = true;
-      } else if (!explicitSize && s.packSize > std.packSize) {
-        s.packSize = std.packSize;
         changed = true;
       }
       const packSize = s.initialTickets || s.packSize || std.packSize;
@@ -518,6 +515,7 @@ function resetSlotToEmpty(slot) {
   slot.lastSoldTicket = null;
   slot.activatedDateStr = null;
   slot.activatedAt = null;
+  slot.activatedAtIso = null;
   delete slot.isCountdown;
   delete slot.countdownSteppedDown;
   delete slot.carriedOverSoldOut;
@@ -1140,7 +1138,7 @@ function findPackAlreadySoldOutElsewhere(packRef, { excludeBoxNumber = null, all
   const exclBox = (excludeBoxNumber !== null && excludeBoxNumber !== undefined) ? Number(excludeBoxNumber) : null;
 
   const sameShiftHit = (state.soldOutThisShift || []).find(so => {
-    if (!so || so.isReturned || !so.packNumber) return false;
+    if (!so || !isTrulySoldOutRecord(so) || !so.packNumber) return false;
     if (!isSamePhysicalPackInStore(so, packRef, jur)) return false;
     if (checkSameBoxThisShift || so.isFullBookSale || so.boxNumber === null || so.boxNumber === undefined) return true;
     return exclBox === null || Number(so.boxNumber) !== exclBox;
@@ -1148,47 +1146,77 @@ function findPackAlreadySoldOutElsewhere(packRef, { excludeBoxNumber = null, all
   if (sameShiftHit) return { source: 'soldOutThisShift', record: sameShiftHit };
 
   const activeBoxSoldOutHit = (state.slots || []).find(s => {
-    if (!s || !isBoxSoldOut(s) || !s.packNumber) return false;
+    if (!s || !isBoxSoldOut(s) || !isTrulySoldOutRecord(s) || !s.packNumber) return false;
     if (!isSamePhysicalPackInStore(s, packRef, jur)) return false;
     return exclBox === null || Number(s.boxNumber) !== exclBox;
   });
   if (activeBoxSoldOutHit) return { source: 'slotSoldOut', record: activeBoxSoldOutHit };
 
-  const now = new Date();
-  const isToday = (iso) => {
-    if (!iso) return false;
-    const d = new Date(iso);
-    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  };
+  // Check ALL prior closed shifts (not just today); only genuinely SOLD OUT books are blocked forever
   for (const h of (state.shiftHistory || [])) {
-    if (!h || !isToday(h.endedAt || h.startedAt)) continue;
+    if (!h) continue;
+    if (state.shiftId && (h.shiftId === state.shiftId || h.id === state.shiftId)) continue;
     const soHit = (h.soldOutSnapshot || []).find(so =>
-      so && !so.isReturned && so.packNumber && isSamePhysicalPackInStore(so, packRef, jur)
+      so && isTrulySoldOutRecord(so) && so.packNumber && isSamePhysicalPackInStore(so, packRef, jur)
     );
     if (soHit) return { source: 'shiftHistory', record: soHit, shiftNumber: h.shiftNumber };
     const slotHit = (h.slotsSnapshot || []).find(s =>
-      s && isBoxSoldOut(s) && s.packNumber && isSamePhysicalPackInStore(s, packRef, jur)
+      s && isBoxSoldOut(s) && isTrulySoldOutRecord(s) && s.packNumber && isSamePhysicalPackInStore(s, packRef, jur)
     );
     if (slotHit) return { source: 'shiftHistorySlot', record: slotHit, shiftNumber: h.shiftNumber };
   }
   return null;
 }
 
+function archiveStaleLocalCopy(storeId, staleState, reason = 'STALE_SHIFT_DISCARDED') {
+  const archivedAt = new Date().toISOString();
+  try {
+    const key = `lotto_stale_archive_${storeId || getCurrentStoreId() || 'store'}`;
+    let existing = [];
+    try { existing = JSON.parse(localStorage.getItem(key) || '[]'); } catch (_) { existing = []; }
+    if (!Array.isArray(existing)) existing = [];
+    existing.unshift({ archivedAt, reason, storeId, shiftId: staleState?.shiftId || null, shiftStartedAt: staleState?.shiftStartedAt || null, state: JSON.parse(JSON.stringify(staleState || {})) });
+    localStorage.setItem(key, JSON.stringify(existing.slice(0, 5)));
+  } catch (_) { }
+  return {
+    id: `stale_arch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: 'STALE_SHIFT_DISCARDED',
+    reason,
+    timestamp: archivedAt,
+    staleShiftId: staleState?.shiftId || null,
+    staleShiftStartedAt: staleState?.shiftStartedAt || null,
+    staleShiftNumber: staleState?.shiftNumber ?? null
+  };
+}
+
 let largeJumpConfirmState = null;
-function openLargeJumpConfirmModal({ title, message, onConfirm }) {
+function openLargeJumpConfirmModal({ title, message, headerText = 'Confirm Large Jump', confirmLabel = 'Yes, confirm', requireReason = false, hideConfirm = false, onConfirm }) {
   const modal = document.getElementById('largeJumpConfirmModal');
-  if (!modal || typeof onConfirm !== 'function') {
-    onConfirm?.();
+  if (!modal || (!hideConfirm && typeof onConfirm !== 'function')) {
+    if (!hideConfirm) onConfirm?.('');
     return;
   }
+  const hdrSpan = modal.querySelector('div > span');
+  if (hdrSpan) hdrSpan.textContent = headerText || 'Confirm Large Jump';
   const titleEl = document.getElementById('largeJumpConfirmTitle');
   const msgEl = document.getElementById('largeJumpConfirmMsg');
   if (titleEl && title) titleEl.textContent = title;
   if (msgEl && message) msgEl.textContent = message;
 
+  const reasonWrap = document.getElementById('largeJumpReasonWrap');
+  const reasonInp = document.getElementById('largeJumpReasonInput');
+  const reasonErr = document.getElementById('largeJumpReasonError');
+  if (reasonWrap) reasonWrap.style.display = requireReason && !hideConfirm ? 'block' : 'none';
+  if (reasonInp) reasonInp.value = '';
+  if (reasonErr) { reasonErr.style.display = 'none'; reasonErr.textContent = ''; }
+
   const confirmBtn = document.getElementById('btnConfirmLargeJump');
   const cancelBtn = document.getElementById('btnCancelLargeJump');
   const closeBtn = document.getElementById('closeLargeJumpModalBtn');
+  if (confirmBtn) {
+    confirmBtn.style.display = hideConfirm ? 'none' : '';
+    confirmBtn.textContent = confirmLabel || 'Yes, confirm';
+  }
 
   if (!modal.dataset.boundLargeJump) {
     modal.dataset.boundLargeJump = '1';
@@ -1197,10 +1225,24 @@ function openLargeJumpConfirmModal({ title, message, onConfirm }) {
       if (modal.open) modal.close();
     };
     confirmBtn?.addEventListener('click', () => {
-      const cb = largeJumpConfirmState?.onConfirm;
+      const stInfo = largeJumpConfirmState;
+      if (!stInfo) return;
+      let reason = '';
+      if (stInfo.requireReason) {
+        reason = String(document.getElementById('largeJumpReasonInput')?.value || '').trim();
+        if (!reason) {
+          const errBox = document.getElementById('largeJumpReasonError');
+          if (errBox) {
+            errBox.textContent = 'A written reason is required to override this check.';
+            errBox.style.display = 'block';
+          }
+          return;
+        }
+      }
+      const cb = stInfo.onConfirm;
       largeJumpConfirmState = null;
       if (modal.open) modal.close();
-      cb?.();
+      cb?.(reason);
     });
     cancelBtn?.addEventListener('click', closeOnly);
     closeBtn?.addEventListener('click', closeOnly);
@@ -1209,9 +1251,55 @@ function openLargeJumpConfirmModal({ title, message, onConfirm }) {
     });
   }
 
-  largeJumpConfirmState = { onConfirm };
+  largeJumpConfirmState = { onConfirm, requireReason: Boolean(requireReason && !hideConfirm) };
   modal.showModal();
-  confirmBtn?.focus();
+  if (requireReason && !hideConfirm) reasonInp?.focus();
+  else (hideConfirm ? cancelBtn : confirmBtn)?.focus();
+}
+
+function checkAndHandleShiftIntegrityBlock(actionLabel, onProceed) {
+  const violations = findShiftIntegrityViolations(state);
+  if (violations.length === 0) return false;
+  const auth = canUserCorrectReports(state, getActiveLoginSession());
+  const msg = violations.map(v => v.message).join('\n');
+  sfx.alert();
+  openLargeJumpConfirmModal({
+    headerText: 'Shift Integrity Check',
+    title: `${actionLabel} blocked (${violations.length} issue${violations.length === 1 ? '' : 's'})`,
+    message: auth.allowed
+      ? msg
+      : `${msg}\n\nPlease call the owner or manager to approve.`,
+    confirmLabel: 'Override & Continue',
+    requireReason: auth.allowed,
+    hideConfirm: !auth.allowed,
+    onConfirm: (reason) => {
+      if (!Array.isArray(state.integrityOverrides)) state.integrityOverrides = [];
+      if (!Array.isArray(state.auditTrail)) state.auditTrail = [];
+      const ts = new Date().toISOString();
+      const actor = getActiveLoginSession()?.username || state.cashierName || 'owner';
+      const role = getActiveLoginSession()?.role || 'OWNER';
+      for (const v of violations) {
+        const ov = {
+          id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: v.type,
+          boxNumber: v.boxNumber ?? null,
+          packNumber: v.packNumber || '',
+          gameName: v.gameName || '',
+          shiftId: state.shiftId || null,
+          reason,
+          actor,
+          role,
+          timestamp: ts
+        };
+        state.integrityOverrides.push(ov);
+        state.auditTrail.unshift({ ...ov, action: 'INTEGRITY_OVERRIDE', note: v.message });
+      }
+      state.auditTrail = state.auditTrail.slice(0, 500);
+      saveState(state);
+      onProceed?.();
+    }
+  });
+  return true;
 }
 
 function buildEmailReportSummary(reportType, targetDate = null) {
@@ -2142,9 +2230,6 @@ function sanitizeAndMigrateSlots() {
       if (!slot.packSize) {
         slot.packSize = explicitSize || std.packSize;
         modified = true;
-      } else if (!explicitSize && slot.packSize !== std.packSize) {
-        slot.packSize = std.packSize;
-        modified = true;
       }
     }
     if (slot.status === 'ACTIVE' && (slot.currentTicket === null || slot.currentTicket === undefined)) {
@@ -2541,16 +2626,19 @@ function rbFillFromBarcode(raw) {
       return;
     }
     if (!parsed || !parsed.isValid) {
-      if (parsed?.isUncatalogued && !parsed.wrongJurisdiction && !parsed.isRetailProduct) {
-        openSetTicketDetailsModal(clean);
+      if (parsed?.isUncatalogued && !parsed.wrongJurisdiction && !parsed.isRetailProduct && parsed.gameNumber) {
+        gid = parsed.gameNumber || '';
+        pack = formatStorePackNumber(parsed.basePackNumber || parsed.packNumber || '', '', 'SC', getCurrentStoreId(), getStoresList());
+        pos = (parsed.ticketString || defFirstStr).padStart(3, '0');
+      } else {
+        if (parsed?.error) showToast(`⚠️ ${parsed.error}`, 'error');
         return;
       }
-      if (parsed?.error) showToast(`⚠️ ${parsed.error}`, 'error');
-      return;
+    } else {
+      gid = parsed.gameNumber || '';
+      pack = formatStorePackNumber(parsed.basePackNumber || parsed.packNumber || '', '', 'SC', getCurrentStoreId(), getStoresList());
+      pos = (parsed.ticketString || defFirstStr).padStart(3, '0');
     }
-    gid = parsed.gameNumber || '';
-    pack = formatStorePackNumber(parsed.basePackNumber || parsed.packNumber || '', '', 'SC', getCurrentStoreId(), getStoresList());
-    pos = (parsed.ticketString || defFirstStr).padStart(3, '0');
   } else {
     const m = clean.replace(/\s/g, '').match(/^(\d{4})-?(\d{6,7})-?(\d{3})?/);
     parsed = parseStoreLotteryBarcode(clean, cgList, 'GA', getCurrentStoreId(), getStoresList());
@@ -2950,7 +3038,7 @@ function setupReceiveBookModernModal() {
         originalBarcode: rbState.scOrigBarcode || rbState.code || ''
       });
     }
-    const skipScCatalogOverride = jur === 'SC' && (Boolean(findScelGame(gid)) || rbChanged);
+    const skipScCatalogOverride = jur === 'SC' && (Boolean(findScelGame(gid)) || (rbChanged && Boolean(rbState.scBaseline?.gameName)));
     if (!skipScCatalogOverride) {
       if (!Array.isArray(state.customGames)) {
         state.customGames = (state.customGames && typeof state.customGames === 'object') ? Object.values(state.customGames) : [];
@@ -3282,14 +3370,6 @@ function initPOS() {
   _eventListenersInitialized = true;
 
   // Align active store immediately before background sync so stale store state never flashes
-  const hasSyncSession = () => {
-    const signedOut = sessionStorage.getItem('lotto_signed_out') === 'true' || localStorage.getItem('lotto_signed_out') === 'true';
-    if (signedOut) return false;
-    const rawSess = sessionStorage.getItem('lotto_session_user') || localStorage.getItem('lotto_session_user');
-    if (rawSess) return true;
-    return (typeof navigator !== 'undefined' && (navigator.webdriver || navigator.userAgent.includes('Headless'))) ||
-      (typeof window !== 'undefined' && window.location.search.includes('bypass_login'));
-  };
 
   try {
     const rawSessInit = sessionStorage.getItem('lotto_session_user') || localStorage.getItem('lotto_session_user');
@@ -3362,13 +3442,36 @@ function initPOS() {
       if (serverState.cashierName === 'master') serverState.cashierName = 'Platform Administrator';
     }
 
-    if (!reconcileConflict && !shouldUseServerState(serverState, state)) {
-      if (pushLocalIfNewer || state?.pendingServerSync) saveState(state, sid);
+    const hasUnsyncedLocal = Boolean(state?.pendingServerSync);
+    const localOlderShift = compareShiftRecency(state, serverState) < 0;
+    const serverNewer = Number(serverState.serverRevision || 1) > Number(state?.serverRevision || 0);
+    if (!reconcileConflict && !localOlderShift && !shouldUseServerState(serverState, state)) {
+      if (pushLocalIfNewer || hasUnsyncedLocal) saveState(state, sid);
       return false;
     }
 
-    if (reconcileConflict && !serverState.dataCleared) {
+    if (localOlderShift) {
+      // Layer 2: local copy is from an older shift than the server — replace outright, archive old copy, never merge boxes.
+      const archEntry = archiveStaleLocalCopy(sid, state, 'Local copy was from an older shift than server');
+      const nextAudit = [archEntry, ...(Array.isArray(serverState.auditTrail) ? serverState.auditTrail : [])].slice(0, 500);
+      Object.keys(state).forEach(k => delete state[k]);
+      Object.assign(state, JSON.parse(JSON.stringify(serverState)));
+      state.auditTrail = nextAudit;
+      state.serverRevision = Number(serverState.serverRevision) || 1;
+      delete state.pendingServerSync;
+      if (typeof showToast === 'function') {
+        showToast('Old data replaced. Latest store data loaded.', 'warning');
+      }
+    } else if ((reconcileConflict || (hasUnsyncedLocal && serverNewer)) && !serverState.dataCleared) {
       const reconciled = reconcileConflictingStates(state, serverState);
+      if (reconciled._staleLocalArchived) {
+        const archEntry = archiveStaleLocalCopy(sid, state, 'Reconciliation detected older local shift');
+        delete reconciled._staleLocalArchived;
+        reconciled.auditTrail = [archEntry, ...(Array.isArray(reconciled.auditTrail) ? reconciled.auditTrail : [])].slice(0, 500);
+        if (typeof showToast === 'function') {
+          showToast('Old data replaced. Latest store data loaded.', 'warning');
+        }
+      }
       Object.assign(state, reconciled);
     } else {
       const preservedHistory = mergeUniqueShiftHistory(state.shiftHistory, serverState.shiftHistory);
@@ -3465,6 +3568,10 @@ function initPOS() {
     if (!activeSid || state.shiftStatus === 'SCANNING_END_SHIFT' || state.isUpdatingInventory) return;
     loadPOSStateFromDB(activeSid).then(serverState => {
       if (state.shiftStatus === 'SCANNING_END_SHIFT') return;
+      if (serverState && compareShiftRecency(state, serverState) < 0) {
+        applyLoadedServerState(serverState, activeSid);
+        return;
+      }
       if (serverState && state?.pendingServerSync && Number(serverState.serverRevision || 1) > Number(state.serverRevision || 0)) {
         void handleServerStateConflict();
         return;
@@ -3502,6 +3609,33 @@ function initPOS() {
   }
 
   window.addEventListener('focus', syncWithServerIfActive);
+  window.addEventListener('lotto:stale-shift-rejected', async () => {
+    const activeSid = getCurrentStoreId();
+    if (!activeSid) return;
+    const serverState = await loadPOSStateFromDB(activeSid).catch(() => null);
+    if (!serverState || !Array.isArray(serverState.slots)) return;
+    const archEntry = archiveStaleLocalCopy(activeSid, state, 'Server rejected stale shift (409 STALE_SHIFT)');
+    const nextAudit = [archEntry, ...(Array.isArray(serverState.auditTrail) ? serverState.auditTrail : [])].slice(0, 500);
+    Object.keys(state).forEach(k => delete state[k]);
+    Object.assign(state, JSON.parse(JSON.stringify(serverState)));
+    state.auditTrail = nextAudit;
+    state.storeId = activeSid;
+    state.serverRevision = Number(serverState.serverRevision) || 1;
+    delete state.pendingServerSync;
+    window.state = state;
+    window.__state = state;
+    saveState(state, activeSid, { skipSync: true });
+    if (typeof updateStoreBrandDisplay === 'function') updateStoreBrandDisplay();
+    renderHeaderAndMetrics();
+    renderDispenserRack();
+    renderSlotsRibbon();
+    if (typeof renderInventoryView === 'function') renderInventoryView();
+    if (typeof renderDayReportView === 'function') renderDayReportView();
+    if (typeof renderHistoryView === 'function') renderHistoryView();
+    if (typeof showToast === 'function') {
+      showToast('Old data replaced. Latest store data loaded.', 'warning');
+    }
+  });
   window.addEventListener('lotto:server-state-newer', () => {
     void handleServerStateConflict();
   });
@@ -3525,7 +3659,166 @@ function initPOS() {
 // Rendering Functions
 // -------------------------------------------------------------
 
+let _adminEditLockState = { storeId: null, isTestStore: false, isRealClientStore: false, unlocked: false, expiresAt: null };
+let _adminEditLockFetchToken = 0;
+let _adminReadOnlyBindingsDone = false;
+
+function isAdminSessionActive() {
+  try {
+    const sess = JSON.parse(sessionStorage.getItem('lotto_session_user') || localStorage.getItem('lotto_session_user') || 'null');
+    return Boolean(sess && (sess.isAdmin || sess.role === 'SUPER_ADMIN'));
+  } catch (_) {
+    return false;
+  }
+}
+
+function isKnownNonClientStore(storeId) {
+  const sid = String(storeId || '').trim();
+  if (!sid || sid === 'store_admin' || sid === 'store_admin_test_ga' || sid === 'store_admin_test_sc') return true;
+  const stores = getStoresList();
+  const rec = Array.isArray(stores) ? stores.find(s => s && (s.id === sid || s.storeId === sid)) : null;
+  if (rec?.isTestStore) return true;
+  const admStores = getLocalAdminState()?.stores || [];
+  const admRec = Array.isArray(admStores) ? admStores.find(s => s && s.storeId === sid) : null;
+  return Boolean(admRec?.isTestStore);
+}
+
+function isAdminViewingReadOnlyClientStore(storeId = null) {
+  if (!isAdminSessionActive()) return false;
+  const sid = String(storeId || getCurrentStoreId() || state?.storeId || '').trim();
+  if (!sid || isKnownNonClientStore(sid)) return false;
+  if (_adminEditLockState.storeId === sid && _adminEditLockState.unlocked && Number(_adminEditLockState.expiresAt) > Date.now()) {
+    return false;
+  }
+  return true;
+}
+window.__isAdminReadOnlyClientStore = isAdminViewingReadOnlyClientStore;
+
+function blockIfAdminReadOnlyClientStore() {
+  if (!isAdminViewingReadOnlyClientStore()) return false;
+  showToast('REAL CLIENT STORE: view only. Click Enable editing to make changes.', 'error');
+  updateAdminReadOnlyBannerUI();
+  return true;
+}
+
+function bindAdminReadOnlyControls() {
+  if (_adminReadOnlyBindingsDone) return;
+  _adminReadOnlyBindingsDone = true;
+  const modal = document.getElementById('adminUnlockEditModal');
+  const input = document.getElementById('inputConfirmUnlockStoreName');
+  const errEl = document.getElementById('adminUnlockEditError');
+  const nameEl = document.getElementById('labelConfirmUnlockStoreName');
+  const closeModal = () => {
+    if (modal?.open && typeof modal.close === 'function') modal.close();
+    else modal?.removeAttribute('open');
+  };
+  document.getElementById('btnAdminEnableEdit')?.addEventListener('click', () => {
+    const sid = getCurrentStoreId() || state?.storeId || '';
+    const admRec = (getLocalAdminState()?.stores || []).find(s => s && s.storeId === sid);
+    const storeName = admRec?.storeName || state?.storeName || sid;
+    if (nameEl) nameEl.textContent = storeName;
+    if (input) input.value = '';
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    if (modal) {
+      if (typeof modal.showModal === 'function') {
+        if (!modal.open) modal.showModal();
+      } else {
+        modal.setAttribute('open', '');
+      }
+      setTimeout(() => input?.focus(), 50);
+    }
+  });
+  document.getElementById('btnCloseAdminUnlockEdit')?.addEventListener('click', closeModal);
+  document.getElementById('btnCancelAdminUnlockEdit')?.addEventListener('click', closeModal);
+  document.getElementById('btnConfirmAdminUnlockEdit')?.addEventListener('click', async () => {
+    const sid = getCurrentStoreId() || state?.storeId || '';
+    const typed = String(input?.value || '').trim();
+    const res = await unlockAdminStoreEdit(sid, typed);
+    if (!res.ok || !res.success) {
+      if (errEl) {
+        errEl.style.display = 'block';
+        errEl.textContent = res.message || 'Store name does not match.';
+      }
+      return;
+    }
+    _adminEditLockState = { storeId: sid, isTestStore: false, isRealClientStore: true, unlocked: true, expiresAt: res.expiresAt };
+    closeModal();
+    updateAdminReadOnlyBannerUI();
+    showToast('Editing enabled for 30 minutes. Changes are audited.', 'warning');
+  });
+  document.getElementById('btnAdminLockEditNow')?.addEventListener('click', async () => {
+    const sid = getCurrentStoreId() || state?.storeId || '';
+    await lockAdminStoreEdit(sid);
+    _adminEditLockState = { storeId: sid, isTestStore: false, isRealClientStore: true, unlocked: false, expiresAt: null };
+    updateAdminReadOnlyBannerUI();
+    showToast('Real client store locked (view only).', 'info');
+  });
+  window.addEventListener('lotto:read-only-client-store', (ev) => {
+    const sid = ev?.detail?.storeId || getCurrentStoreId() || '';
+    if (sid) {
+      _adminEditLockState = { storeId: sid, isTestStore: false, isRealClientStore: true, unlocked: false, expiresAt: null };
+    }
+    updateAdminReadOnlyBannerUI();
+    showToast(ev?.detail?.message || 'REAL CLIENT STORE: view only.', 'error');
+  });
+}
+
+function updateAdminReadOnlyBannerUI() {
+  bindAdminReadOnlyControls();
+  const banner = document.getElementById('adminReadOnlyBanner');
+  if (!banner) return;
+  const textEl = document.getElementById('adminReadOnlyBannerText');
+  const btnEnable = document.getElementById('btnAdminEnableEdit');
+  const btnLock = document.getElementById('btnAdminLockEditNow');
+  const sid = String(getCurrentStoreId() || state?.storeId || '').trim();
+  if (!isAdminSessionActive() || !sid || isKnownNonClientStore(sid)) {
+    banner.style.display = 'none';
+    return;
+  }
+  const unlocked = _adminEditLockState.storeId === sid && _adminEditLockState.unlocked && Number(_adminEditLockState.expiresAt) > Date.now();
+  if (unlocked) {
+    const mins = Math.max(1, Math.ceil((Number(_adminEditLockState.expiresAt) - Date.now()) / 60000));
+    const until = new Date(_adminEditLockState.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    banner.style.background = '#fffbeb';
+    banner.style.borderColor = '#f59e0b';
+    banner.style.color = '#92400e';
+    if (textEl) textEl.textContent = `REAL CLIENT STORE: editing unlocked (${mins} min left, until ${until})`;
+    if (btnEnable) btnEnable.style.display = 'none';
+    if (btnLock) btnLock.style.display = 'inline-block';
+  } else {
+    banner.style.background = '#fef2f2';
+    banner.style.borderColor = '#ef4444';
+    banner.style.color = '#991b1b';
+    if (textEl) textEl.textContent = 'REAL CLIENT STORE: view only';
+    if (btnEnable) btnEnable.style.display = 'inline-block';
+    if (btnLock) btnLock.style.display = 'none';
+  }
+  banner.style.display = 'flex';
+}
+
+async function refreshAdminStoreEditLockStatus(storeId = null) {
+  const sid = String(storeId || getCurrentStoreId() || state?.storeId || '').trim();
+  if (!isAdminSessionActive() || !sid || isKnownNonClientStore(sid)) {
+    updateAdminReadOnlyBannerUI();
+    return;
+  }
+  const token = ++_adminEditLockFetchToken;
+  const data = await fetchStoreEditLockStatus(sid);
+  if (token !== _adminEditLockFetchToken) return;
+  if (data && data.success) {
+    _adminEditLockState = {
+      storeId: sid,
+      isTestStore: Boolean(data.isTestStore),
+      isRealClientStore: Boolean(data.isRealClientStore),
+      unlocked: Boolean(data.unlocked),
+      expiresAt: data.expiresAt || null
+    };
+  }
+  updateAdminReadOnlyBannerUI();
+}
+
 function updatePosRetailerAuthUI() {
+  updateAdminReadOnlyBannerUI();
   const banner = document.getElementById('posRetailerAuthBanner');
   if (!banner) return;
   const textEl = document.getElementById('posRetailerAuthBannerText') || banner;
@@ -4258,7 +4551,9 @@ function renderDispenserRack() {
         </div>
         ${slot.status === 'SOLD_OUT'
           ? `<span class="card-scan-badge sold-out" style="margin-top:4px;background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;">SOLD OUT (${soldThisShift} sold)</span>`
-          : ((isScanning && !slot.needsActivation) ? (slot.scannedInEndShift ? '<span class="card-scan-badge done" style="margin-top:4px;">✓ SCANNED</span>' : '<span class="card-scan-badge pending" style="margin-top:4px;">SCAN</span>') : '')}
+          : (slot.needsActivation
+            ? '<span class="card-scan-badge pending" style="margin-top:4px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;">NEEDS ACTIVATION</span>'
+            : ((isScanning && !slot.needsActivation) ? (slot.scannedInEndShift ? '<span class="card-scan-badge done" style="margin-top:4px;">✓ SCANNED</span>' : '<span class="card-scan-badge pending" style="margin-top:4px;">SCAN</span>') : ''))}
       </div>
     `;
 
@@ -4987,12 +5282,17 @@ function openBoxAdjustModal(slot) {
     updateRemoveButtonAppearance();
     btnExecuteRemoveBox.onclick = () => {
       if (!currentAdjustingSlot) return;
+      const runBoxRemove = (authInfo = null) => {
+      if (!currentAdjustingSlot) return;
       const boxNum = currentAdjustingSlot.boxNumber;
       const packNum = currentAdjustingSlot.packNumber;
       const price = currentAdjustingSlot.price || 0;
       const packSize = currentAdjustingSlot.packSize || 100;
       const startTicket = currentAdjustingSlot.startTicket || 0;
       const rmTicket = rmPosInput ? (parseInt(rmPosInput.value, 10) || currentTicket) : currentTicket;
+      const slotSnapshot = JSON.parse(JSON.stringify(currentAdjustingSlot));
+      const prevSoldOutLen = Array.isArray(state.soldOutThisShift) ? state.soldOutThisShift.length : 0;
+      const prevPtoLen = Array.isArray(state.partialTakeOuts) ? state.partialTakeOuts.length : 0;
 
       // 1. Calculate sold tickets using explicit pack direction and record sales if tickets were sold
       const sold = calculateSlotSoldTickets({ ...currentAdjustingSlot, startTicket, currentTicket: rmTicket, packSize });
@@ -5098,6 +5398,7 @@ function openBoxAdjustModal(slot) {
         if (!state.partialTakeOuts) state.partialTakeOuts = [];
         state.partialTakeOuts.push({
           id: 'pto_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+          shiftId: state.shiftId || null,
           gameId: currentAdjustingSlot.gameId,
           barcodePrefix: removeGameNum,
           jurisdiction: removeJur,
@@ -5127,6 +5428,35 @@ function openBoxAdjustModal(slot) {
 
       // Clear all slot & pack metadata cleanly
       resetSlotToEmpty(currentAdjustingSlot);
+      recordInventoryAudit(state, selectedRemoveReason === 'Returned' ? 'BOX_RETURN_TO_STOCK' : `BOX_${String(selectedRemoveReason || 'REMOVED').toUpperCase()}`, {
+        boxNumber: boxNum,
+        packNumber: packNum,
+        gameName: cleanName,
+        actor: authInfo?.actor || state.cashierName || 'cashier',
+        role: authInfo?.role || '',
+        reason: authInfo?.reason || selectedRemoveReason
+      });
+      recordInventoryMutation(state, {
+        action: selectedRemoveReason === 'Returned' ? 'RETURN' : String(selectedRemoveReason || 'DISCONTINUED').toUpperCase(),
+        boxNumber: boxNum,
+        packNumber: packNum,
+        basePackNumber: removeBasePack,
+        checkDigit: removeCheckDigit,
+        gameNumber: removeGameNum,
+        jurisdiction: removeJur,
+        actor: authInfo?.actor || state.cashierName || 'cashier',
+        role: authInfo?.role || '',
+        reason: authInfo?.reason || selectedRemoveReason
+      });
+      recordUndoAction({
+        type: 'REMOVE_BOX_BOOK',
+        boxNumber: boxNum,
+        slotSnapshot,
+        reason: selectedRemoveReason,
+        addedSoldOut: (Array.isArray(state.soldOutThisShift) && state.soldOutThisShift.length > prevSoldOutLen) ? state.soldOutThisShift[state.soldOutThisShift.length - 1] : null,
+        addedPtoId: (Array.isArray(state.partialTakeOuts) && state.partialTakeOuts.length > prevPtoLen) ? state.partialTakeOuts[state.partialTakeOuts.length - 1]?.id : null,
+        packRef: { packNumber: packNum, basePackNumber: removeBasePack, checkDigit: removeCheckDigit, barcodePrefix: removeGameNum, jurisdiction: removeJur }
+      });
 
       // Update visible box numbers
       if (Array.isArray(state.visibleBoxNumbers)) {
@@ -5155,6 +5485,12 @@ function openBoxAdjustModal(slot) {
       } else {
         sfx.alert?.();
         showToast(`✓ Removed Pack ${formatDisplayPackNumber(packNum)} from Box ${boxNum} (${selectedRemoveReason}) at ticket #${String(rmTicket).padStart(3, '0')}. Box is now empty.`, 'warn');
+      }
+      };
+      if (selectedRemoveReason === 'Discontinued' || selectedRemoveReason === 'Damaged') {
+        authorizeDestructiveAction(`Remove Box #${currentAdjustingSlot.boxNumber} as ${selectedRemoveReason}`, runBoxRemove, { defaultReason: selectedRemoveReason });
+      } else {
+        runBoxRemove({ actor: state.cashierName || 'cashier', reason: 'Returned to Safe' });
       }
     };
   }
@@ -5461,6 +5797,8 @@ export function openInStockDetailModal(item) {
       targetSlot.isCountdown = resolveStorePackDirection(packSize, curVal, null, typeof item.isCountdown === 'boolean' ? item.isCountdown : null);
       targetSlot.ticketsInBox = Math.max(0, packSize - curVal);
       targetSlot.activatedThisShift = true;
+      targetSlot.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      targetSlot.activatedAtIso = new Date().toISOString();
       targetSlot.daysActive = 1;
       targetSlot.jurisdiction = assignJur;
       targetSlot.checkDigit = item.checkDigit || (assignJur === 'GA' && String(item.packNumber).length === 7 ? String(item.packNumber).slice(6) : null);
@@ -5689,45 +6027,61 @@ export function openInStockDetailModal(item) {
         sfx.success?.();
         showToast(`✓ Pack ${formatActiveStorePackNumber(item)} (${cleanName}) is saved In-Stock in inventory.`, 'success');
       } else {
-        if (Array.isArray(state.inStockInventory)) {
-          state.inStockInventory = state.inStockInventory.filter(p =>
-            p !== item && !(item.id && p.id === item.id) && !isSamePhysicalPackInStore(p, item, itemJur)
-          );
-        }
-        if (!Array.isArray(state.partialTakeOuts)) state.partialTakeOuts = [];
-        state.partialTakeOuts.push({
-          id: 'pto_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-          gameId: item.gameId || (item.gameNumber || '').replace('Game ', '') || itemGameNum,
-          barcodePrefix: itemGameNum,
-          jurisdiction: itemJur,
-          gameName: cleanName,
-          price: price,
-          packNumber: String(item.packNumber),
-          basePackNumber: itemBasePack,
-          packCombined: itemPackCombined,
-          checkDigit: itemCheckDigit,
-          packSize: packSize,
-          fromBoxNumber: item.boxNumber || null,
-          currentTicket: parseInt(curPos, 10) || 0,
-          ticketsCount: Math.max(0, packSize - (parseInt(curPos, 10) || 0)),
-          totalValue: Math.max(0, packSize - (parseInt(curPos, 10) || 0)) * price,
-          status: (selectedInStockRemoveReason || 'Discontinued').toUpperCase(),
-          reason: selectedInStockRemoveReason || 'Discontinued',
-          takenOutAt: new Date().toISOString(),
-          takenOutAtDisplay: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-        });
-        if (selectedInStockRemoveReason === 'Discontinued') {
-          state.discontinuedCount = (state.discontinuedCount || 0) + 1;
-        } else if (selectedInStockRemoveReason === 'Damaged') {
-          state.damagedCount = (state.damagedCount || 0) + 1;
-        }
-        saveState(state);
-        if (typeof renderInventoryTable === 'function') renderInventoryTable();
-        if (typeof renderInventoryView === 'function') renderInventoryView();
-        if (typeof renderInventoryStatusModal === 'function') renderInventoryStatusModal();
-        boxAdjustModal.close();
-        sfx.alert?.();
-        showToast(`✓ Removed Pack ${formatDisplayPackNumber(item)} (${selectedInStockRemoveReason}) from inventory.`, 'warn');
+        authorizeDestructiveAction(`Remove Pack ${formatDisplayPackNumber(item)} as ${selectedInStockRemoveReason || 'Discontinued'}`, (authInfo) => {
+          const prevInStockSnapshot = Array.isArray(state.inStockInventory) ? JSON.parse(JSON.stringify(state.inStockInventory)) : [];
+          if (Array.isArray(state.inStockInventory)) {
+            state.inStockInventory = state.inStockInventory.filter(p =>
+              p !== item && !(item.id && p.id === item.id) && !isSamePhysicalPackInStore(p, item, itemJur)
+            );
+          }
+          if (!Array.isArray(state.partialTakeOuts)) state.partialTakeOuts = [];
+          const ptoRec = {
+            id: 'pto_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+            shiftId: state.shiftId || null,
+            gameId: item.gameId || (item.gameNumber || '').replace('Game ', '') || itemGameNum,
+            barcodePrefix: itemGameNum,
+            jurisdiction: itemJur,
+            gameName: cleanName,
+            price: price,
+            packNumber: String(item.packNumber),
+            basePackNumber: itemBasePack,
+            packCombined: itemPackCombined,
+            checkDigit: itemCheckDigit,
+            packSize: packSize,
+            fromBoxNumber: item.boxNumber || null,
+            currentTicket: parseInt(curPos, 10) || 0,
+            ticketsCount: Math.max(0, packSize - (parseInt(curPos, 10) || 0)),
+            totalValue: Math.max(0, packSize - (parseInt(curPos, 10) || 0)) * price,
+            status: (selectedInStockRemoveReason || 'Discontinued').toUpperCase(),
+            reason: selectedInStockRemoveReason || 'Discontinued',
+            removedBy: authInfo.actor,
+            removedReason: authInfo.reason,
+            takenOutAt: new Date().toISOString(),
+            takenOutAtDisplay: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          };
+          state.partialTakeOuts.push(ptoRec);
+          if (selectedInStockRemoveReason === 'Discontinued') {
+            state.discontinuedCount = (state.discontinuedCount || 0) + 1;
+          } else if (selectedInStockRemoveReason === 'Damaged') {
+            state.damagedCount = (state.damagedCount || 0) + 1;
+          }
+          recordInventoryAudit(state, `IN_STOCK_${String(selectedInStockRemoveReason || 'DISCONTINUED').toUpperCase()}`, {
+            packNumber: String(item.packNumber), gameName: cleanName, actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason
+          });
+          recordInventoryMutation(state, {
+            action: String(selectedInStockRemoveReason || 'DISCONTINUED').toUpperCase(),
+            packNumber: String(item.packNumber), basePackNumber: itemBasePack, checkDigit: itemCheckDigit, gameNumber: itemGameNum, jurisdiction: itemJur,
+            actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason
+          });
+          recordUndoAction({ type: 'REMOVE_IN_STOCK', ptoId: ptoRec.id, prevInStockSnapshot, reason: selectedInStockRemoveReason });
+          saveState(state);
+          if (typeof renderInventoryTable === 'function') renderInventoryTable();
+          if (typeof renderInventoryView === 'function') renderInventoryView();
+          if (typeof renderInventoryStatusModal === 'function') renderInventoryStatusModal();
+          boxAdjustModal.close();
+          sfx.alert?.();
+          showToast(`✓ Removed Pack ${formatDisplayPackNumber(item)} (${selectedInStockRemoveReason}) from inventory (Undo available).`, 'warn');
+        }, { defaultReason: selectedInStockRemoveReason || 'Discontinued' });
       }
     };
   }
@@ -6170,6 +6524,7 @@ function handleConfirmPartialTakeOut() {
     if (!state.partialTakeOuts) state.partialTakeOuts = [];
     const ptoRecord = {
       id: 'pto_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+      shiftId: state.shiftId || null,
       gameId: slot.gameId,
       barcodePrefix: ptoGameNum,
       jurisdiction: ptoJur || null,
@@ -6323,6 +6678,8 @@ function handlePtoActivate() {
   slot.ticketsInBox = pto.ticketsCount || 0;
   slot.status = 'ACTIVE';
   slot.activatedThisShift = true;
+  slot.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  slot.activatedAtIso = new Date().toISOString();
   slot.scannedBarcodes = [];
   slot.soldBarcodes = [];
 
@@ -6349,23 +6706,136 @@ function handlePtoActivate() {
 function handlePtoDelete() {
   if (!currentPtoActionItem) return;
   const pto = currentPtoActionItem;
-  if (!confirm(`Are you sure you want to permanently delete/discard partial pack #${formatDisplayPackNumber(pto.packNumber)} (${pto.ticketsCount} tickets) from inventory?`)) {
-    return;
-  }
-
-  state.partialTakeOuts = (state.partialTakeOuts || []).filter(item => item.id !== pto.id && !isSamePhysicalPackInStore(item, pto, pto.jurisdiction || state.lotteryJurisdiction));
-
-  saveState(state);
-  sfx.trash();
-  document.getElementById('partialTakeOutActionModal')?.close();
-
-  renderHeaderAndMetrics();
-  renderInventoryTable();
-  if (typeof renderInventoryStatusModal === 'function') renderInventoryStatusModal();
-
-  showToast(`🗑️ Partial pack #${pto.packNumber} deleted from store inventory.`, 'info');
-  currentPtoActionItem = null;
+  authorizeDestructiveAction(`Archive partial pack #${formatDisplayPackNumber(pto.packNumber)}`, (authInfo) => {
+    const prevSnapshot = JSON.parse(JSON.stringify(pto));
+    pto.previousStatus = pto.status || 'DISCONTINUED';
+    pto.status = 'ARCHIVED';
+    pto.deletedAt = new Date().toISOString();
+    pto.deletedBy = authInfo.actor;
+    pto.deletedReason = authInfo.reason;
+    recordInventoryAudit(state, 'ARCHIVE_DELETE', {
+      packNumber: pto.packNumber, gameName: pto.gameName, sourceList: 'partialTakeOuts', actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason
+    });
+    recordInventoryMutation(state, {
+      action: 'ARCHIVE_DELETE', recordId: pto.id, packNumber: pto.packNumber, basePackNumber: pto.basePackNumber, checkDigit: pto.checkDigit, gameNumber: pto.barcodePrefix, jurisdiction: pto.jurisdiction || state.lotteryJurisdiction, actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason
+    });
+    recordUndoAction({ type: 'ARCHIVE_PTO', ptoId: pto.id, prevSnapshot });
+    saveState(state);
+    sfx.trash();
+    document.getElementById('partialTakeOutActionModal')?.close();
+    renderHeaderAndMetrics();
+    renderInventoryTable();
+    if (typeof renderInventoryView === 'function') renderInventoryView();
+    if (typeof renderInventoryStatusModal === 'function') renderInventoryStatusModal();
+    showToast(`Archived partial pack #${formatDisplayPackNumber(pto.packNumber)} (restorable from Archived tab / Undo).`, 'info');
+    currentPtoActionItem = null;
+  });
 }
+
+function isOwnerOrManagerActiveSession() {
+  const sess = getActiveLoginSession();
+  if (!sess) return false;
+  if (sess.isAdmin || sess.isStoreOwner) return true;
+  const role = String(sess.role || '').trim().toUpperCase();
+  return ['STORE_OWNER', 'OWNER', 'MANAGER', 'STORE_MANAGER', 'OWNER / ADMIN', 'SUPER_ADMIN', 'ADMIN'].includes(role);
+}
+
+function triggerPreDestructiveServerBackup(reason) {
+  try {
+    const storeId = getCurrentStoreId() || state?.storeId || '';
+    if (!storeId) return;
+    fetch(`/api/pos-backups/snapshot?storeId=${encodeURIComponent(storeId)}`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'x-store-id': storeId }),
+      body: JSON.stringify({ storeId, reason })
+    }).catch(() => { });
+  } catch (_) { }
+}
+
+function authorizeDestructiveAction(label, onApproved, { defaultReason = '' } = {}) {
+  const sess = getActiveLoginSession();
+  const isOwnerMgr = isOwnerOrManagerActiveSession();
+  const complete = (actor, role, reason) => {
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      sfx.alert?.();
+      showToast('A reason is required for this action.', 'warning');
+      return false;
+    }
+    triggerPreDestructiveServerBackup(String(label || 'destructive').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40));
+    onApproved({ actor, role, reason: cleanReason });
+    return true;
+  };
+  if (isOwnerMgr) {
+    const prompted = (typeof window !== 'undefined' && typeof window.prompt === 'function')
+      ? window.prompt(`${label}\n\nEnter a reason (required):`, defaultReason)
+      : defaultReason;
+    if (prompted === null) return false;
+    return complete(sess?.name || sess?.username || state.cashierName || 'Owner', sess?.role || 'STORE_OWNER', prompted);
+  }
+  showToast('Owner or Manager PIN required for this action.', 'warning');
+  openManagerApprovalModal({
+    subtitle: `${label}. Owner/Manager PIN required.`,
+    onApprove: (approval) => {
+      const rsn = (typeof window !== 'undefined' && typeof window.prompt === 'function')
+        ? window.prompt(`${label}\n\nEnter a reason (required):`, approval?.reason || defaultReason)
+        : (approval?.reason || defaultReason);
+      if (rsn === null) return;
+      complete(approval?.manager || 'Manager', 'MANAGER', rsn);
+    }
+  });
+  return false;
+}
+
+function restoreArchivedInventoryPack(packRef) {
+  if (!packRef) return false;
+  let restored = null;
+  if (Array.isArray(state.inStockInventory)) {
+    const idx = state.inStockInventory.findIndex(p => p && p.status === 'ARCHIVED' && (
+      (packRef.id && p.id === packRef.id) || isSamePhysicalPackInStore(p, packRef, p.jurisdiction || state.lotteryJurisdiction)
+    ));
+    if (idx >= 0) {
+      const rec = state.inStockInventory[idx];
+      rec.status = rec.previousStatus === 'ARCHIVED' ? 'IN_STOCK' : (rec.previousStatus || 'IN_STOCK');
+      rec.statusLabel = 'In stock';
+      rec.statusBadgeClass = 'badge-in-stock';
+      rec.boxNumber = null;
+      rec.box = null;
+      delete rec.deletedAt;
+      delete rec.deletedBy;
+      delete rec.deletedReason;
+      restored = rec;
+    }
+  }
+  if (!restored && Array.isArray(state.partialTakeOuts)) {
+    const pIdx = state.partialTakeOuts.findIndex(p => p && p.status === 'ARCHIVED' && (
+      (packRef.id && p.id === packRef.id) || isSamePhysicalPackInStore(p, packRef, p.jurisdiction || state.lotteryJurisdiction)
+    ));
+    if (pIdx >= 0) {
+      const rec = state.partialTakeOuts[pIdx];
+      rec.status = rec.previousStatus || 'DISCONTINUED';
+      delete rec.deletedAt;
+      delete rec.deletedBy;
+      delete rec.deletedReason;
+      restored = rec;
+    }
+  }
+  if (!restored) return false;
+  const sess = getActiveLoginSession();
+  recordInventoryAudit(state, 'RESTORE_ARCHIVED', {
+    packNumber: restored.packNumber, gameName: restored.gameName, actor: sess?.name || state.cashierName || 'Owner'
+  });
+  recordInventoryMutation(state, {
+    action: 'RESTORE_ARCHIVED', recordId: restored.id, packNumber: restored.packNumber, basePackNumber: restored.basePackNumber, checkDigit: restored.checkDigit, gameNumber: restored.barcodePrefix, jurisdiction: restored.jurisdiction || state.lotteryJurisdiction, actor: sess?.name || state.cashierName || 'Owner', reason: 'Restored from archive'
+  });
+  saveState(state);
+  renderInventoryView();
+  renderDispenserRack();
+  renderHeaderAndMetrics();
+  showToast(`✓ Restored Pack ${formatActiveStorePackNumber(restored)} from archive.`, 'success');
+  return true;
+}
+window.restoreArchivedInventoryPack = restoreArchivedInventoryPack;
 
 let pendingApprovalCallback = null;
 let currentManagerPin = '';
@@ -6705,17 +7175,56 @@ function setupBoxAdjustModal() {
       subtitle: `Clearing Box #${slotToClear.boxNumber} removes an activation. A manager must approve it.`,
       onApprove: (approval) => {
         sfx.alert();
+        const slotSnapshot = JSON.parse(JSON.stringify(slotToClear));
         const clearedGameName = slotToClear.gameName || null;
-        // Record audit trail before wiping slot metadata; NEVER classify Set Count Zero as SOLD_OUT.
-        if (!state.auditTrail) state.auditTrail = [];
-        state.auditTrail.unshift({
-          action: 'LOADED_BY_MISTAKE',
+        const clearedPackNum = slotToClear.packNumber || null;
+        if (clearedPackNum) {
+          if (!Array.isArray(state.inStockInventory)) state.inStockInventory = [];
+          const cJur = slotToClear.jurisdiction || state.lotteryJurisdiction;
+          if (!state.inStockInventory.some(p => p && isSamePhysicalPackInStore(p, slotToClear, cJur))) {
+            state.inStockInventory.unshift({
+              id: 'stock_clr_' + Date.now(),
+              packNumber: String(clearedPackNum),
+              basePackNumber: slotToClear.basePackNumber || formatDisplayPackNumber(clearedPackNum),
+              packCombined: slotToClear.packCombined || String(clearedPackNum),
+              checkDigit: slotToClear.checkDigit || null,
+              barcodePrefix: slotToClear.barcodePrefix || '',
+              gameId: slotToClear.gameId || null,
+              jurisdiction: cJur || null,
+              gameName: clearedGameName || 'Scratch-Off Game',
+              price: Number(slotToClear.price) || 1,
+              packSize: `${slotToClear.packSize || 100} tickets`,
+              packSizeNum: Number(slotToClear.packSize) || 100,
+              currentTicket: Number(slotToClear.currentTicket) || 0,
+              position: String(Number(slotToClear.currentTicket) || 0).padStart(3, '0'),
+              boxNumber: null,
+              box: null,
+              status: 'IN_STOCK',
+              statusLabel: 'In stock',
+              statusBadgeClass: 'badge-in-stock',
+              receivedDate: 'Today'
+            });
+          }
+        }
+        recordInventoryAudit(state, 'LOADED_BY_MISTAKE', {
           boxNumber: slotToClear.boxNumber,
+          packNumber: clearedPackNum,
           gameName: clearedGameName,
           reason: approval.reason,
-          approvedBy: approval.manager,
-          timestamp: new Date().toISOString()
+          approvedBy: approval.manager
         });
+        recordInventoryMutation(state, {
+          action: 'LOADED_BY_MISTAKE',
+          boxNumber: slotToClear.boxNumber,
+          packNumber: clearedPackNum,
+          basePackNumber: slotToClear.basePackNumber,
+          checkDigit: slotToClear.checkDigit,
+          gameNumber: slotToClear.barcodePrefix,
+          jurisdiction: slotToClear.jurisdiction || state.lotteryJurisdiction,
+          actor: approval.manager,
+          reason: approval.reason
+        });
+        recordUndoAction({ type: 'LOADED_BY_MISTAKE', boxNumber: slotToClear.boxNumber, slotSnapshot });
         clearSlotToEmptyAndSyncRack(slotToClear);
 
         saveState(state);
@@ -6728,7 +7237,7 @@ function setupBoxAdjustModal() {
         if (typeof renderInventoryView === 'function') renderInventoryView();
         if (typeof renderHistoryView === 'function') renderHistoryView();
         if (typeof populateSettingsInputs === 'function') populateSettingsInputs();
-        showToast(`📦 Box #${slotToClear.boxNumber} cleared (${approval.manager} approved: ${approval.reason}).`, 'info');
+        showToast(`📦 Box #${slotToClear.boxNumber} cleared & returned to In-Stock (${approval.manager} approved: ${approval.reason}).`, 'info');
       }
     });
   });
@@ -6780,9 +7289,40 @@ function setupBoxAdjustModal() {
     });
 
     if (newCount === 0 && !isStarting && !(currentAdjustingSlot.isCountdown === true && !isActiveStoreCountUpOnly())) {
-      // Setting count to 0 empties the box cleanly without classifying it as SOLD_OUT.
+      // Setting count to 0 returns pack to In-Stock and empties the box cleanly without classifying as SOLD_OUT.
+      const zeroSnap = JSON.parse(JSON.stringify(currentAdjustingSlot));
+      if (zeroSnap.packNumber) {
+        if (!Array.isArray(state.inStockInventory)) state.inStockInventory = [];
+        const zJur = zeroSnap.jurisdiction || state.lotteryJurisdiction;
+        if (!state.inStockInventory.some(p => p && isSamePhysicalPackInStore(p, zeroSnap, zJur))) {
+          state.inStockInventory.unshift({
+            id: 'stock_zero_' + Date.now(),
+            packNumber: String(zeroSnap.packNumber),
+            basePackNumber: zeroSnap.basePackNumber || formatDisplayPackNumber(zeroSnap.packNumber),
+            packCombined: zeroSnap.packCombined || String(zeroSnap.packNumber),
+            checkDigit: zeroSnap.checkDigit || null,
+            barcodePrefix: zeroSnap.barcodePrefix || '',
+            gameId: zeroSnap.gameId || null,
+            jurisdiction: zJur || null,
+            gameName: zeroSnap.gameName || 'Scratch-Off Game',
+            price: Number(zeroSnap.price) || 1,
+            packSize: `${zeroSnap.packSize || 100} tickets`,
+            packSizeNum: Number(zeroSnap.packSize) || 100,
+            currentTicket: Number(zeroSnap.currentTicket) || 0,
+            position: String(Number(zeroSnap.currentTicket) || 0).padStart(3, '0'),
+            boxNumber: null,
+            box: null,
+            status: 'IN_STOCK',
+            statusLabel: 'In stock',
+            statusBadgeClass: 'badge-in-stock',
+            receivedDate: 'Today'
+          });
+        }
+        recordInventoryAudit(state, 'SET_COUNT_ZERO', { boxNumber: zeroSnap.boxNumber, packNumber: zeroSnap.packNumber, gameName: zeroSnap.gameName });
+        recordInventoryMutation(state, { action: 'SET_COUNT_ZERO', boxNumber: zeroSnap.boxNumber, packNumber: zeroSnap.packNumber, basePackNumber: zeroSnap.basePackNumber, checkDigit: zeroSnap.checkDigit, gameNumber: zeroSnap.barcodePrefix, jurisdiction: zJur, reason: 'Set count to 0' });
+      }
       clearSlotToEmptyAndSyncRack(currentAdjustingSlot);
-      showToast(`📦 Box #${currentAdjustingSlot.boxNumber} count set to 0 (Emptied).`, 'info');
+      showToast(`📦 Box #${currentAdjustingSlot.boxNumber} count set to 0 (returned to In-Stock).`, 'info');
     } else if (newCount >= packSize && !isStarting) {
       const boxNum = currentAdjustingSlot.boxNumber;
       const priceVal = currentAdjustingSlot.price || 0;
@@ -7962,6 +8502,11 @@ function commitBoxActivation() {
   }
 
   // Remove from warehouse inventory and in-stock inventory ONLY matching this canonical physical pack
+  const prevSlotBeforeAct = JSON.parse(JSON.stringify(targetSlot));
+  const removedStockBeforeAct = Array.isArray(state.inStockInventory)
+    ? state.inStockInventory.find(p => isSamePhysicalPackInStore(p, actPackRef, actPackJur))
+    : null;
+  const removedStockSnapshot = removedStockBeforeAct ? JSON.parse(JSON.stringify(removedStockBeforeAct)) : null;
   state.inventory = (state.inventory || []).filter(p => !isSamePhysicalPackInStore(p, actPackRef, actPackJur));
   if (Array.isArray(state.inStockInventory)) {
     state.inStockInventory = state.inStockInventory.filter(p => !isSamePhysicalPackInStore(p, actPackRef, actPackJur));
@@ -8026,6 +8571,7 @@ function commitBoxActivation() {
   targetSlot.previousShiftSold = 0;
   targetSlot.activatedThisShift = true;
   targetSlot.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  targetSlot.activatedAtIso = new Date().toISOString();
   targetSlot.daysActive = 1;
   targetSlot.scannedInEndShift = (state.shiftStatus === 'SCANNING_END_SHIFT');
   targetSlot.ticketsSold = (state.shiftStatus === 'SCANNING_END_SHIFT') ? calculateSlotSoldTickets(targetSlot) : 0;
@@ -8040,7 +8586,10 @@ function commitBoxActivation() {
 
   recordUndoAction({
     type: 'ACTIVATION',
-    boxNumber: boxNum
+    boxNumber: boxNum,
+    slotSnapshot: prevSlotBeforeAct,
+    removedInStockItem: removedStockSnapshot,
+    packRef: { packNumber: chosenPack, basePackNumber: targetSlot.basePackNumber, checkDigit: targetSlot.checkDigit, barcodePrefix: targetSlot.barcodePrefix, jurisdiction: actPackJur }
   });
 
   if (actPackJur === 'SC' && pack.__scOrigBaseline) {
@@ -8259,6 +8808,9 @@ function handleUndoAction() {
           const soIdx = state.soldOutThisShift.findIndex(so => Number(so.boxNumber) === Number(restored.boxNumber) && !so.isReturned && isSamePhysicalPackInStore(so, restored, restored.jurisdiction || state.lotteryJurisdiction));
           if (soIdx !== -1) state.soldOutThisShift.splice(soIdx, 1);
         }
+        if (Array.isArray(state.inStockInventory) && restored.packNumber) {
+          state.inStockInventory = state.inStockInventory.filter(p => !(String(p.id || '').startsWith('stock_zero_') && isSamePhysicalPackInStore(p, restored, restored.jurisdiction || state.lotteryJurisdiction)));
+        }
         bringBoxToVisibleRack(restored.boxNumber);
       } else {
         slot.currentTicket = action.prevTicket;
@@ -8289,16 +8841,116 @@ function handleUndoAction() {
       showToast(`↩️ Undid verification on Box #${slot.boxNumber}.`, 'info');
     }
   } else if (action.type === 'ACTIVATION') {
-    const slot = state.slots.find(s => s.boxNumber === action.boxNumber);
+    const slotIdx = state.slots.findIndex(s => Number(s.boxNumber) === Number(action.boxNumber));
+    const slot = slotIdx >= 0 ? state.slots[slotIdx] : null;
     if (slot) {
-      clearSlotToEmptyAndSyncRack(slot);
+      const undoPackRef = action.packRef || { packNumber: slot.packNumber, basePackNumber: slot.basePackNumber, checkDigit: slot.checkDigit, barcodePrefix: slot.barcodePrefix, jurisdiction: slot.jurisdiction || state.lotteryJurisdiction };
+      if (action.removedInStockItem) {
+        if (!Array.isArray(state.inStockInventory)) state.inStockInventory = [];
+        const rJur = action.removedInStockItem.jurisdiction || state.lotteryJurisdiction;
+        if (!state.inStockInventory.some(p => p && isSamePhysicalPackInStore(p, action.removedInStockItem, rJur))) {
+          state.inStockInventory.unshift(JSON.parse(JSON.stringify(action.removedInStockItem)));
+        }
+      }
+      if (action.slotSnapshot && action.slotSnapshot.packNumber) {
+        state.slots[slotIdx] = JSON.parse(JSON.stringify(action.slotSnapshot));
+      } else {
+        clearSlotToEmptyAndSyncRack(slot);
+      }
+      recordInventoryAudit(state, 'UNDO_ACTIVATION', { boxNumber: action.boxNumber, packNumber: undoPackRef?.packNumber });
+      recordInventoryMutation(state, { action: 'UNDO_ACTIVATION', boxNumber: action.boxNumber, ...undoPackRef, reason: 'Undo activation' });
       saveState(state);
       sfx.keypad();
       renderHeaderAndMetrics();
       renderDispenserRack();
       renderSlotsRibbon();
-      showToast(`↩️ Undid activation of Box #${slot.boxNumber}.`, 'info');
+      if (typeof renderInventoryView === 'function') renderInventoryView();
+      showToast(`↩️ Undid activation of Box #${action.boxNumber}${action.removedInStockItem ? ' (pack restored to In-Stock).' : '.'}`, 'info');
     }
+  } else if (action.type === 'LOADED_BY_MISTAKE') {
+    const slotIdx = state.slots.findIndex(s => Number(s.boxNumber) === Number(action.boxNumber));
+    if (slotIdx >= 0 && action.slotSnapshot) {
+      state.slots[slotIdx] = JSON.parse(JSON.stringify(action.slotSnapshot));
+      if (Array.isArray(state.inStockInventory) && action.slotSnapshot.packNumber) {
+        state.inStockInventory = state.inStockInventory.filter(p => !(String(p.id || '').startsWith('stock_clr_') && isSamePhysicalPackInStore(p, action.slotSnapshot, action.slotSnapshot.jurisdiction || state.lotteryJurisdiction)));
+      }
+      bringBoxToVisibleRack(action.boxNumber);
+      saveState(state);
+      renderHeaderAndMetrics();
+      renderDispenserRack();
+      renderSlotsRibbon();
+      if (typeof renderInventoryView === 'function') renderInventoryView();
+      showToast(`↩️ Undid clear on Box #${action.boxNumber}.`, 'info');
+    }
+  } else if (action.type === 'RESET_SHIFT_SALES') {
+    if (action.snapshot) {
+      state.slots = JSON.parse(JSON.stringify(action.snapshot.slots || []));
+      state.soldOutThisShift = JSON.parse(JSON.stringify(action.snapshot.soldOutThisShift || []));
+      state.onlineSales = action.snapshot.onlineSales ?? 0;
+      state.cashes = action.snapshot.cashes ?? 0;
+      state.onlineCashes = action.snapshot.onlineCashes ?? 0;
+      state.soldBarcodes = JSON.parse(JSON.stringify(action.snapshot.soldBarcodes || []));
+      state.recentScans = JSON.parse(JSON.stringify(action.snapshot.recentScans || []));
+      recordInventoryAudit(state, 'UNDO_RESET_SHIFT_SALES', {});
+      saveState(state);
+      renderHeaderAndMetrics();
+      renderDispenserRack();
+      renderSlotsRibbon();
+      showToast('↩️ Undid reset of shift sales. All counts restored.', 'info');
+    }
+  } else if (action.type === 'ARCHIVE_BOOK') {
+    if (action.prevInStockSnapshot) state.inStockInventory = JSON.parse(JSON.stringify(action.prevInStockSnapshot));
+    if (action.prevSlotsSnapshot) state.slots = JSON.parse(JSON.stringify(action.prevSlotsSnapshot));
+    if (action.prevSoldOutSnapshot) state.soldOutThisShift = JSON.parse(JSON.stringify(action.prevSoldOutSnapshot));
+    recordInventoryAudit(state, 'UNDO_ARCHIVE_BOOK', { packNumber: action.packNumber });
+    saveState(state);
+    renderInventoryView();
+    renderDispenserRack();
+    renderHeaderAndMetrics();
+    showToast(`↩️ Restored archived pack ${formatActiveStorePackNumber(action.packNumber || '')}.`, 'info');
+  } else if (action.type === 'ARCHIVE_PTO' && action.prevSnapshot) {
+    const idx = (state.partialTakeOuts || []).findIndex(p => p && p.id === action.ptoId);
+    if (idx >= 0) state.partialTakeOuts[idx] = JSON.parse(JSON.stringify(action.prevSnapshot));
+    saveState(state);
+    renderInventoryView();
+    showToast('↩️ Restored archived partial pack.', 'info');
+  } else if (action.type === 'REMOVE_IN_STOCK') {
+    if (action.prevInStockSnapshot) state.inStockInventory = JSON.parse(JSON.stringify(action.prevInStockSnapshot));
+    if (Array.isArray(state.partialTakeOuts) && action.ptoId) {
+      state.partialTakeOuts = state.partialTakeOuts.filter(p => p && p.id !== action.ptoId);
+    }
+    saveState(state);
+    renderInventoryView();
+    showToast('↩️ Undid removal from In-Stock.', 'info');
+  } else if (action.type === 'REMOVE_BOX_BOOK' || action.type === 'CONFLICT_ACTION' || action.type === 'END_SHIFT_RETURN_SAFE') {
+    const slotIdx = state.slots.findIndex(s => Number(s.boxNumber) === Number(action.boxNumber));
+    if (slotIdx >= 0 && action.slotSnapshot) {
+      state.slots[slotIdx] = JSON.parse(JSON.stringify(action.slotSnapshot));
+      if (action.addedPtoId && Array.isArray(state.partialTakeOuts)) {
+        state.partialTakeOuts = state.partialTakeOuts.filter(p => p && p.id !== action.addedPtoId);
+      }
+      if (action.addedSoldOut && Array.isArray(state.soldOutThisShift)) {
+        const sIdx = state.soldOutThisShift.findIndex(so => so && so.packNumber === action.addedSoldOut.packNumber && Number(so.boxNumber) === Number(action.boxNumber));
+        if (sIdx >= 0) state.soldOutThisShift.splice(sIdx, 1);
+      }
+      if (action.prevInStockSnapshot) state.inStockInventory = JSON.parse(JSON.stringify(action.prevInStockSnapshot));
+      if (action.prevSoldOutSnapshot) state.soldOutThisShift = JSON.parse(JSON.stringify(action.prevSoldOutSnapshot));
+      bringBoxToVisibleRack(action.boxNumber);
+      saveState(state);
+      renderHeaderAndMetrics();
+      renderDispenserRack();
+      renderSlotsRibbon();
+      if (typeof renderInventoryView === 'function') renderInventoryView();
+      showToast(`↩️ Undid action on Box #${action.boxNumber}.`, 'info');
+    }
+  } else if (action.type === 'EDIT_INVENTORY_BOOK') {
+    if (action.prevInStockSnapshot) state.inStockInventory = JSON.parse(JSON.stringify(action.prevInStockSnapshot));
+    if (action.prevSlotsSnapshot) state.slots = JSON.parse(JSON.stringify(action.prevSlotsSnapshot));
+    saveState(state);
+    renderInventoryView();
+    renderDispenserRack();
+    renderHeaderAndMetrics();
+    showToast('↩️ Undid book edit.', 'info');
   } else if (action.type === 'RETURN_PACK') {
     const slotIdx = state.slots.findIndex(s => s.boxNumber === action.boxNumber);
     if (slotIdx >= 0 && action.slotSnapshot) {
@@ -8476,31 +9128,42 @@ function executeTrimRack() {
 function executeResetShiftSales() {
   const isDaily = state.settings?.operationMode !== 'SHIFTS';
   const label = isDaily ? 'daily' : 'current shift';
-  if (!confirm(`Reset ${label} sales to $0.00?\nAll active packs and ticket numbers remain in their boxes.`)) {
-    return;
-  }
-  (state.slots || []).forEach(slot => {
-    if (slot.status === 'ACTIVE') {
-      slot.startTicket = resolveCountUpPackStartTicket(slot.currentTicket, { record: slot });
-      slot.activatedThisShift = false;
-      slot.soldBarcodes = [];
+  authorizeDestructiveAction(`Reset ${label} sales to $0.00 (active packs stay in boxes)`, (authInfo) => {
+    const snapshot = {
+      slots: JSON.parse(JSON.stringify(state.slots || [])),
+      soldOutThisShift: JSON.parse(JSON.stringify(state.soldOutThisShift || [])),
+      onlineSales: state.onlineSales || 0,
+      cashes: state.cashes || 0,
+      onlineCashes: state.onlineCashes || 0,
+      soldBarcodes: JSON.parse(JSON.stringify(state.soldBarcodes || [])),
+      recentScans: JSON.parse(JSON.stringify(state.recentScans || []))
+    };
+    recordUndoAction({ type: 'RESET_SHIFT_SALES', snapshot });
+    recordInventoryAudit(state, 'RESET_SHIFT_SALES', { actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason, previousSoldOutCount: snapshot.soldOutThisShift.length });
+    recordInventoryMutation(state, { action: 'RESET_SHIFT_SALES', actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason });
+    (state.slots || []).forEach(slot => {
+      if (slot.status === 'ACTIVE') {
+        slot.startTicket = resolveCountUpPackStartTicket(slot.currentTicket, { record: slot });
+        slot.activatedThisShift = false;
+        slot.soldBarcodes = [];
+      }
+    });
+    state.soldOutThisShift = [];
+    state.onlineSales = 0;
+    state.cashes = 0;
+    state.onlineCashes = 0;
+    state.soldBarcodes = [];
+    state.recentScans = [];
+    saveState(state);
+    sfx.success();
+    renderHeaderAndMetrics();
+    renderDispenserRack();
+    renderSlotsRibbon();
+    if (typeof renderHistoryView === 'function') {
+      try { renderHistoryView(); } catch (_) { /* ignore if DOM not ready */ }
     }
+    showToast(isDaily ? '✓ Daily sales reset to $0.00 (Undo available).' : '✓ Shift sales reset to $0.00 (Undo available).', 'success');
   });
-  state.soldOutThisShift = [];
-  state.onlineSales = 0;
-  state.cashes = 0;
-  state.onlineCashes = 0;
-  state.soldBarcodes = [];
-  state.recentScans = [];
-  saveState(state);
-  sfx.success();
-  renderHeaderAndMetrics();
-  renderDispenserRack();
-  renderSlotsRibbon();
-  if (typeof renderHistoryView === 'function') {
-    try { renderHistoryView(); } catch (_) { /* ignore if DOM not ready */ }
-  }
-  showToast(isDaily ? '✓ Daily sales reset to $0.00! Active tickets ready for new count.' : '✓ Shift sales reset to $0.00! Active tickets ready for new count.', 'success');
 }
 
 function executeResetScanner() {
@@ -8983,7 +9646,15 @@ function executeGetReportWithLoading() {
   if (pendingActivation.length > 0) {
     sfx.alert();
     const boxNums = pendingActivation.map(s => '#' + s.boxNumber).join(', ');
+    if (typeof voice?.speakError === 'function') {
+      voice.speakError('Some boxes need activation before closing the shift.');
+    }
     showToast(`Cannot generate report: Box ${boxNums} needs activation first.`, 'error', 'Tap Activate on each box first');
+    return;
+  }
+
+  // Layer 3: block End Shift / report if any open < last close or a closed pack reappeared (unless overridden with reason)
+  if (checkAndHandleShiftIntegrityBlock('End Shift report', () => openEndShiftConfirmation())) {
     return;
   }
 
@@ -8992,6 +9663,7 @@ function executeGetReportWithLoading() {
 }
 
 function handleMainShiftAction() {
+  if (blockIfAdminReadOnlyClientStore()) return;
   sfx.beep();
   const activeStoreId = getCurrentStoreId() || state.storeId || '';
   const sellCheck = checkStoreCanSell(activeStoreId);
@@ -9279,6 +9951,7 @@ async function finalizeEndShiftServerSync(snapshot, { renderOnFinish = false, co
       const nextRev = syncRes.serverRevision || commitPayload?.serverRevision;
       if (nextRev) state.serverRevision = nextRev;
       if (!applyLocalAndFinish(false)) return { ok: false };
+      void refreshReportEmailStatusUI();
       return { ok: true };
     }
     if (syncRes && syncRes.offline) {
@@ -9298,8 +9971,11 @@ async function finalizeEndShiftServerSync(snapshot, { renderOnFinish = false, co
   }
 }
 
-export function executeEndShiftFinalReportWorkflow() {
+export function executeEndShiftFinalReportWorkflow(options = {}) {
   if (_isGeneratingEndShiftReport) return;
+  if (!options?.skipIntegrityGuard && checkAndHandleShiftIntegrityBlock('End Shift report', () => executeEndShiftFinalReportWorkflow({ ...options, skipIntegrityGuard: true }))) {
+    return;
+  }
   _isGeneratingEndShiftReport = true;
 
   const btn = document.getElementById('confConfirmBtn');
@@ -9520,7 +10196,7 @@ function populateShiftReportBreakdown(prefix = '', customSales = null, customSol
 
   const remCount = isCustomReport
     ? (customReport?.removedCount ?? 0)
-    : (state.partialTakeOuts || []).length;
+    : getShiftRemovedCount(state);
   const remEl = document.getElementById(getId('repStatRemoved'));
   if (remEl) remEl.textContent = String(remCount);
 
@@ -9617,9 +10293,130 @@ function buildExcludedUnscannedReportRowHtml(box, slot, currencyPrefix = '', for
   `;
 }
 
+function hasSyncSession() {
+  const signedOut = sessionStorage.getItem('lotto_signed_out') === 'true' || localStorage.getItem('lotto_signed_out') === 'true';
+  if (signedOut) return false;
+  const rawSess = sessionStorage.getItem('lotto_session_user') || localStorage.getItem('lotto_session_user');
+  if (rawSess) return true;
+  return (typeof navigator !== 'undefined' && (navigator.webdriver || navigator.userAgent.includes('Headless'))) ||
+    (typeof window !== 'undefined' && window.location.search.includes('bypass_login'));
+}
+
+let _reportEmailStatusCache = null;
+let _reportEmailStatusFetching = false;
+
+function shortenEmailFailureReason(err) {
+  const cleaned = String(err || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > 60 ? `${cleaned.slice(0, 57)}...` : cleaned;
+}
+
+function formatEmailStatusLabel(entry, emailConfigured = null, isPrivileged = false, lastError = '') {
+  if (emailConfigured === null || emailConfigured === undefined) {
+    const stEarly = String(entry?.status || '').toUpperCase();
+    if (stEarly === 'SENT') return 'Emailed';
+    if (stEarly === 'FAILED') {
+      const shortErr = shortenEmailFailureReason(lastError || entry?.lastError);
+      return shortErr ? `Email failed: ${shortErr}` : 'Email failed';
+    }
+    return 'Checking email...';
+  }
+  if (!entry) return emailConfigured ? '—' : (isPrivileged ? 'Email not set up' : '—');
+  const st = String(entry.status || '').toUpperCase();
+  if (st === 'SENT') return 'Emailed';
+  if (st === 'FAILED') {
+    const shortErr = shortenEmailFailureReason(lastError || entry.lastError);
+    return shortErr ? `Email failed: ${shortErr}` : 'Email failed';
+  }
+  if (st === 'NOT_CONFIGURED') return isPrivileged ? 'Email not set up' : 'Email queued';
+  if (st === 'QUEUED') return (!emailConfigured && isPrivileged) ? 'Email not set up' : 'Email queued';
+  return '—';
+}
+
+function findShiftEmailStatusEntry(shiftObjOrId, shiftNumber = null) {
+  const reports = _reportEmailStatusCache?.reports || {};
+  const id = typeof shiftObjOrId === 'string' ? shiftObjOrId : (shiftObjOrId?.id || '');
+  if (id && reports[`SHIFT:${id}`]) return reports[`SHIFT:${id}`];
+  const entries = Object.values(reports).filter(r => r && r.reportType === 'SHIFT');
+  if (id) {
+    const partial = entries.find(r => r.reportId === id || r.reportId.endsWith(`_${id}`));
+    if (partial) return partial;
+  }
+  if (shiftNumber !== null && shiftNumber !== undefined) {
+    const byNum = entries.find(r => r.reportId && r.reportId.includes(`_${shiftNumber}_`));
+    if (byNum) return byNum;
+  }
+  return _reportEmailStatusCache?.latestShift || null;
+}
+
+function applyEmailStatusToDom() {
+  const cache = _reportEmailStatusCache;
+  const configured = cache ? Boolean(cache.emailConfigured) : null;
+  const isPriv = cache ? Boolean(cache.isPrivileged) : canUserCorrectReports(state, getActiveLoginSession()).allowed;
+  const shiftEntry = findShiftEmailStatusEntry(null, state?.shiftNumber || 1);
+  const statusLbl = formatEmailStatusLabel(shiftEntry, configured, isPriv, shiftEntry?.lastError || '');
+  const isFailed = shiftEntry?.status === 'FAILED';
+  if (!cache && hasSyncSession() && !_reportEmailStatusFetching) {
+    void refreshReportEmailStatusUI();
+  }
+  const badgesWrap = document.getElementById('shiftRepEmailBadges');
+  if (badgesWrap) {
+    const recipients = Array.isArray(shiftEntry?.recipients) && shiftEntry.recipients.length > 0
+      ? shiftEntry.recipients
+      : (Array.isArray(state?.settingsReportEmails) && state.settingsReportEmails.length > 0
+        ? state.settingsReportEmails.map(r => ({ recipient: r, status: shiftEntry?.status || (configured === null ? 'CHECKING' : (configured ? 'QUEUED' : 'NOT_CONFIGURED')), lastError: shiftEntry?.lastError || '' }))
+        : [{ recipient: getStoreDefaultReportEmail() || 'No email set', status: shiftEntry?.status || (configured === null ? 'CHECKING' : (configured ? 'NONE' : 'NOT_CONFIGURED')), lastError: shiftEntry?.lastError || '' }]);
+    badgesWrap.innerHTML = recipients.map((rec, idx) => {
+      const recLbl = configured === null && rec.status === 'CHECKING'
+        ? 'Checking email...'
+        : formatEmailStatusLabel(rec.status === 'NONE' ? null : rec, configured, isPriv, rec.lastError || '');
+      const cls = rec.status === 'SENT' ? 'badge-status-sent' : (rec.status === 'FAILED' ? 'badge-status-failed' : 'badge-status-queued');
+      const retryHtml = rec.status === 'FAILED' ? `<button type="button" class="btn-email-retry" ${idx === 0 ? 'id="btnShiftRepRetryEmail"' : ''} data-retry-report-type="SHIFT" data-retry-report-id="${escapeHtmlAttr(shiftEntry?.reportId || '')}" data-retry-email="${escapeHtmlAttr(rec.recipient)}">Retry</button>` : '';
+      return `<div class="shift-rep-email-badge"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="16" x="2" y="4" rx="2" /><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" /></svg><span>${escapeHtmlAttr(rec.recipient)}</span><span class="${cls}">${escapeHtmlAttr(recLbl)}</span>${retryHtml}</div>`;
+    }).join('');
+  }
+  const modalStatusEl = document.getElementById('modalShiftRepEmailStatus');
+  if (modalStatusEl) {
+    modalStatusEl.textContent = statusLbl;
+    modalStatusEl.className = shiftEntry?.status === 'SENT' ? 'badge-status-sent' : (isFailed ? 'badge-status-failed' : 'badge-status-queued');
+  }
+  const modalRetryBtn = document.getElementById('btnModalShiftRepRetryEmail');
+  if (modalRetryBtn) modalRetryBtn.style.display = isFailed ? 'inline-block' : 'none';
+  const scCardEmailEl = document.getElementById('scCardEmailStatus');
+  if (scCardEmailEl) {
+    scCardEmailEl.textContent = statusLbl;
+    scCardEmailEl.className = shiftEntry?.status === 'SENT' ? 'sc-badge-sent' : (isFailed ? 'badge-status-failed' : 'badge-status-queued');
+  }
+}
+
+function escapeHtmlAttr(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function refreshReportEmailStatusUI() {
+  if (_reportEmailStatusFetching || !hasSyncSession()) return _reportEmailStatusCache;
+  _reportEmailStatusFetching = true;
+  try {
+    const data = await fetchReportEmailStatuses(getCurrentStoreId());
+    if (data && data.success) {
+      _reportEmailStatusCache = data;
+      window.__reportEmailStatusCache = data;
+      applyEmailStatusToDom();
+      if (typeof renderHistoryView === 'function') {
+        try { renderHistoryView(); } catch (_) { }
+      }
+    }
+  } finally {
+    _reportEmailStatusFetching = false;
+  }
+  return _reportEmailStatusCache;
+}
+
 function renderShiftClosedReportPreview() {
   const reportSec = document.getElementById('shiftClosedReportSection');
   if (!reportSec) return;
+  applyEmailStatusToDom();
+  void refreshReportEmailStatusUI();
 
   setReportCorrectionBtnVisibility(
     document.getElementById('btnShiftRepCorrect'),
@@ -10518,7 +11315,10 @@ function promptStartNewShift() {
   }, 100);
 }
 
-function executeStartNewShift(newCashier = null, newFloat = 0) {
+function executeStartNewShift(newCashier = null, newFloat = 0, skipIntegrityGuard = false) {
+  if (!skipIntegrityGuard && checkAndHandleShiftIntegrityBlock('Start Shift', () => executeStartNewShift(newCashier, newFloat, true))) {
+    return;
+  }
   const startShiftConfirmModal = document.getElementById('startShiftConfirmModal');
   if (startShiftConfirmModal && startShiftConfirmModal.open) {
     startShiftConfirmModal.close();
@@ -10538,7 +11338,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
     ? Number(state.shiftOpeningActiveCount)
     : activeSnap.length;
   const shiftInStockSafeCount = getUnifiedSafeInventory().length;
-  const shiftRemovedCount = (state.partialTakeOuts || []).length;
+  const shiftRemovedCount = getShiftRemovedCount(state);
   const shiftStoreId = getCurrentStoreId();
   const shiftStoreList = getStoresList();
   const shiftStoreObj = shiftStoreList.find(s => s.id === shiftStoreId);
@@ -10649,13 +11449,15 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
     Number(state.onlineSales || 0) > 0 ||
     Number(state.cashes || 0) > 0
   );
+  const closedAtIso = state.shiftEndedAt || new Date().toISOString();
   if (hasPreviousShiftToArchive) {
     const shiftRecord = {
-      id: `shift_${state.shiftNumber}_${Date.now()}`,
+      id: `shift_${shiftStoreId}_${state.shiftNumber}_${closedAtIso}`,
+      shiftId: state.shiftId || generateShiftId(shiftStoreId, state.shiftStartedAt),
       shiftNumber: state.shiftNumber,
       cashier: state.cashierName,
       startedAt: state.shiftStartedAt,
-      endedAt: new Date().toISOString(),
+      endedAt: closedAtIso,
       totalTicketsSold: totalSold,
       totalSalesRevenue: totalRevenue,
       cashes: state.cashes || 0,
@@ -10678,7 +11480,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
     };
     state.shiftHistory.unshift(shiftRecord);
     // Asynchronously save/backup shift report to MySQL and warn operator if offline/failed
-    saveShiftReportToDB(shiftRecord).then(ok => {
+    saveShiftReportToDB({ ...shiftRecord, isLiveShiftClose: true }).then(ok => {
       if (!ok) {
         showToast('Shift Report saved in browser only — waiting for MySQL sync.', 'warning');
       }
@@ -10699,6 +11501,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0) {
   if (secShiftReport) secShiftReport.style.display = 'none';
   document.getElementById('viewSellCounter')?.classList.remove('shift-ended-mode');
   state.shiftStartedAt = new Date().toISOString();
+  state.shiftId = generateShiftId(shiftStoreId, state.shiftStartedAt);
   state.dataCleared = false;
   state.soldOutThisShift = [];
   state.shiftOpeningActiveCount = state.slots.filter(isBoxActive).length;
@@ -11513,31 +12316,47 @@ export function findInStockPack(parsed, barcode) {
   const matchesPack = (p) => {
     if (!p) return false;
     if (p.status === 'PENDING_SETUP') return false;
+    let hasStaleBoxLink = false;
     if (p.boxNumber !== undefined && p.boxNumber !== null && p.boxNumber !== '') {
       const linkedSlot = (state.slots || []).find(s => Number(s.boxNumber) === Number(p.boxNumber));
-      if (linkedSlot && (linkedSlot.needsActivation || isBoxActive(linkedSlot))) {
+      const samePackInBox = Boolean(
+        linkedSlot &&
+        (linkedSlot.needsActivation || isBoxActive(linkedSlot)) &&
+        isSamePhysicalPackInStore(linkedSlot, p, p.jurisdiction || parsed?.jurisdiction || state.lotteryJurisdiction)
+      );
+      if (samePackInBox) {
         return false;
       }
+      hasStaleBoxLink = true;
+    } else if (p.needsActivation) {
+      hasStaleBoxLink = true;
     }
     // CRITICAL: If ticket has a known game number, verify that the in-stock pack's game matches!
     if (parsed && parsed.gameNumber) {
       const pName = cleanGameTitle(p.game || p.gameName || '').toLowerCase();
-      const pPrefix = p.barcodePrefix || p.gameId || (pName ? SAMPLE_GAMES.find(g => cleanGameTitle(g.name).toLowerCase() === pName)?.barcodePrefix : null);
+      const gidDigits = p.gameId ? String(p.gameId).replace(/^(?:scel_|sc_|sc|g)/i, '') : '';
+      const pPrefix = p.barcodePrefix || (/^\d{3,5}$/.test(gidDigits) ? gidDigits : '') || (pName ? SAMPLE_GAMES.find(g => cleanGameTitle(g.name).toLowerCase() === pName)?.barcodePrefix : null);
       if (pPrefix && String(pPrefix).trim() !== String(parsed.gameNumber).trim()) {
         return false;
       }
     }
     const targetPack = extractAuthoritativePackNumber(parsed, cleanB, '');
     // 1. Strict canonical pack + game matching from parsed lottery barcode
+    let matched = false;
     if (targetPack) {
       const findRef = buildPackIdentityRef(parsed, targetPack, parsed?.gameNumber || '', parsed?.jurisdiction || state.lotteryJurisdiction);
-      if (isSamePhysicalPackInStore(p, findRef, findRef.jurisdiction)) return true;
+      if (isSamePhysicalPackInStore(p, findRef, findRef.jurisdiction)) matched = true;
     }
     // 2. Barcode exact match
-    if (cleanB && p.barcode && (p.barcode === cleanB || (parsed?.standardBarcode && p.barcode === parsed.standardBarcode))) {
-      return true;
+    if (!matched && cleanB && p.barcode && (p.barcode === cleanB || (parsed?.standardBarcode && p.barcode === parsed.standardBarcode))) {
+      matched = true;
     }
-    return false;
+    if (matched && hasStaleBoxLink) {
+      p.boxNumber = null;
+      p.box = null;
+      p.needsActivation = false;
+    }
+    return matched;
   };
 
   const foundStock = state.inStockInventory.find(matchesPack);
@@ -11565,13 +12384,14 @@ export function openSetBoxForInStockPack(inStockPack, parsed = null, barcode = n
   const cleanPack = extractStorePackNumber(parsedTicket, rawBarcode, inStockPack.packNumber || inStockPack.pack || '', activeEng.jurisdiction, getCurrentStoreId(), getStoresList());
   const inStockRef = buildPackIdentityRef(parsedTicket || inStockPack, cleanPack, parsedTicket?.gameNumber || inStockPack.barcodePrefix || '', activeEng.jurisdiction);
 
-  // Guard: If this physical pack is ALREADY active in a dispenser box, focus that box
+  // Guard: If this physical pack is ALREADY active in a dispenser box, focus that box and tell cashier clearly
   const existingActiveSlot = findConflictingSlotsForPack(inStockRef, { includePending: false, includeSoldOut: false })[0] || null;
   if (existingActiveSlot) {
-    sfx.beep();
+    sfx.alert?.();
+    voice?.speakError?.(`This book is already in box ${existingActiveSlot.boxNumber}.`);
     state.lastScannedSlot = existingActiveSlot.boxNumber;
     bringBoxToVisibleRack(existingActiveSlot.boxNumber);
-    showToast(`ℹ️ Box #${existingActiveSlot.boxNumber} (${cleanGameTitle(existingActiveSlot.gameName)}): The shift is still active. End shift to count total sales.`, 'info');
+    showToast(`This book is already in box ${existingActiveSlot.boxNumber}.`, 'info');
     renderHeaderAndMetrics();
     renderDispenserRack();
     return;
@@ -11731,6 +12551,7 @@ export function autoAddInStockPackToDispenser(inStockPack, parsed = null, barcod
   targetSlot.status = 'ACTIVE';
   targetSlot.needsActivation = true;
   targetSlot.activatedThisShift = false;
+  targetSlot.activatedAtIso = new Date().toISOString();
   targetSlot.gameId = inStockPack.gameId || (inStockPack.gameNumber ? String(inStockPack.gameNumber).replace(/[^0-9]/g, '') : (parsed?.gameNumber || 'custom'));
   targetSlot.gameName = cleanName;
   targetSlot.price = chosenPrice;
@@ -11906,6 +12727,7 @@ export function activateSlotPack(slot) {
   targetSlot.daysActive = 1;
   targetSlot.scannedInEndShift = false;
   targetSlot.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  targetSlot.activatedAtIso = new Date().toISOString();
   delete targetSlot.pendingEndShiftBarcode;
   delete targetSlot.pendingEndShiftEffectiveBarcode;
   delete targetSlot.pendingEndShiftParsed;
@@ -11921,6 +12743,10 @@ export function activateSlotPack(slot) {
 
   // Remove pack from inStockInventory and inventory ONLY now that activation is complete
   const activateRef = buildPackIdentityRef(targetSlot, realPackNumber, targetSlot.barcodePrefix || '', actJur);
+  const removedInStockBefore = Array.isArray(state.inStockInventory)
+    ? state.inStockInventory.find(p => isSamePhysicalPackInStore(p, activateRef, actJur))
+    : null;
+  const removedInStockSnap = removedInStockBefore ? JSON.parse(JSON.stringify(removedInStockBefore)) : null;
   state.inventory = (state.inventory || []).filter(p => !isSamePhysicalPackInStore(p, activateRef, actJur));
   if (Array.isArray(state.inStockInventory)) {
     state.inStockInventory = state.inStockInventory.filter(p => !isSamePhysicalPackInStore(p, activateRef, actJur));
@@ -11948,7 +12774,9 @@ export function activateSlotPack(slot) {
 
   recordUndoAction({
     type: 'ACTIVATION',
-    boxNumber: targetSlot.boxNumber
+    boxNumber: targetSlot.boxNumber,
+    removedInStockItem: removedInStockSnap,
+    packRef: { packNumber: realPackNumber, basePackNumber: targetSlot.basePackNumber, checkDigit: targetSlot.checkDigit, barcodePrefix: targetSlot.barcodePrefix, jurisdiction: actJur }
   });
 
   saveState(state);
@@ -12506,6 +13334,13 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
   const actOpenEl = document.getElementById('setTicketActivationOpenDisplay');
   const isEndShiftActivation = Boolean(window.__activatingEndShiftSlot && state.shiftStatus === 'SCANNING_END_SHIFT');
 
+  const isEndShiftEmptyPackSize = Boolean(
+    state.shiftStatus === 'SCANNING_END_SHIFT' &&
+    !isEndShiftActivation &&
+    (state.lotteryJurisdiction === 'SC' || parsed?.jurisdiction === 'SC') &&
+    effectivePackSize === null &&
+    !(Number(parsed?.bracketPackSize) > 0)
+  );
   if (isEndShiftActivation) {
     if (eyebrowEl) eyebrowEl.textContent = 'END SHIFT · CONFIRM ACTIVATION';
     if (headerSubtitle) headerSubtitle.textContent = `Review details for Box #${activatingSlot.boxNumber} and confirm activation.`;
@@ -12518,6 +13353,12 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
         : '—';
     }
     if (actSummaryEl) actSummaryEl.style.display = 'flex';
+  } else if (isEndShiftEmptyPackSize) {
+    if (eyebrowEl) eyebrowEl.textContent = 'END SHIFT · ENTER PACK SIZE';
+    if (headerSubtitle) headerSubtitle.textContent = 'Check the number of tickets on the back of the book';
+    if (btnNext) btnNext.innerHTML = '<span>Save pack size</span> <span>&rarr;</span>';
+    if (btnAddStock) btnAddStock.style.display = 'none';
+    if (actSummaryEl) actSummaryEl.style.display = 'none';
   } else {
     if (eyebrowEl) eyebrowEl.textContent = 'NEW TICKET · ADD TO IN-STOCK';
     if (headerSubtitle) headerSubtitle.textContent = 'Check or set ticket details to add into In-Stock inventory.';
@@ -12652,7 +13493,9 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
   } else if (isSC && effectivePackSize === null) {
     if (tixInput) tixInput.value = '';
     if (valInput) valInput.value = '';
-    if (hintEl) hintEl.textContent = 'Check the ticket count on the back of the pack';
+    if (hintEl) hintEl.textContent = isEndShiftEmptyPackSize
+      ? 'Check the number of tickets on the back of the book'
+      : 'Check the ticket count on the back of the pack';
     pendingChosenPackSize = null;
     pendingChosenPackValue = null;
   } else if (isSC && effectivePackSize > 0 && bracketPackSize && bracketPackSize !== Number(effectivePackSize)) {
@@ -13134,6 +13977,7 @@ export function confirmEndShiftActivation() {
   targetSlot.ticketsSold = calculateSlotSoldTickets(targetSlot);
   targetSlot.soldBarcodes = [];
   targetSlot.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  targetSlot.activatedAtIso = new Date().toISOString();
   delete targetSlot.pendingEndShiftBarcode;
   delete targetSlot.pendingEndShiftEffectiveBarcode;
   delete targetSlot.pendingEndShiftParsed;
@@ -13182,7 +14026,12 @@ export function confirmEndShiftActivation() {
   };
   state.lastScannedBarcode = `[${formattedDisplay}] Box #${targetSlot.boxNumber}: $${Number(chosenPrice).toFixed(2)} · ${chosenName} (#${String(targetSlot.currentTicket || 0).padStart(3, '0')}${effectiveSecCode ? ' (' + effectiveSecCode + ')' : ''})`;
 
-  recordUndoAction({ type: 'ACTIVATION', boxNumber: targetSlot.boxNumber });
+  recordUndoAction({
+    type: 'ACTIVATION',
+    boxNumber: targetSlot.boxNumber,
+    removedInStockItem: matchingSafe ? JSON.parse(JSON.stringify(matchingSafe)) : null,
+    packRef: { packNumber: realPackNumber, basePackNumber: targetSlot.basePackNumber, checkDigit: targetSlot.checkDigit, barcodePrefix: targetSlot.barcodePrefix, jurisdiction: actJur }
+  });
   saveState(state);
 
   if (setTicketDetailsModal && setTicketDetailsModal.open) {
@@ -13765,7 +14614,8 @@ function commitFullBookSale() {
     if (!hadOpenSetBox) resetFullBookSaleConfirmState();
     return;
   }
-  const dupSoldOutForFbs = findPackAlreadySoldOutElsewhere(saleRef, { checkSameBoxThisShift: true });
+  const isExplicitRecovery = Boolean(pendingSoldOutRecovery || pendingRestorePack);
+  const dupSoldOutForFbs = isExplicitRecovery ? null : findPackAlreadySoldOutElsewhere(saleRef, { checkSameBoxThisShift: true });
   if (dupSoldOutForFbs) {
     sfx.alert?.();
     showToast(`⚠️ Pack #${formatDisplayPackNumber(info.cleanPack)} is already sold out.`, 'error');
@@ -14430,6 +15280,9 @@ export function resolveBoxConflict(action) {
     }
 
   } else if (action === 'soldout' || action === 'empty') {
+    const conflictSlotSnap = JSON.parse(JSON.stringify(slot));
+    const conflictPrevSoldOut = Array.isArray(state.soldOutThisShift) ? JSON.parse(JSON.stringify(state.soldOutThisShift)) : [];
+    const conflictPrevInStock = Array.isArray(state.inStockInventory) ? JSON.parse(JSON.stringify(state.inStockInventory)) : [];
     // 2. "Mark as Sold Out": during End Shift use the exact same Mark Sold Out helper so full remaining sales are preserved
     if (state.shiftStatus === 'SCANNING_END_SHIFT' && action === 'soldout') {
       markEndShiftSlotSoldOut(slot);
@@ -14477,9 +15330,14 @@ export function resolveBoxConflict(action) {
     }
 
     // Clear slot completely (all metadata); state.soldOutThisShift retains the old sold-out pack
+    recordUndoAction({ type: 'CONFLICT_ACTION', boxNumber: slot.boxNumber, slotSnapshot: conflictSlotSnap, prevSoldOutSnapshot: conflictPrevSoldOut, prevInStockSnapshot: conflictPrevInStock });
+    recordInventoryAudit(state, 'CONFLICT_SOLDOUT', { boxNumber: slot.boxNumber, packNumber: conflictSlotSnap.packNumber, gameName: conflictSlotSnap.gameName });
     resetSlotToEmpty(slot);
 
   } else if (action === 'return') {
+    const conflictRetSnap = JSON.parse(JSON.stringify(slot));
+    const conflictRetPrevSoldOut = Array.isArray(state.soldOutThisShift) ? JSON.parse(JSON.stringify(state.soldOutThisShift)) : [];
+    const conflictRetPrevInStock = Array.isArray(state.inStockInventory) ? JSON.parse(JSON.stringify(state.inStockInventory)) : [];
     // 3. "Return the Pack": return remaining unsold tickets to safe inventory
     const cftJur = parseStrictJurisdictionCode(slot.jurisdiction || state.lotteryJurisdiction) || null;
     const packSize = resolvePackSizeForRecord(slot, state.customGames, cftJur);
@@ -14557,6 +15415,8 @@ export function resolveBoxConflict(action) {
     }
 
     state.returnedCount = (state.returnedCount || 0) + 1;
+    recordUndoAction({ type: 'CONFLICT_ACTION', boxNumber: slot.boxNumber, slotSnapshot: conflictRetSnap, prevSoldOutSnapshot: conflictRetPrevSoldOut, prevInStockSnapshot: conflictRetPrevInStock });
+    recordInventoryAudit(state, 'CONFLICT_RETURN', { boxNumber: slot.boxNumber, packNumber: conflictRetSnap.packNumber, gameName: conflictRetSnap.gameName });
 
     // Clear slot completely (all metadata)
     resetSlotToEmpty(slot);
@@ -15275,6 +16135,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       slot.ticketsSold = 0;
       slot.previousShiftSold = 0;
       slot.activatedThisShift = true;
+      slot.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      slot.activatedAtIso = new Date().toISOString();
       slot.daysActive = 1;
       if (state.shiftStatus === 'SCANNING_END_SHIFT' && !window.__activatingEndShiftSlot) {
         slot.needsActivation = true;
@@ -15612,7 +16474,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       sfx.keypad();
     }
 
-    function cancelSetBoxAndSaveToInventory() {
+    function cancelSetBoxAndSaveToInventory(options = {}) {
       const barcode = pendingSetBoxBarcode || setBoxModal?.dataset.barcode || setTicketDetailsModal?.dataset.barcode || pendingNewTicketBarcode || state.tempPendingScan?.barcode;
       const chosenName = pendingChosenName || setBoxModal?.dataset.gameName || state.tempPendingScan?.gameName || 'Scratch-Off Game';
       const chosenPrice = pendingChosenPrice || parseFloat(setBoxModal?.dataset.gamePrice) || state.tempPendingScan?.price || 1;
@@ -15744,6 +16606,14 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           }
         }
 
+        recordInventoryAudit(state, {
+          action: 'AUTO_SAVE_TO_IN_STOCK',
+          packNumber: String(cleanPack),
+          gameNumber: gameNumber || '',
+          gameName: cleanName,
+          boxNumber: null,
+          reason: options?.reason || 'Box # popup closed before assigning a box'
+        });
         saveState(state);
         renderHeaderAndMetrics();
         try {
@@ -15752,7 +16622,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         } catch (_) { }
 
         sfx.beep();
-        showToast(`📦 Pack #${formatDisplayPackNumber(cleanPack)} (${cleanName}, $${chosenPrice}) saved to Inventory store.`, 'success');
+        showToast(options?.toastMessage || `📦 Pack #${formatDisplayPackNumber(cleanPack)} (${cleanName}, $${chosenPrice}) saved to Inventory store.`, 'success');
       }
 
       if (window.__activatingEndShiftSlot) {
@@ -15836,15 +16706,37 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       handleFullBookSaleButtonClick();
     });
 
-    closeSetBoxModalBtn?.addEventListener('click', () => {
+    // #30: Closing the Box # popup with ×, Cancel, or Esc after scanning a NEW book auto-saves it to In-Stock
+    function dismissSetBoxModalAutoSaveNewBook() {
+      if (isTransitioningSetBoxStep) return;
+      if (setBoxCurrentSubView === 'initial') {
+        const rawBarcode = pendingSetBoxBarcode || setBoxModal?.dataset.barcode || setTicketDetailsModal?.dataset.barcode || pendingNewTicketBarcode || state.tempPendingScan?.barcode;
+        const activeEng = rawBarcode ? ensureActiveStoreEngine({ silent: true }) : null;
+        if (rawBarcode && activeEng) {
+          const parsedDismiss = parseScAwareStoreBarcode(rawBarcode, activeEng.jurisdiction);
+          const dismissPack = extractStorePackNumber(parsedDismiss, rawBarcode, resolveFallbackPackFromBarcode(rawBarcode, activeEng.jurisdiction), activeEng.jurisdiction, getCurrentStoreId(), getStoresList());
+          const dismissGame = (parsedDismiss && parsedDismiss.gameNumber) ? parsedDismiss.gameNumber : (pendingSetBoxGame ? pendingSetBoxGame.barcodePrefix : '');
+          const dismissRef = dismissPack ? buildPackIdentityRef(parsedDismiss, dismissPack, dismissGame || '', activeEng.jurisdiction) : null;
+          const alreadyActiveOrSoldOut = Boolean(dismissRef) && (
+            (state.slots || []).some(s => s && !s.needsActivation && (s.status === 'ACTIVE' || s.status === 'SOLD_OUT') && isSamePhysicalPackInStore(s, dismissRef, activeEng.jurisdiction)) ||
+            (state.soldOutThisShift || []).some(so => so && isTrueSoldOutRecord(so) && isSamePhysicalPackInStore(so, dismissRef, activeEng.jurisdiction))
+          );
+          if (dismissPack && dismissPack.length >= 4 && !alreadyActiveOrSoldOut) {
+            cancelSetBoxAndSaveToInventory({ toastMessage: 'Saved to In-Stock', reason: 'Box # popup dismissed after scanning new book' });
+            return;
+          }
+        }
+      }
       isTransitioningSetBoxStep = false;
       window.__activatingEndShiftSlot = null;
       if (setBoxModal && setBoxModal.open) setBoxModal.close();
-    });
-    btnCancelSetBox?.addEventListener('click', () => {
-      isTransitioningSetBoxStep = false;
-      window.__activatingEndShiftSlot = null;
-      if (setBoxModal && setBoxModal.open) setBoxModal.close();
+    }
+
+    closeSetBoxModalBtn?.addEventListener('click', dismissSetBoxModalAutoSaveNewBook);
+    btnCancelSetBox?.addEventListener('click', dismissSetBoxModalAutoSaveNewBook);
+    setBoxModal?.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      dismissSetBoxModalAutoSaveNewBook();
     });
     btnBackToTicketDetails?.addEventListener('click', () => {
       isTransitioningSetBoxStep = true;
@@ -17152,15 +18044,58 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     return false;
   }
 
+  function describeBlockingPopupForHeldScans() {
+    const policy = getOpenPopupScanPolicy('');
+    if (!policy) return '';
+    const id = policy.modalId;
+    if (id === 'setTicketDetailsModal') {
+      const gName = cleanGameTitle(
+        document.getElementById('setBoxGameNameInput')?.value?.trim() ||
+        document.getElementById('setTicketHeaderGameTitle')?.textContent?.trim() ||
+        ''
+      );
+      if (gName && gName !== 'Scratch-Off Game' && gName !== 'New Game' && gName !== 'New Lottery Ticket') {
+        return `${gName} popup`;
+      }
+      return 'ticket details popup';
+    }
+    const labels = {
+      setBoxModal: 'Box number popup',
+      scPackSizeConflictModal: 'pack size popup',
+      largeJumpConfirmModal: 'large jump confirmation popup',
+      endShiftTicketReviewModal: 'End Shift box popup',
+      boxOccupiedConflictModal: 'box conflict popup',
+      updateSoldOutTicketModal: 'sold-out popup',
+      ticketNotInInventoryModal: 'ticket warning popup',
+      partialTakeOutActionModal: 'removed book popup',
+      boxAdjustModal: 'box details popup',
+      fixTicketPositionModal: 'ticket position popup',
+      switchBoxModal: 'switch box popup',
+      changeBoxModal: 'change box popup',
+      returnPackModal: 'return book popup',
+      invFixCountModal: 'fix count popup',
+      endShiftConfirmModal: 'End Shift confirmation popup',
+      bookActivationKeypadModal: 'activation keypad popup',
+      managerApprovalModal: 'manager approval popup',
+      changeTicketValueModal: 'ticket value popup'
+    };
+    return labels[id] || 'open popup';
+  }
+
   function updateHeldScanWaitingBadge() {
     document.querySelectorAll('#heldScanWaitingBanner').forEach(el => el.remove());
     if (!heldScanQueue.length) return;
-    const openDialog = document.querySelector('dialog[open]');
+    const policy = getOpenPopupScanPolicy('');
+    const blockingModal = policy?.modalId ? document.getElementById(policy.modalId) : null;
+    const openDialog = (blockingModal && blockingModal.open) ? blockingModal : null;
+    const blockerLabel = describeBlockingPopupForHeldScans();
     const banner = document.createElement('div');
     banner.id = 'heldScanWaitingBanner';
     banner.setAttribute('role', 'status');
     banner.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:6px;margin:8px 12px 4px;';
-    banner.textContent = `⏳ ${heldScanQueue.length} ${heldScanQueue.length === 1 ? 'scan' : 'scans'} waiting`;
+    banner.textContent = blockerLabel
+      ? `⏳ ${heldScanQueue.length} ${heldScanQueue.length === 1 ? 'scan' : 'scans'} waiting: finish the ${blockerLabel} first`
+      : `⏳ ${heldScanQueue.length} ${heldScanQueue.length === 1 ? 'scan' : 'scans'} waiting`;
     if (openDialog) {
       const inner = openDialog.querySelector('.set-ticket-modal-wrapper, .setbox-modal-body, .modal-body, .activation-modal-body, .check-close-modal-content') || openDialog;
       if (inner === openDialog || inner.classList.contains('setbox-modal-body')) {
@@ -17360,11 +18295,6 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           return;
         }
       }
-      const anyOtherDialog = Array.from(document.querySelectorAll('dialog[open]')).some(d => d.id !== 'receiveBookModernModal');
-      if (anyOtherDialog) {
-        updateHeldScanWaitingBadge();
-        return;
-      }
       const nextRaw = heldScanQueue.shift();
       updateHeldScanWaitingBadge();
       if (nextRaw) {
@@ -17379,6 +18309,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
   }
 
   function processScannedBarcode(rawBarcode, opts = {}) {
+    if (blockIfAdminReadOnlyClientStore()) return;
     bindHeldScanDialogListeners();
     sfx.beep();
     if ((!setTicketDetailsModal || !setTicketDetailsModal.open) && (!setBoxModal || !setBoxModal.open)) {
@@ -17442,6 +18373,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
     // Global 1-second duplicate scan guard across every POS screen and modal
     if (checkAndRecordGlobalScanDuplicate(trimmedBarcode, opts)) {
+      showToast('Same scan, ignored', 'info');
       return;
     }
 
@@ -17848,6 +18780,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         if (esTargetRef && findPackAlreadySoldOutElsewhere(esTargetRef, { checkSameBoxThisShift: true })) {
           const soldMatchRec = findPackAlreadySoldOutElsewhere(esTargetRef, { checkSameBoxThisShift: true });
           const dispSoldPack = formatDisplayPackNumber(soldMatchRec?.record?.packNumber || esTargetPack);
+          voice.speakError('This book is already sold out.');
           showCounterGuardRailError(
             'ALREADY SOLD OUT',
             `Pack #${dispSoldPack} was already sold out.`,
@@ -17939,7 +18872,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         });
 
         sfx.alert();
-        voice.speakTicket();
+        voice.speakError(soldOutMatch ? 'This book is already sold out.' : 'This ticket is not in any box.');
         const msg = soldOutMatch
           ? `Pack #${formatDisplayPackNumber(soldOutMatch.packNumber)} is already sold out.`
           : `Ticket is not in any active dispenser box.`;
@@ -17954,7 +18887,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       }
       if (!packOwnershipValid) {
         sfx.alert();
-        voice.speakTicket();
+        voice.speakError('Wrong book for this box.');
         showToast(`Ticket does not match Box #${targetSlot.boxNumber}.`, 'error', `Scanned pack does not match Box #${targetSlot.boxNumber}`);
         return;
       }
@@ -18088,11 +19021,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           action: 'VERIFIED'
         };
         state.lastScannedBarcode = `[${endVerifiedDisp}] Box #${targetSlot.boxNumber} Already Verified: $${Number(targetSlot.price).toFixed(2)} · ${cleanName} (${verifiedSold} sold, #${String(targetSlot.currentTicket || 0).padStart(3, '0')}${endVerifiedSec ? ' (' + endVerifiedSec + ')' : ''})`;
-        sfx.beep();
         if (ticketUpdated) {
+          sfx.beep();
           showToast(`Box #${targetSlot.boxNumber} closing ticket updated.`, 'info', `#${String(targetSlot.currentTicket || 0).padStart(2, '0')} (${verifiedSold} sold)`);
         } else {
-          showToast('This box has already been scanned.', 'info', `Box #${targetSlot.boxNumber} (${verifiedSold} sold)`);
+          sfx.alert();
+          voice.speakError('This box is already scanned.');
+          showToast('This box is already scanned.', 'info', `Box #${targetSlot.boxNumber} (${verifiedSold} sold)`);
         }
 
         saveState(state);
@@ -18491,7 +19426,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const soldOutPack = findPreviouslySoldOutPack(parsedTicket, rawBarcode);
       if (soldOutPack) {
         sfx.alert();
-        voice.speakTicket();
+        voice.speakError('This book is already sold out.');
         if (lastScanReadoutContainer) {
           lastScanReadoutContainer.classList.add('alert-yellow');
         }
@@ -19342,9 +20277,16 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       updateMysqlModalUI(connected, info);
     });
 
-    window.addEventListener('lotto:sync-status', () => {
+    let _lastSyncWarnToastAt = 0;
+    window.addEventListener('lotto:sync-status', (ev) => {
       refreshSyncBadgeStatus(lastKnownDbConnected, lastKnownDbInfo);
+      const det = ev?.detail || {};
+      if ((det.storageQuotaExceeded || det.permanentFailure || det.queueCapped) && Date.now() - _lastSyncWarnToastAt > 4000) {
+        _lastSyncWarnToastAt = Date.now();
+        showToast(det.error || 'Sync warning: some changes have not been confirmed by the server.', 'warning');
+      }
     });
+    window.retryFailedSyncItems = () => retryFailedSyncItems(getCurrentStoreId(), state);
 
     mysqlStatusBadge?.addEventListener('click', () => {
       sfx.keypad();
@@ -19472,32 +20414,53 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       triggerShiftReportPrint();
     });
 
-    document.getElementById('btnShiftRepRetryEmail')?.addEventListener('click', (e) => {
+    // Real server-backed retry/send for shift report email badges
+    const handleRealReportEmailSend = async ({ reportType = 'SHIFT', reportId = '', reportDate = null, shiftNumber = null, targetEmail = '', reason = '' } = {}) => {
+      const res = await sendReportEmailViaServer({
+        storeId: getCurrentStoreId() || '',
+        reportType,
+        reportId: reportId || undefined,
+        reportDate: reportDate || new Date().toISOString(),
+        shiftNumber: shiftNumber ?? (state.shiftNumber || 1),
+        targetEmail: targetEmail || undefined,
+        reason: reason || undefined
+      });
+      if (res.ok) {
+        const lbl = res.data?.label || (res.data?.emailConfigured === false ? 'Email not set up' : 'Email queued');
+        showToast(res.data?.message || lbl, res.data?.emailConfigured === false ? 'warning' : 'success');
+        void refreshReportEmailStatusUI();
+      } else {
+        showToast(res.data?.message || 'Could not queue report email.', 'error');
+      }
+      return res;
+    };
+
+    document.getElementById('shiftRepEmailBadges')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.btn-email-retry');
+      if (!btn) return;
+      btn.disabled = true;
+      btn.textContent = 'Queuing...';
+      await handleRealReportEmailSend({
+        reportType: btn.getAttribute('data-retry-report-type') || 'SHIFT',
+        reportId: btn.getAttribute('data-retry-report-id') || '',
+        shiftNumber: state.shiftNumber || 1,
+        targetEmail: btn.getAttribute('data-retry-email') || ''
+      });
+      btn.disabled = false;
+      btn.textContent = 'Retry';
+    });
+
+    document.getElementById('btnModalShiftRepRetryEmail')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
-      btn.textContent = 'Sending...';
-      setTimeout(() => {
-        btn.style.display = 'none';
-        const badge = btn.closest('.shift-rep-email-badge')?.querySelector('.badge-status-failed');
-        if (badge) {
-          badge.className = 'badge-status-sent';
-          badge.textContent = 'Sent';
-        }
-        const targetEmail = getStoreDefaultReportEmail();
-        fetch('/api/reports/send-email', {
-          method: 'POST',
-          headers: getAuthHeaders({ 'x-store-id': getCurrentStoreId() || '' }),
-          body: JSON.stringify({
-            storeId: getCurrentStoreId() || '',
-            storeName: state.storeName || '',
-            reportType: 'SHIFT_REPORT',
-            reportDate: new Date().toISOString(),
-            shiftNumber: state.shiftNumber || 1,
-            targetEmail,
-            reportSummary: buildEmailReportSummary('SHIFT_REPORT')
-          })
-        }).catch(() => { });
-        showToast(targetEmail ? `✓ Shift report sent to ${targetEmail}!` : 'Shift report ready (configure report email in Settings).', targetEmail ? 'success' : 'info');
-      }, 600);
+      btn.disabled = true;
+      btn.textContent = 'Queuing...';
+      await handleRealReportEmailSend({
+        reportType: 'SHIFT',
+        reportId: window.__currentViewedShiftId || '',
+        shiftNumber: window.__currentViewedShiftNumber || state.shiftNumber || 1
+      });
+      btn.disabled = false;
+      btn.textContent = 'Retry';
     });
 
     document.getElementById('btnHeaderReport')?.addEventListener('click', () => {
@@ -20316,6 +21279,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     document.getElementById('btnEsrReturnSafe')?.addEventListener('click', () => {
       if (!currentEndShiftReviewSlot) return;
       const slot = currentEndShiftReviewSlot;
+      const retBoxNum = slot.boxNumber;
+      const esrSlotSnap = JSON.parse(JSON.stringify(slot));
+      const esrPrevSoldOut = Array.isArray(state.soldOutThisShift) ? JSON.parse(JSON.stringify(state.soldOutThisShift)) : [];
+      const esrPrevInStock = Array.isArray(state.inStockInventory) ? JSON.parse(JSON.stringify(state.inStockInventory)) : [];
       const packJur = parseStrictJurisdictionCode(slot.jurisdiction || state.lotteryJurisdiction) || null;
       const packSize = resolvePackSizeForRecord(slot, state.customGames, packJur);
       const start = (slot.startTicket !== undefined && slot.startTicket !== null) ? slot.startTicket : 0;
@@ -20388,6 +21355,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         });
       }
 
+      recordUndoAction({ type: 'END_SHIFT_RETURN_SAFE', boxNumber: retBoxNum, slotSnapshot: esrSlotSnap, prevSoldOutSnapshot: esrPrevSoldOut, prevInStockSnapshot: esrPrevInStock });
+      recordInventoryAudit(state, 'END_SHIFT_RETURN_SAFE', { boxNumber: retBoxNum, packNumber: esrSlotSnap.packNumber, gameName: esrSlotSnap.gameName });
       resetSlotToEmpty(slot);
 
       saveState(state);
@@ -20396,7 +21365,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       renderSlotsRibbon();
       renderInventoryTable();
       document.getElementById('endShiftTicketReviewModal')?.close();
-      showToast(`↩️ Box #${slot.boxNumber} returned to Safe Inventory.`, 'info');
+      showToast(`↩️ Box #${retBoxNum} returned to Safe Inventory (Undo available).`, 'info');
     });
 
     document.getElementById('btnEsrDeclareOutThere')?.addEventListener('click', () => {
@@ -20502,9 +21471,12 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         });
       });
     }
-    reportEmailBtn.addEventListener('click', () => {
-      sfx.success();
-      showToast(`✓ Shift Report emailed to: ${state.settings.targetEmails}`, 'success');
+    reportEmailBtn.addEventListener('click', async () => {
+      sfx.keypad?.();
+      await handleRealReportEmailSend({
+        reportType: 'SHIFT',
+        shiftNumber: state.shiftNumber || 1
+      });
     });
     reportNewShiftBtn.addEventListener('click', startNewShift);
 
@@ -20580,7 +21552,19 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           : (lastHistory.activeBoxesCount || 0);
         if (stLastShiftBoxes) stLastShiftBoxes.textContent = `${actBoxes} boxes`;
         if (stLastShiftSales) stLastShiftSales.textContent = `$${Number(lastHistTotals.sales || 0).toFixed(2)}`;
-        if (stLastShiftMail) stLastShiftMail.textContent = lastHistory.emailStatus === 'sent' ? 'Email sent' : 'Report saved';
+        if (stLastShiftMail) {
+          const mailEntry = findShiftEmailStatusEntry(lastHistory, lastHistory.shiftNumber);
+          const lbl = formatEmailStatusLabel(
+            mailEntry || (lastHistory.emailStatus && lastHistory.emailStatus !== 'none' ? { status: String(lastHistory.emailStatus).toUpperCase() } : null),
+            _reportEmailStatusCache ? Boolean(_reportEmailStatusCache.emailConfigured) : null,
+            _reportEmailStatusCache ? Boolean(_reportEmailStatusCache.isPrivileged) : canUserCorrectReports(state, getActiveLoginSession()).allowed,
+            mailEntry?.lastError || ''
+          );
+          if (!_reportEmailStatusCache && hasSyncSession() && !_reportEmailStatusFetching) {
+            void refreshReportEmailStatusUI();
+          }
+          stLastShiftMail.textContent = lbl === '—' ? 'Report saved' : lbl;
+        }
       } else {
         if (stLastShiftNo) stLastShiftNo.textContent = 'None';
         if (stLastShiftBy) stLastShiftBy.textContent = 'No closed shifts yet';
@@ -21111,6 +22095,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             target.startTicket = 0;
             target.currentTicket = 1;
             target.activatedThisShift = true;
+            target.activatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+            target.activatedAtIso = new Date().toISOString();
           }
 
           saveState(state);
@@ -21307,6 +22293,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       // Clear any pending scan / activation buffers before changing stores
       resetPendingScanAndActivationBuffers();
       _storeJurisdictionError = null;
+      _reportEmailStatusCache = null;
+      _adminEditLockState = { storeId: newStoreId, isTestStore: false, isRealClientStore: false, unlocked: false, expiresAt: null };
 
       // 2. Set current store ID
       setCurrentStoreId(newStoreId);
@@ -21336,6 +22324,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       populateSettingsInputs();
 
       // Asynchronously sync latest authoritative store state from server without overwriting newer/local history
+      void refreshAdminStoreEditLockStatus(newStoreId);
       loadPOSStateFromDB(newStoreId).then(serverState => {
         applyLoadedServerState(serverState, newStoreId, { pushLocalIfNewer: false });
       }).catch(() => { });
@@ -21532,40 +22521,66 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       showToast(msg, 'error');
     });
 
-    function signOutUser(options = {}) {
-      stopStoreCompliancePolling();
-      resetPendingScanAndActivationBuffers();
-      _storeJurisdictionError = null;
-      setActiveBookDigits(6);
-      if (state) state.lotteryJurisdiction = null;
+    let _signOutInProgress = false;
+    async function signOutUser(options = {}) {
+      if (_signOutInProgress) return;
+      _signOutInProgress = true;
       try {
-        fetch('/api/auth/logout', { method: 'POST', headers: getAuthHeaders() }).catch(() => { });
-      } catch (_) { }
-      sessionStorage.setItem('lotto_signed_out', 'true');
-      localStorage.setItem('lotto_signed_out', 'true');
-      ['lotto_session_user', 'lotto_admin_token', 'lotto_store_token', 'lotto_current_store_id'].forEach(k => {
-        sessionStorage.removeItem(k);
-        localStorage.removeItem(k);
-      });
-      if (options?.keepSuspensionNotice && window.__lastSuspensionDetail) {
+        if (!options?.keepSuspensionNotice && !options?.skipPendingFlush) {
+          const sid = getCurrentStoreId();
+          const pendingCounts = getPendingOfflineCounts(sid);
+          if (state?.pendingServerSync || pendingCounts.totalPending > 0) {
+            try {
+              await Promise.race([
+                (async () => {
+                  if (state?.pendingServerSync) await syncPOSStateToDB(state, true);
+                  await flushPendingOfflineQueues(state);
+                })(),
+                new Promise(resolve => setTimeout(resolve, 4000))
+              ]);
+            } catch (_) { }
+            const remaining = getPendingOfflineCounts(sid);
+            if (state?.pendingServerSync || remaining.totalPending > 0) {
+              showToast(`⚠️ Signing out with ${remaining.totalPending || 1} unsynced change(s) kept locally on this browser.`, 'warning');
+            }
+          }
+        }
+        stopStoreCompliancePolling();
+        resetPendingScanAndActivationBuffers();
+        _storeJurisdictionError = null;
+        setActiveBookDigits(6);
+        if (state) state.lotteryJurisdiction = null;
         try {
-          sessionStorage.setItem('lotto_suspended_notice', JSON.stringify({
-            code: window.__lastSuspensionDetail.code || 'STORE_SUSPENDED',
-            storeName: window.__lastSuspensionDetail.storeName || '',
-            reason: window.__lastSuspensionDetail.suspensionReason || '',
-            message: window.__lastSuspensionDetail.message || 'Access Denied: Your store account has been suspended by administration.',
-            canSubmitCorrection: true
-          }));
+          fetch('/api/auth/logout', { method: 'POST', headers: getAuthHeaders() }).catch(() => { });
         } catch (_) { }
-      } else {
-        sessionStorage.removeItem('lotto_suspended_notice');
+        sessionStorage.setItem('lotto_signed_out', 'true');
+        localStorage.setItem('lotto_signed_out', 'true');
+        ['lotto_session_user', 'lotto_admin_token', 'lotto_store_token', 'lotto_current_store_id'].forEach(k => {
+          sessionStorage.removeItem(k);
+          localStorage.removeItem(k);
+        });
+        if (options?.keepSuspensionNotice && window.__lastSuspensionDetail) {
+          try {
+            sessionStorage.setItem('lotto_suspended_notice', JSON.stringify({
+              code: window.__lastSuspensionDetail.code || 'STORE_SUSPENDED',
+              storeName: window.__lastSuspensionDetail.storeName || '',
+              reason: window.__lastSuspensionDetail.suspensionReason || '',
+              message: window.__lastSuspensionDetail.message || 'Access Denied: Your store account has been suspended by administration.',
+              canSubmitCorrection: true
+            }));
+          } catch (_) { }
+        } else {
+          sessionStorage.removeItem('lotto_suspended_notice');
+        }
+        const passInp = document.getElementById('inputSignInPass');
+        if (passInp) passInp.value = '';
+        if (window.location.hash) {
+          try { history.replaceState(null, '', window.location.pathname); } catch (_) { window.location.hash = ''; }
+        }
+        showSignInScreen();
+      } finally {
+        _signOutInProgress = false;
       }
-      const passInp = document.getElementById('inputSignInPass');
-      if (passInp) passInp.value = '';
-      if (window.location.hash) {
-        try { history.replaceState(null, '', window.location.pathname); } catch (_) { window.location.hash = ''; }
-      }
-      showSignInScreen();
     }
     window.signOutUser = signOutUser;
 
@@ -22452,6 +23467,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (viewClosed) viewClosed.style.display = 'none';
       if (viewHandover) viewHandover.style.display = 'none';
       setActiveNav(document.getElementById('navSellCounter'));
+      updateAdminReadOnlyBannerUI();
+      void refreshAdminStoreEditLockStatus(getCurrentStoreId());
       const mainCont = document.querySelector('.pos-main-container');
       if (mainCont) mainCont.scrollTop = 0;
     }
@@ -23635,6 +24652,18 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         const tickets = s.tickets !== undefined ? s.tickets : 0;
         const salesStr = `$${Number(s.sales || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+        const mailEntry = findShiftEmailStatusEntry(s, s.shiftNumber);
+        const effConfigured = _reportEmailStatusCache ? Boolean(_reportEmailStatusCache.emailConfigured) : null;
+        const effPriv = _reportEmailStatusCache ? Boolean(_reportEmailStatusCache.isPrivileged) : canUserCorrectReports(state, getActiveLoginSession()).allowed;
+        const effStatus = mailEntry?.status || (s.emailStatus && s.emailStatus !== 'none' ? String(s.emailStatus).toUpperCase() : '');
+        const emailLabel = formatEmailStatusLabel(effStatus ? { status: effStatus } : null, effConfigured, effPriv, mailEntry?.lastError || '');
+        if (!_reportEmailStatusCache && hasSyncSession() && !_reportEmailStatusFetching) {
+          void refreshReportEmailStatusUI();
+        }
+        const emailTagHtml = effStatus === 'FAILED'
+          ? `<button type="button" class="btn-email-retry rpt-btn-retry-email" data-shift-id="${escapeHtmlAttr(s.id)}" data-shift-number="${escapeHtmlAttr(s.shiftNumber || '')}" data-report-id="${escapeHtmlAttr(mailEntry?.reportId || s.id)}">${escapeHtmlAttr(emailLabel)}</button>`
+          : `<span class="tag ${effStatus === 'SENT' ? 'tag-money' : ''}">${escapeHtmlAttr(emailLabel)}</span>`;
+
         return `
           <tr data-shift-id="${s.id}">
             <td class="rpt-td-shift mono"><b>${shiftLabel}</b></td>
@@ -23644,7 +24673,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             <td class="rpt-td-closed muted" style="color: var(--ink-3, #66707D);">${closeStr}</td>
             <td class="rpt-td-tickets r mono" style="font-weight: 700; text-align: right;">${tickets}</td>
             <td class="rpt-td-sales r money mono" style="font-weight: 800; text-align: right; color: var(--money, #0A7A42);">${salesStr}</td>
-            <td class="rpt-td-email"><span class="tag tag-money">Sent</span></td>
+            <td class="rpt-td-email">${emailTagHtml}</td>
             <td class="rpt-td-action" style="text-align: right;">
               <button type="button" class="btn-rpt-view rpt-btn-open-shift" data-shift-id="${s.id}" data-day="${dateStr}" data-shift="${shiftLabel}">View</button>
             </td>
@@ -23784,6 +24813,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     if (modalEmailEl) {
       modalEmailEl.textContent = target.reportEmail || state.settingsReportEmails?.[0] || state.reportEmail || state.settings?.reportEmail || (currentSid === 'store_amigo' ? 'amigofoodmart2300@gmail.com' : 'Not configured');
     }
+    window.__currentViewedShiftId = target.id || '';
+    window.__currentViewedShiftNumber = target.shiftNumber || null;
+    applyEmailStatusToDom();
+    void refreshReportEmailStatusUI();
 
     const totalEl = document.getElementById('modalRepDocTotalAmount');
     if (totalEl) {
@@ -24019,6 +25052,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     if (countActive) countActive.textContent = String(data.counts.active ?? data.counts.rack ?? 0);
     if (countCompleted) countCompleted.textContent = String(data.counts.completed ?? data.counts.sold ?? 0);
     if (countRemoved) countRemoved.textContent = String(data.counts.removed ?? data.counts.returned ?? 0);
+    const countArchived = document.getElementById('invSegCountArchived');
+    if (countArchived) countArchived.textContent = String(data.counts.archived ?? 0);
     if (countAll) countAll.textContent = String(data.counts.all ?? 0);
 
     // Sync Active Segmented Tab Class
@@ -24126,10 +25161,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         : '';
 
       return `
-        <tr class="inv-clickable-row" data-pack-num="${item.packNumber}" title="Click to edit book details">
+        <tr class="inv-clickable-row" data-pack-num="${item.packNumber}" data-item-id="${item.id || ''}" data-item-status="${item.status || ''}" title="${item.status === 'ARCHIVED' ? 'Click to restore archived book' : 'Click to edit book details'}">
           <td class="td-inv-game g">
             <div class="game-title"><b>${item.gameName}</b>${legacyBadge}</div>
-            <div class="game-num">${gameLabel}</div>
+            <div class="game-num">${gameLabel}${item.deletedReason ? ` · ${item.deletedReason}` : ''}</div>
           </td>
           <td class="td-inv-pack mono" style="font-weight: 700;">${packLabel}</td>
           <td class="td-inv-price r money" style="font-weight: 700;">${priceDisplay}</td>
@@ -24137,18 +25172,32 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           <td class="td-inv-status"><span class="${badgeClass}">${statusText}</span></td>
           <td class="td-inv-box">${boxDisplay}</td>
           <td class="td-inv-pos r mono">${posDisplay}</td>
-          <td class="td-inv-rec muted" style="color: var(--ink-3, #66707D);">${recDisplay}</td>
+          <td class="td-inv-rec muted" style="color: var(--ink-3, #66707D);">${item.status === 'ARCHIVED' ? `<button type="button" class="btn-restore-archived" data-item-id="${item.id || ''}" data-pack-num="${item.packNumber}">Restore</button>` : recDisplay}</td>
         </tr>
       `;
     }).join('');
 
+    tbody.querySelectorAll('.btn-restore-archived').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const itemId = btn.getAttribute('data-item-id');
+        const packNum = btn.getAttribute('data-pack-num');
+        const item = items.find(it => (itemId && it.id === itemId) || String(it.packNumber) === String(packNum));
+        if (item) restoreArchivedInventoryPack(item);
+      });
+    });
+
     tbody.querySelectorAll('.inv-clickable-row').forEach(tr => {
       tr.addEventListener('click', () => {
+        const itemId = tr.getAttribute('data-item-id');
         const packNum = tr.getAttribute('data-pack-num');
-        const item = items.find(it => String(it.packNumber) === String(packNum));
-        if (item) {
-          openEditInventoryPackModal(item);
+        const item = items.find(it => (itemId && it.id === itemId) || String(it.packNumber) === String(packNum));
+        if (!item) return;
+        if (item.status === 'ARCHIVED') {
+          if (confirm(`Restore archived pack ${formatActiveStorePackNumber(item)}?`)) restoreArchivedInventoryPack(item);
+          return;
         }
+        openEditInventoryPackModal(item);
       });
     });
   }
@@ -24237,8 +25286,16 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         state.inStockInventory = [];
       }
 
-      const origStockIdx = state.inStockInventory.findIndex(p => String(p.packNumber) === String(origPack));
-      const origSlotEdit = (state.slots || []).find(s => s && String(s.packNumber) === String(origPack));
+      const editJurStrict = ensureActiveStoreEngine({ silent: true })?.jurisdiction || state.lotteryJurisdiction || 'GA';
+      const origRefStrict = buildPackIdentityRef({ jurisdiction: editJurStrict, barcodePrefix: document.getElementById('editBookGameNumber')?.value?.trim() || '' }, origPack, document.getElementById('editBookGameNumber')?.value?.trim() || '', editJurStrict);
+      const origStockIdx = state.inStockInventory.findIndex(p => p && isSamePhysicalPackInStore(p, origRefStrict, editJurStrict));
+      const origSlotEdit = (state.slots || []).find(s => s && s.packNumber && isSamePhysicalPackInStore(s, origRefStrict, editJurStrict));
+      const prevInStockForEdit = JSON.parse(JSON.stringify(state.inStockInventory));
+      const prevSlotsForEdit = JSON.parse(JSON.stringify(state.slots || []));
+      if (newStatus !== 'ACTIVE' && origSlotEdit && isBoxActive(origSlotEdit) && calculateSlotSoldTickets(origSlotEdit) > 0) {
+        alert(`Box #${origSlotEdit.boxNumber} has ${calculateSlotSoldTickets(origSlotEdit)} sold ticket(s) this shift. Return or mark Sold Out first so shift sales are not lost.`);
+        return;
+      }
       const origItemEdit = (origStockIdx !== -1 ? state.inStockInventory[origStockIdx] : null) || origSlotEdit || null;
       const scCtxEdit = getScCorrectionStoreContext();
       const origGameNumEdit = origItemEdit ? String(origItemEdit.barcodePrefix || origItemEdit.gameNumber || origItemEdit.gameCode || '').replace(/\D+/g, '') : '';
@@ -24296,10 +25353,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         });
       }
 
-      // Sync rack slots if ACTIVE or if removed from slot
+      // Sync rack slots strictly for this physical pack if ACTIVE or if removed from slot
       if (Array.isArray(state.slots)) {
         state.slots.forEach(slot => {
-          if (slot && String(slot.packNumber) === String(origPack)) {
+          if (slot && slot.packNumber && isSamePhysicalPackInStore(slot, origRefStrict, editJurStrict)) {
             if (newStatus !== 'ACTIVE' || (newBoxNumber && Number(slot.boxNumber) !== Number(newBoxNumber))) {
               clearSlotToEmptyAndSyncRack(slot);
             }
@@ -24344,6 +25401,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         });
       }
 
+      recordInventoryAudit(state, 'EDIT_INVENTORY_BOOK', { origPackNumber: origPack, newPackNumber, gameNumber: newGameNumber, gameName: newGameName, status: newStatus });
+      recordInventoryMutation(state, { action: 'EDIT_BOOK', packNumber: origPack, gameNumber: origGameNumEdit || newGameNumber, jurisdiction: editJurStrict, reason: 'Manual edit in Inventory' });
+      recordUndoAction({ type: 'EDIT_INVENTORY_BOOK', prevInStockSnapshot: prevInStockForEdit, prevSlotsSnapshot: prevSlotsForEdit });
       saveState(state);
       sfx.success?.();
       if (modal) {
@@ -24362,51 +25422,106 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (!origPack) return;
 
       const gameNum = document.getElementById('editBookGameNumber')?.value?.trim() || '';
-      const origRef = (state.inStockInventory || []).find(p => String(p.packNumber) === String(origPack))
-        || (state.slots || []).find(s => s && String(s.packNumber) === String(origPack))
-        || { packNumber: origPack, gameNumber: gameNum, gameCode: gameNum, barcodePrefix: gameNum };
+      const delJur = ensureActiveStoreEngine({ silent: true })?.jurisdiction || state.lotteryJurisdiction || 'GA';
+      const origRef = (state.inStockInventory || []).find(p => p && isSamePhysicalPackInStore(p, { packNumber: origPack, barcodePrefix: gameNum, jurisdiction: delJur }, delJur))
+        || (state.slots || []).find(s => s && s.packNumber && isSamePhysicalPackInStore(s, { packNumber: origPack, barcodePrefix: gameNum, jurisdiction: delJur }, delJur))
+        || { packNumber: origPack, gameNumber: gameNum, gameCode: gameNum, barcodePrefix: gameNum, jurisdiction: delJur };
 
-      const matchesPack = (rec) => {
-        if (!rec || !rec.packNumber) return false;
-        if (isSamePhysicalPackInStore(rec, origRef)) return true;
-        return String(rec.packNumber) === String(origPack) && (!gameNum || !rec.barcodePrefix || String(rec.barcodePrefix) === gameNum);
-      };
-
+      const matchesPack = (rec) => Boolean(rec && rec.packNumber && isSamePhysicalPackInStore(rec, origRef, delJur));
       const activeMatches = (state.slots || []).filter(s => s && isBoxActive(s) && matchesPack(s));
-      const activeBoxNote = activeMatches.length > 0
-        ? `\n\nWARNING: Pack ${origPack} is currently ACTIVE in Box ${activeMatches.map(s => `#${s.boxNumber} (${calculateSlotSoldTickets(s)} sold)`).join(', ')}. Removing it clears the box from this shift without deleting closed shift history.`
-        : '';
+      const activeSoldCount = activeMatches.reduce((acc, s) => acc + calculateSlotSoldTickets(s), 0);
+      const label = activeMatches.length > 0
+        ? `Archive pack ${formatDisplayPackNumber(origPack)} (active in Box ${activeMatches.map(s => `#${s.boxNumber}`).join(', ')}; ${activeSoldCount} sold this shift will be preserved)`
+        : `Archive pack ${formatDisplayPackNumber(origPack)} from inventory`;
 
-      if (!confirm(`Are you sure you want to remove pack ${origPack} from inventory?${activeBoxNote}`)) return;
+      authorizeDestructiveAction(label, (authInfo) => {
+        if (!Array.isArray(state.inStockInventory)) state.inStockInventory = [];
+        const prevInStockSnapshot = JSON.parse(JSON.stringify(state.inStockInventory));
+        const prevSlotsSnapshot = JSON.parse(JSON.stringify(state.slots || []));
+        const prevSoldOutSnapshot = JSON.parse(JSON.stringify(state.soldOutThisShift || []));
+        const nowIso = new Date().toISOString();
 
-      if (!state.inStockInventory || !Array.isArray(state.inStockInventory)) {
-        state.inStockInventory = [];
-      }
-      state.inStockInventory = state.inStockInventory.filter(p => !matchesPack(p));
-      if (Array.isArray(state.inventory)) {
-        state.inventory = state.inventory.filter(p => !matchesPack(p));
-      }
-
-      if (Array.isArray(state.slots)) {
-        state.slots.forEach(slot => {
-          if (slot && matchesPack(slot)) {
-            resetSlotToEmpty(slot);
+        let archivedCount = 0;
+        state.inStockInventory.forEach(p => {
+          if (matchesPack(p)) {
+            p.previousStatus = p.status || 'IN_STOCK';
+            p.status = 'ARCHIVED';
+            p.deletedBy = authInfo.actor;
+            p.deletedAt = nowIso;
+            p.deletedReason = authInfo.reason;
+            archivedCount++;
           }
         });
-      }
-
-      saveState(state);
-      sfx.keypad?.();
-      const modal = document.getElementById('modalEditInventoryBook');
-      if (modal) {
-        if (typeof modal.close === 'function') modal.close();
-        else modal.style.display = 'none';
-      }
-      renderInventoryView();
-      renderDispenserRack();
-      renderHeaderAndMetrics();
-      renderSlotsRibbon();
-      showToast(`Pack ${formatActiveStorePackNumber(origPack)} removed.`, 'info');
+        if (Array.isArray(state.inventory)) {
+          state.inventory.forEach(p => {
+            if (matchesPack(p)) {
+              p.previousStatus = p.status || 'IN_STOCK';
+              p.status = 'ARCHIVED';
+              p.deletedBy = authInfo.actor;
+              p.deletedAt = nowIso;
+              p.deletedReason = authInfo.reason;
+            }
+          });
+        }
+        if (Array.isArray(state.slots)) {
+          state.slots.forEach(slot => {
+            if (slot && matchesPack(slot)) {
+              const soldOnSlot = calculateSlotSoldTickets(slot);
+              if (soldOnSlot > 0) {
+                if (!Array.isArray(state.soldOutThisShift)) state.soldOutThisShift = [];
+                state.soldOutThisShift.push({
+                  ...JSON.parse(JSON.stringify(slot)),
+                  closeTicket: slot.currentTicket,
+                  ticketsSold: soldOnSlot,
+                  salesAmount: soldOnSlot * (Number(slot.price) || 0),
+                  isReturned: true,
+                  reason: `Archived: ${authInfo.reason}`,
+                  soldAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+                });
+              }
+              if (archivedCount === 0) {
+                state.inStockInventory.unshift({
+                  id: `arch_slot_${Date.now()}`,
+                  packNumber: String(slot.packNumber),
+                  basePackNumber: slot.basePackNumber || formatDisplayPackNumber(slot.packNumber),
+                  checkDigit: slot.checkDigit || null,
+                  barcodePrefix: slot.barcodePrefix || '',
+                  gameId: slot.gameId || null,
+                  gameName: slot.gameName || 'Scratch-off',
+                  price: Number(slot.price) || 1,
+                  packSize: `${slot.packSize || 100} tickets`,
+                  packSizeNum: Number(slot.packSize) || 100,
+                  jurisdiction: slot.jurisdiction || delJur,
+                  previousStatus: 'ACTIVE',
+                  previousBoxNumber: slot.boxNumber,
+                  previousCurrentTicket: slot.currentTicket,
+                  status: 'ARCHIVED',
+                  deletedBy: authInfo.actor,
+                  deletedAt: nowIso,
+                  deletedReason: authInfo.reason
+                });
+                archivedCount++;
+              }
+              clearSlotToEmptyAndSyncRack(slot);
+            }
+          });
+        }
+        recordInventoryAudit(state, 'ARCHIVE_DELETE', { packNumber: origPack, gameNumber: gameNum, actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason });
+        recordInventoryMutation(state, { action: 'ARCHIVE_DELETE', packNumber: origPack, basePackNumber: origRef.basePackNumber, checkDigit: origRef.checkDigit, gameNumber: gameNum, jurisdiction: delJur, actor: authInfo.actor, role: authInfo.role, reason: authInfo.reason });
+        recordUndoAction({ type: 'ARCHIVE_BOOK', packNumber: origPack, prevInStockSnapshot, prevSlotsSnapshot, prevSoldOutSnapshot });
+        saveState(state);
+        sfx.keypad?.();
+        const modal = document.getElementById('modalEditInventoryBook');
+        if (modal) {
+          if (typeof modal.close === 'function') modal.close();
+          else modal.style.display = 'none';
+        }
+        renderInventoryView();
+        renderDispenserRack();
+        renderHeaderAndMetrics();
+        renderSlotsRibbon();
+        showToast(`Pack ${formatActiveStorePackNumber(origPack)} archived (restorable from Archived tab / Undo).`, 'info');
+      });
     });
   }
 
@@ -25716,6 +26831,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     });
 
     btnSave?.addEventListener('click', () => {
+      if (blockIfAdminReadOnlyClientStore()) return;
       sfx.keypad();
       const sel = parseLineSelection();
       const field = lastEditedTicketField || 'close';
@@ -25785,19 +26901,11 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       } else {
         const targetEmail = prompt('Enter manager email address:', defaultEmail);
         if (targetEmail) {
-          fetch('/api/reports/send-email', {
-            method: 'POST',
-            headers: getAuthHeaders({ 'x-store-id': getCurrentStoreId() || '' }),
-            body: JSON.stringify({
-              storeId: getCurrentStoreId() || '',
-              storeName: state.storeName || '',
-              reportType: 'DAY_REPORT',
-              reportDate: new Date().toISOString(),
-              targetEmail,
-              reportSummary: buildEmailReportSummary('DAY_REPORT')
-            })
-          }).catch(() => { });
-          showToast(`✓ Day Report email queued to ${targetEmail}`, 'success');
+          void handleRealReportEmailSend({
+            reportType: 'DAY',
+            reportDate: new Date().toISOString(),
+            targetEmail
+          });
         }
       }
     });
@@ -25816,31 +26924,20 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (e.target === emailModal) closeEmailModal();
     });
 
-    btnSendEmail?.addEventListener('click', () => {
+    btnSendEmail?.addEventListener('click', async () => {
       sfx.keypad();
-      const recipient = String(emailRecipientInput?.value || '').trim() || getStoreDefaultReportEmail();
-      if (!recipient || !recipient.includes('@')) {
+      const recipient = String(emailRecipientInput?.value || '').trim();
+      if (recipient && !recipient.includes('@')) {
         showToast('Please enter a valid email address', 'warning');
         emailRecipientInput?.focus();
         return;
       }
       closeEmailModal();
-      fetch('/api/reports/send-email', {
-        method: 'POST',
-        headers: getAuthHeaders({ 'x-store-id': getCurrentStoreId() || '' }),
-        body: JSON.stringify({
-          storeId: getCurrentStoreId() || '',
-          storeName: state.storeName || '',
-          reportType: 'DAY_REPORT',
-          reportDate: new Date().toISOString(),
-          targetEmail: recipient,
-          reportSummary: buildEmailReportSummary('DAY_REPORT')
-        })
-      }).catch(() => { });
-      showToast(`✓ Sending Day Report to ${recipient}...`, 'info');
-      setTimeout(() => {
-        showToast(`✓ Day Report successfully delivered to ${recipient}!`, 'success');
-      }, 700);
+      await handleRealReportEmailSend({
+        reportType: 'DAY',
+        reportDate: new Date().toISOString(),
+        targetEmail: recipient
+      });
     });
 
     // Cash Card live inputs
@@ -26627,34 +27724,16 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     triggerDailyReportPrint();
   });
 
-  document.getElementById('btnDailyRepEmail')?.addEventListener('click', () => {
+  document.getElementById('btnDailyRepEmail')?.addEventListener('click', async () => {
     sfx.beep();
-    const targetEmail = getStoreDefaultReportEmail();
-    if (!targetEmail) {
-      showToast('Configure report recipient email in Settings first.', 'warning');
-      return;
-    }
-    showToast(`Sending daily report for ${currentDailyReportDate} to ${targetEmail}...`, 'info');
-    fetch('/api/reports/send-email', {
-      method: 'POST',
-      headers: getAuthHeaders({ 'x-store-id': getCurrentStoreId() || '' }),
-      body: JSON.stringify({
-        storeId: getCurrentStoreId() || '',
-        storeName: state.storeName || '',
-        reportType: 'DAILY_REPORT',
-        reportDate: currentDailyReportDate || new Date().toISOString(),
-        targetEmail,
-        reportSummary: buildEmailReportSummary('DAILY_REPORT', currentDailyReportDate)
-      })
-    }).catch(() => { });
-    setTimeout(() => {
-      showToast(`✓ Daily report successfully sent to ${targetEmail}!`, 'success');
-      sfx.win();
-    }, 600);
+    await handleRealReportEmailSend({
+      reportType: 'DAY',
+      reportDate: currentDailyReportDate || new Date().toISOString()
+    });
   });
 
   // Shift reports table actions
-  document.getElementById('histTableBody')?.addEventListener('click', (e) => {
+  document.getElementById('histTableBody')?.addEventListener('click', async (e) => {
     const openBtn = e.target.closest('.btn-rpt-view') || e.target.closest('.rpt-btn-open-shift') || e.target.closest('.btn-hist-view-row');
     const retryBtn = e.target.closest('.rpt-btn-retry-email');
     const printBtn = e.target.closest('.btn-hist-print-row');
@@ -26666,13 +27745,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       openHistoricalShiftReportModal(shiftId || shift);
     } else if (retryBtn) {
       sfx.beep();
-      retryBtn.textContent = 'Sending...';
-      retryBtn.style.color = '#2563eb';
-      setTimeout(() => {
-        retryBtn.outerHTML = '<span class="rpt-email-sent">Sent</span>';
-        showToast('✓ Email report successfully resent to manager and owner!', 'success');
-        sfx.win();
-      }, 700);
+      retryBtn.disabled = true;
+      retryBtn.textContent = 'Queuing...';
+      await handleRealReportEmailSend({
+        reportType: 'SHIFT',
+        reportId: retryBtn.getAttribute('data-report-id') || retryBtn.getAttribute('data-shift-id') || '',
+        shiftNumber: retryBtn.getAttribute('data-shift-number') || state.shiftNumber || 1
+      });
     } else if (printBtn) {
       triggerShiftReportPrint();
     }
@@ -27837,7 +28916,6 @@ window.autoAddInStockPackToDispenser = autoAddInStockPackToDispenser;
 window.findInStockPack = findInStockPack;
 window.getInventoryScreenData = getInventoryScreenData;
 window.handleTicketBarcodeScan = handleTicketBarcodeScan;
-window.resetToCleanState = resetToCleanState;
 window.getShiftSalesTotals = getShiftSalesTotals;
 window.executeStartNewShift = executeStartNewShift;
 window.confirmEndShift = confirmEndShift;

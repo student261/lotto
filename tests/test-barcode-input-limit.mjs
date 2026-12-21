@@ -35,7 +35,7 @@ async function waitForHttp(url, timeoutMs = 20000) {
     try {
       const r = await fetch(url);
       if (r.ok) return true;
-    } catch {}
+    } catch { }
     await sleep(200);
   }
   return false;
@@ -147,7 +147,7 @@ async function runBrowserTests() {
         const res = await fetch(`http://127.0.0.1:${cdpPort}/json`);
         targets = await res.json();
         if (targets.some(t => t.type === 'page')) break;
-      } catch {}
+      } catch { }
       await sleep(200);
     }
 
@@ -183,10 +183,13 @@ async function runBrowserTests() {
 
     async function signInStore(identifier, password, expectedStoreId) {
       await send('Page.navigate', { url: `${BASE_URL}/signin` });
-      for (let i = 0; i < 40; i++) {
-        if (await evaluate(`Boolean(document.getElementById('signin-identifier'))`).catch(() => false)) break;
+      let signInReady = false;
+      for (let i = 0; i < 100; i++) {
+        signInReady = await evaluate(`Boolean(document.getElementById('signin-identifier'))`).catch(() => false);
+        if (signInReady) break;
         await sleep(200);
       }
+      assert(signInReady === true, '/signin form mounted');
       await evaluate(`localStorage.clear(); sessionStorage.clear();`);
       await sleep(100);
       await evaluate(`(() => {
@@ -319,12 +322,12 @@ async function runBrowserTests() {
     console.log(` ALL BARCODE INPUT RANGE LIMIT TESTS PASSED (${passed}/${total})!`);
     console.log('================================================================\n');
   } finally {
-    try { ws?.close(); } catch {}
-    try { chromeProcess?.kill('SIGKILL'); } catch {}
-    try { vite?.kill('SIGKILL'); } catch {}
-    try { backend?.kill('SIGKILL'); } catch {}
-    try { rmSync(tmpProfile, { recursive: true, force: true }); } catch {}
-    try { rmSync(tempDataDir, { recursive: true, force: true }); } catch {}
+    try { ws?.close(); } catch { }
+    try { chromeProcess?.kill('SIGKILL'); } catch { }
+    try { vite?.kill('SIGKILL'); } catch { }
+    try { backend?.kill('SIGKILL'); } catch { }
+    try { rmSync(tmpProfile, { recursive: true, force: true }); } catch { }
+    try { rmSync(tempDataDir, { recursive: true, force: true }); } catch { }
   }
 }
 

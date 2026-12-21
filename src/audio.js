@@ -142,6 +142,7 @@ class VoiceGuide {
   constructor() {
     this.enabled = true;
     this.voice = null;
+    this.isSpeakingError = false;
     this.init();
   }
 
@@ -158,86 +159,104 @@ class VoiceGuide {
     }
   }
 
-  speak(text, rate = 1.0) {
+  speak(text, rate = 0.95, options = {}) {
     if (!this.enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const priority = options?.priority === 'error' ? 'error' : 'normal';
     try {
-      window.speechSynthesis.cancel();
-      const phrases = Array.isArray(text) ? text.filter(Boolean) : [text];
-      for (const phrase of phrases) {
+      const synth = window.speechSynthesis;
+      if (priority !== 'error' && this.isSpeakingError && synth.speaking) {
+        return;
+      }
+      synth.cancel();
+      const phrases = (Array.isArray(text) ? text : [text])
+        .map(p => String(p ?? '').replace(/[#\$]/g, '').replace(/\s{2,}/g, ' ').trim())
+        .filter(Boolean);
+      if (phrases.length === 0) return;
+      this.isSpeakingError = (priority === 'error');
+      phrases.forEach((phrase, idx) => {
         const utt = new SpeechSynthesisUtterance(phrase);
+        utt.lang = 'en-US';
         if (this.voice) utt.voice = this.voice;
         utt.rate = rate;
         utt.pitch = 1.0;
-        window.speechSynthesis.speak(utt);
-      }
+        if (idx === phrases.length - 1) {
+          utt.onend = () => { if (this.isSpeakingError && priority === 'error') this.isSpeakingError = false; };
+          utt.onerror = () => { if (this.isSpeakingError && priority === 'error') this.isSpeakingError = false; };
+        }
+        synth.speak(utt);
+      });
     } catch (e) {
       console.warn('Speech synthesis error:', e);
     }
   }
 
+  speakError(text, rate = 0.95) {
+    this.speak(text, rate, { priority: 'error' });
+  }
+
   speakStartScanning() {
-    this.speak("Start scanning barcode", 1.05);
+    this.speak("Start scanning barcode", 0.95);
   }
 
   speakScanning() {
-    this.speak("Scanning", 1.0);
+    this.speak("Scanning", 0.95);
   }
 
   speakRescan() {
-    this.speak("Rescan barcode", 1.05);
+    this.speak("Rescan barcode", 0.95);
   }
 
   speakDuplicateError() {
-    this.speak("Technical error. This pack has been scanned.", 1.0);
+    this.speakError("Technical error. This pack has been scanned.", 0.95);
   }
 
   speakInventoryUpdated() {
-    this.speak("Inventory updated", 1.05);
+    this.speak("Inventory updated", 0.95);
   }
 
   speakBoxPrompt() {
-    this.speak("Box number", 1.0);
+    this.speak("Box number", 0.95);
   }
 
   speakBoxNumber(boxNum = 62) {
-    this.speak(`Box number ${boxNum}`, 1.0);
+    this.speak(`Box number ${boxNum}`, 0.95);
   }
 
   speakEmptySlot() {
-    this.speak("Empty slot. Please check the number of empty slots to activation.", 1.0);
+    this.speak("Some boxes are empty. Please check them.", 0.95);
   }
 
   speakReport() {
-    this.speak("Report", 1.0);
+    this.speak("Report", 0.95);
   }
 
   speakUpdateInventory() {
-    this.speak("Update inventory", 1.05);
+    this.speak("Update inventory", 0.95);
   }
 
   speakTicket() {
-    this.speak("Ticket", 1.0);
+    this.speak("Please check this ticket.", 0.95);
   }
 
-  speakEmptySlotCheck(activations, emptySlots, _unscannedBoxes = 0) {
+  speakEmptySlotCheck(activations, emptySlots, unscannedBoxes = 0) {
     // Queue three separate utterances so TTS engines pause naturally and never run counts together.
     this.speak([
-      `You have ${formatVoiceCountPhrase(activations, 'activation', 'activations')},`,
-      `and ${formatVoiceCountPhrase(emptySlots, 'empty slot', 'empty slots')}.`,
-      'And please check the number of unscanned tickets.'
-    ], 0.94);
+      `You have ${formatVoiceCountPhrase(activations, 'new book', 'new books')},`,
+      `${formatVoiceCountPhrase(emptySlots, 'empty box', 'empty boxes')},`,
+      `and ${formatVoiceCountPhrase(unscannedBoxes, 'box not scanned', 'boxes not scanned')}.`
+    ], 0.95);
   }
 
   speakMissedTicketFixed() {
-    this.speak("Missed ticket is fixed.", 1.05);
+    this.speak("Missed ticket is fixed.", 0.95);
   }
 
   speakReadyToSell(boxNum = 63) {
-    this.speak(`Box number ${boxNum} ready to sell.`, 1.05);
+    this.speak(`Box number ${boxNum} ready to sell.`, 0.95);
   }
 
   speakBye() {
-    this.speak("Bye", 1.0);
+    this.speak("Bye", 0.95);
   }
 }
 

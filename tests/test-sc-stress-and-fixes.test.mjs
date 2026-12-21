@@ -536,11 +536,13 @@ try {
   await send('Runtime.enable');
 
   // Sign in via real /signin form (no ?bypass_login=1)
-  for (let i = 0; i < 40; i++) {
-    const ready = await evalJs(`Boolean(document.querySelector('#signin-identifier, #signin-username, input[name="identifier"], input[type="email"], input[type="text"]'))`);
-    if (ready) break;
-    await sleep(250);
+  let signInReady = false;
+  for (let i = 0; i < 100; i++) {
+    signInReady = await evalJs(`Boolean(document.querySelector('#signin-identifier, #signin-username, input[name="identifier"], input[type="email"], input[type="text"]'))`).catch(() => false);
+    if (signInReady) break;
+    await sleep(200);
   }
+  assert.equal(signInReady, true, '/signin form mounted');
   await evalJs(`(() => {
     const u = document.querySelector('#signin-identifier, #signin-username, input[name="identifier"], input[type="email"], input[type="text"]');
     const p = document.querySelector('#signin-password, input[type="password"]');
