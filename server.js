@@ -6955,7 +6955,8 @@ function resolveReportRecipients(storeId, posState = null, storeRec = null) {
       : [];
   }
   const raw = [];
-  if (Array.isArray(posState?.settingsReportEmails) && posState.settingsReportEmails.length > 0) {
+  // The Settings list is authoritative once it exists, even when empty; the older fields can hold another store's address
+  if (Array.isArray(posState?.settingsReportEmails)) {
     raw.push(...posState.settingsReportEmails);
   } else if (posState?.reportEmail) {
     raw.push(posState.reportEmail);
@@ -10502,5 +10503,6 @@ export {
   formatLocalBusinessDate,
   saveLotteryStateToDatabase,
   syncStateToNormalizedTables,
+  resolveReportRecipients,
   setMockDatabaseForTest
 };
