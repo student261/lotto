@@ -1072,6 +1072,80 @@ function getPackTicketBounds(record = null, packSizeOverride = null) {
   return { packSize, firstTicket, lastTicket, countUpOnly };
 }
 
+const NOT_TICKET_BARCODE_MSG = 'This is not the ticket barcode. Scan the barcode at the bottom of the ticket.';
+
+function showNotTicketBarcodeWarning() {
+  voice.speakError(NOT_TICKET_BARCODE_MSG);
+  showCounterGuardRailError('NOT A TICKET BARCODE', NOT_TICKET_BARCODE_MSG, NOT_TICKET_BARCODE_MSG);
+}
+
+function logStaleSoldOutConflict(slot, soldMatchRec, contextLabel = 'End Shift scan') {
+  if (!slot || !soldMatchRec) return;
+  slot.staleSoldOutConflict = true;
+  if (!Array.isArray(state.auditTrail)) state.auditTrail = [];
+  const pk = String(slot.packNumber || soldMatchRec?.record?.packNumber || '');
+  const shId = state.shiftId || null;
+  const already = state.auditTrail.some(a =>
+    a && a.action === 'STALE_SOLDOUT_CONFLICT' &&
+    a.packNumber === pk &&
+    Number(a.boxNumber) === Number(slot.boxNumber) &&
+    (!shId || a.shiftId === shId)
+  );
+  if (already) return;
+  state.auditTrail.unshift({
+    id: `stale_so_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    action: 'STALE_SOLDOUT_CONFLICT',
+    shiftId: shId,
+    shiftNumber: Number(state.shiftNumber) || null,
+    boxNumber: slot.boxNumber ?? null,
+    packNumber: pk,
+    gameName: slot.gameName || soldMatchRec?.record?.gameName || '',
+    source: soldMatchRec.source || 'shiftHistory',
+    staleShiftNumber: soldMatchRec.shiftNumber ?? null,
+    staleBoxNumber: soldMatchRec?.record?.boxNumber ?? null,
+    reason: `Active Box #${slot.boxNumber} pack #${pk} conflicted with older SOLD_OUT record (${soldMatchRec.source || 'history'}) during ${contextLabel}`,
+    timestamp: new Date().toISOString()
+  });
+  state.auditTrail = state.auditTrail.slice(0, 500);
+}
+
+function openSoldOutRecoveryFlow(soldOutPack, rawBarcode, parsedTicket) {
+  if (!soldOutPack) return;
+  sfx.alert();
+  voice.speakError('This book is already sold out.');
+  if (lastScanReadoutContainer) {
+    lastScanReadoutContainer.classList.add('alert-yellow');
+  }
+  if (scanActionTitle) {
+    scanActionTitle.textContent = 'This Ticket was sold out in previous shift';
+  }
+  if (lastScanDisplay) {
+    lastScanDisplay.textContent = '';
+  }
+  pendingSoldOutBarcode = rawBarcode;
+  pendingSoldOutPack = soldOutPack;
+  pendingSoldOutRecovery = {
+    pack: soldOutPack,
+    barcode: rawBarcode,
+    scannedPosition: (parsedTicket && parsedTicket.ticketNumber !== null && parsedTicket.ticketNumber !== undefined)
+      ? parsedTicket.ticketNumber
+      : (soldOutPack.closeTicket !== undefined ? soldOutPack.closeTicket : 0),
+    parsedTicket: parsedTicket || null
+  };
+  if (soldOutGameHeader) {
+    soldOutGameHeader.textContent = cleanGameTitle(soldOutPack.gameName || 'Scratch Off Ticket');
+  }
+  const noticeEl = document.getElementById('soldOutModalNotice');
+  if (noticeEl) {
+    noticeEl.textContent = 'This Ticket was sold out in previous shift';
+  }
+  const questionEl = document.getElementById('soldOutModalQuestion');
+  if (questionEl) {
+    questionEl.textContent = 'Do you want to add this Ticket back into New Shift?';
+  }
+  updateSoldOutTicketModal?.showModal();
+}
+
 function showCounterGuardRailError(title, message, toastMessage = null) {
   sfx.alert?.();
   if (lastScanReadoutContainer) lastScanReadoutContainer.classList.add('alert-yellow');
@@ -1682,9 +1756,13 @@ function finalizeSoldOutBoxToEmpty(slot, packSizeOverride = null) {
     allowRecoveredSlot: slot
   });
   if (dupSoldOut) {
-    sfx.alert?.();
-    showToast(`⚠️ Pack #${formatDisplayPackNumber(slot.packNumber)} was already sold out in Box #${dupSoldOut.record?.boxNumber || slot.boxNumber}.`, 'error');
-    return 0;
+    if (dupSoldOut.source === 'soldOutThisShift' || dupSoldOut.source === 'slotSoldOut') {
+      sfx.alert?.();
+      showToast(`⚠️ Pack #${formatDisplayPackNumber(slot.packNumber)} was already sold out in Box #${dupSoldOut.record?.boxNumber || slot.boxNumber}.`, 'error');
+      return 0;
+    }
+    // Active box right now is the truth: log stale prior-shift sold-out conflict and allow closing
+    logStaleSoldOutConflict(slot, dupSoldOut, 'Sold Out');
   }
   const dir = inferSlotDirectionForRecord({ ...slot, packSize });
   if (dir !== null && typeof slot.isCountdown !== 'boolean') {
@@ -1821,7 +1899,10 @@ export function recordSoldOutPack(slot, closeOverride = null) {
       allowRecoveredSlot: slot
     });
     if (dupElsewhere) {
-      return;
+      if (dupElsewhere.source === 'soldOutThisShift' || dupElsewhere.source === 'slotSoldOut') {
+        return;
+      }
+      logStaleSoldOutConflict(slot, dupElsewhere, 'recordSoldOutPack');
     }
   }
 
@@ -18383,15 +18464,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     state.lastScannedBarcode = effectivePreviewBarcode;
 
     if (parsedPreview?.wrongJurisdiction) {
-      sfx.alert();
-      if (lastScanReadoutContainer) lastScanReadoutContainer.classList.add('alert-yellow');
-      if (scanActionTitle) scanActionTitle.textContent = 'INVALID TICKET';
-      if (lastScanDisplay) lastScanDisplay.textContent = parsedPreview.error || 'This ticket is not valid for this store\'s state lottery.';
-      showToast(`⚠️ ${parsedPreview.error}`, 'error');
-      if (largeStatReadout) {
-        largeStatReadout.textContent = '!';
-        largeStatReadout.style.color = '#dc2626';
-      }
+      showNotTicketBarcodeWarning();
       clearTimeout(scanAlertTimeout);
       scanAlertTimeout = setTimeout(() => {
         clearScanAlertBanner();
@@ -18642,8 +18715,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       }
       const parsed = parsedPreview || parseScAwareStoreBarcode(rawBarcode, activeEng.jurisdiction);
       if (parsed && parsed.wrongJurisdiction) {
-        sfx.alert();
-        showToast(`⚠️ ${parsed.error}`, 'error');
+        showNotTicketBarcodeWarning();
         return;
       }
       if (parsed && parsed.isAmbiguous) {
@@ -18656,15 +18728,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           openSetTicketDetailsModal(rawBarcode);
           return;
         }
-        sfx.alert();
-        showToast(`⚠️ ${parsed.error} (uncatalogued SCEL game — cannot infer price or pack size)`, 'error');
+        showNotTicketBarcodeWarning();
         return;
       }
       const isUncatFourSegGA = activeEng.jurisdiction === 'GA' && /^\d{4}[-_/\s.:]+\d{6}[-_/\s.:]+\d[-_/\s.:]+\d{3}/.test(String(rawBarcode || '').trim())
         && !(isLegacyScelGameNumber(String(rawBarcode).trim().slice(0, 4)) && !findStoreLotteryGame(String(rawBarcode).trim().slice(0, 4), state.customGames, 'GA', getCurrentStoreId(), getStoresList()));
       if ((!parsed || !parsed.isValid || parsed.isRetailProduct || parsed.isNonLotteryBarcode) && !isUncatFourSegGA) {
-        sfx.alert();
-        showToast(`❌ [${rawBarcode}] is not a valid lottery ticket.`, 'error');
+        showNotTicketBarcodeWarning();
         return;
       }
       openReceiveBookModernModal(rawBarcode);
@@ -18693,8 +18763,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const parsedBoxNum = parseBoxBarcode(rawBarcode);
       const parsedTicket = parseScAwareStoreBarcode(rawBarcode, activeEng.jurisdiction);
       if (parsedTicket?.wrongJurisdiction) {
-        sfx.alert();
-        showToast(`⚠️ ${parsedTicket.error}`, 'error');
+        showNotTicketBarcodeWarning();
         return;
       }
       const cleanDigits = rawBarcode.replace(/[^0-9]/g, '');
@@ -18777,16 +18846,17 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         if (esTargetRef) {
           warnIfUnrecoverableLegacyPack(state.slots, esTargetRef, 'End Shift');
         }
-        if (esTargetRef && findPackAlreadySoldOutElsewhere(esTargetRef, { checkSameBoxThisShift: true })) {
+        if (esTargetRef) {
           const soldMatchRec = findPackAlreadySoldOutElsewhere(esTargetRef, { checkSameBoxThisShift: true });
-          const dispSoldPack = formatDisplayPackNumber(soldMatchRec?.record?.packNumber || esTargetPack);
-          voice.speakError('This book is already sold out.');
-          showCounterGuardRailError(
-            'ALREADY SOLD OUT',
-            `Pack #${dispSoldPack} was already sold out.`,
-            `⚠️ Pack #${dispSoldPack} is already sold out.`
-          );
-          return;
+          if (soldMatchRec && soldMatchRec.record) {
+            // Owner rule: already sold-out scan asks the cashier to fix/recover it (never a dead-end error).
+            openSoldOutRecoveryFlow(
+              { ...soldMatchRec.record, source: soldMatchRec.source, shiftNumber: soldMatchRec.shiftNumber },
+              rawBarcode,
+              parsedTicket
+            );
+            return;
+          }
         }
         // If scanned barcode does not match ANY active dispenser box:
         // In Get Report phase, ask which box to put it in first!
@@ -18801,8 +18871,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
             return;
           }
-          sfx.alert();
-          showToast(parsedTicket.error || `⚠️ Unknown SCEL game #${parsedTicket.gameNumber}. Cannot infer price or pack size.`, 'error');
+          showNotTicketBarcodeWarning();
           return;
         }
         if (!getCounterScanRejection(parsedTicket, rawBarcode, { allowUncataloguedScSetup: esJur === 'SC' })) {
@@ -18823,12 +18892,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
             return;
           }
-          // Unknown/unrecognized ticket scanned during End Shift: open ticket details (In-Stock configuration)
-          // instead of jumping to box selection or auto-activating with guessed game defaults.
-          if (!matchedGame && !parsedTicket.inferredDetails && !scCorrEs && !scRefEs) {
-            openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
-            sfx.beep?.();
-            showToast(`🆕 Unknown game #${parsedTicket.gameNumber || ''}: confirm details to add to Safe inventory first.`, 'info');
+          // Unknown/unrecognized ticket barcode: never open "New Lottery Ticket" or guess a price/pack size.
+          if (!matchedGame && !scCorrEs && !scRefEs) {
+            showNotTicketBarcodeWarning();
             return;
           }
           const jur = parsedTicket.jurisdiction || matchedGame?.jurisdiction || state.lotteryJurisdiction || 'GA';
@@ -18871,12 +18937,17 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           return soClean.length >= 6 && cleanDigits.includes(soClean);
         });
 
+        if (soldOutMatch) {
+          openSoldOutRecoveryFlow({ ...soldOutMatch, source: 'soldOutThisShift' }, rawBarcode, parsedTicket);
+          return;
+        }
+        if (!parsedTicket || !parsedTicket.isValid || parsedTicket.wrongJurisdiction || parsedTicket.isRetailProduct || parsedTicket.isNonLotteryBarcode) {
+          showNotTicketBarcodeWarning();
+          return;
+        }
         sfx.alert();
-        voice.speakError(soldOutMatch ? 'This book is already sold out.' : 'This ticket is not in any box.');
-        const msg = soldOutMatch
-          ? `Pack #${formatDisplayPackNumber(soldOutMatch.packNumber)} is already sold out.`
-          : `Ticket is not in any active dispenser box.`;
-        showToast(msg, 'error', soldOutMatch ? `Box #${soldOutMatch.boxNumber} already sold out` : 'Please check ticket barcode or select correct box');
+        voice.speakError('This ticket is not in any box.');
+        showToast('Ticket is not in any active dispenser box.', 'error', 'Please check ticket barcode or select correct box');
         return;
       }
 
@@ -18909,11 +18980,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           ? findPackAlreadySoldOutElsewhere(esTargetRef, { excludeBoxNumber: targetSlot.boxNumber, allowRecoveredSlot: targetSlot })
           : null;
         if (dupEsSoldOut) {
-          showCounterGuardRailError(
-            'ALREADY SOLD OUT',
-            `Pack #${formatDisplayPackNumber(targetSlot.packNumber)} was already sold out in Box #${dupEsSoldOut.record?.boxNumber || targetSlot.boxNumber}. No duplicate sale saved.`
-          );
-          return;
+          // Owner rule: an ACTIVE pack in this box right now is the truth — log conflict for nightly email & allow End Shift scan.
+          logStaleSoldOutConflict(targetSlot, dupEsSoldOut, 'End Shift scan');
         }
         const { packSize: esPackSize, firstTicket: esFirst, countUpOnly: esCountUp } = getPackTicketBounds(targetSlot);
         const esTktNum = Number(parsedTicket.ticketNumber);
@@ -19114,8 +19182,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       // If user scans a ticket to activate or put into in-stock after shift ended:
       const parsedTicket = parseScAwareStoreBarcode(rawBarcode, activeEng.jurisdiction);
       if (parsedTicket?.wrongJurisdiction) {
-        sfx.alert();
-        showToast(`⚠️ ${parsedTicket.error}`, 'error');
+        showNotTicketBarcodeWarning();
         return;
       }
       if (!getCounterScanRejection(parsedTicket, rawBarcode)) {
@@ -19170,6 +19237,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       // Reject UPCs, partial/angled fragments, wrong-state, and non-lottery barcodes immediately
       const counterRej = getCounterScanRejection(parsedTicket, rawBarcode, { allowUncataloguedScSetup: activeEng.jurisdiction === 'SC' });
       if (counterRej) {
+        if (parsedTicket?.wrongJurisdiction || !parsedTicket?.isValid || parsedTicket?.isRetailProduct || parsedTicket?.isNonLotteryBarcode || parsedTicket?.isUncatalogued) {
+          showNotTicketBarcodeWarning();
+          return;
+        }
         sfx.alert();
         if (lastScanReadoutContainer) lastScanReadoutContainer.classList.add('alert-yellow');
         if (scanActionTitle) scanActionTitle.textContent = counterRej.title;
@@ -19425,40 +19496,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const isDaily = state.settings?.operationMode !== 'SHIFTS';
       const soldOutPack = findPreviouslySoldOutPack(parsedTicket, rawBarcode);
       if (soldOutPack) {
-        sfx.alert();
-        voice.speakError('This book is already sold out.');
-        if (lastScanReadoutContainer) {
-          lastScanReadoutContainer.classList.add('alert-yellow');
-        }
-        if (scanActionTitle) {
-          scanActionTitle.textContent = 'This Ticket was sold out in previous shift';
-        }
-        if (lastScanDisplay) {
-          lastScanDisplay.textContent = '';
-        }
-        pendingSoldOutBarcode = rawBarcode;
-        pendingSoldOutPack = soldOutPack;
-        pendingSoldOutRecovery = {
-          pack: soldOutPack,
-          barcode: rawBarcode,
-          scannedPosition: (parsedTicket && parsedTicket.ticketNumber !== null && parsedTicket.ticketNumber !== undefined)
-            ? parsedTicket.ticketNumber
-            : (soldOutPack.closeTicket !== undefined ? soldOutPack.closeTicket : 0),
-          parsedTicket: parsedTicket
-        };
-
-        if (soldOutGameHeader) {
-          soldOutGameHeader.textContent = cleanGameTitle(soldOutPack.gameName || 'Scratch Off Ticket');
-        }
-        const noticeEl = document.getElementById('soldOutModalNotice');
-        if (noticeEl) {
-          noticeEl.textContent = 'This Ticket was sold out in previous shift';
-        }
-        const questionEl = document.getElementById('soldOutModalQuestion');
-        if (questionEl) {
-          questionEl.textContent = 'Do you want to add this Ticket back into New Shift?';
-        }
-        updateSoldOutTicketModal?.showModal();
+        openSoldOutRecoveryFlow(soldOutPack, rawBarcode, parsedTicket);
         return;
       }
 
@@ -19538,6 +19576,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       // Re-verify barcode completeness before opening Add Ticket to Inventory
       const preModalRej = getCounterScanRejection(parsedTicket, rawBarcode, { requireCatalogOrFullOn14: true, allowUncataloguedScSetup: activeEng.jurisdiction === 'SC' });
       if (preModalRej) {
+        if (parsedTicket?.wrongJurisdiction || !parsedTicket?.isValid || parsedTicket?.isRetailProduct || parsedTicket?.isNonLotteryBarcode || parsedTicket?.isUncatalogued) {
+          showNotTicketBarcodeWarning();
+          return;
+        }
         sfx.alert();
         if (lastScanReadoutContainer) lastScanReadoutContainer.classList.add('alert-yellow');
         if (scanActionTitle) scanActionTitle.textContent = preModalRej.title;

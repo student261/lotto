@@ -210,7 +210,7 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
         }
       }
 
-      if (isBoxSoldOut(sl)) {
+      if (isBoxSoldOut(sl) && isTrulySoldOutRecord(sl)) {
         if (!prevClosed) {
           closedForever.push({ ref: sl, kind: 'sold out', shiftId: shId, shiftNumber: Number(sh.shiftNumber) || null, shiftDate: shDate });
         }
@@ -285,6 +285,24 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
         });
       }
     }
+  }
+
+  // Also surface STALE_SOLDOUT_CONFLICT entries logged when an active box conflicted with an older SOLD_OUT record
+  for (const ev of (Array.isArray(posState.auditTrail) ? posState.auditTrail : [])) {
+    if (!ev || ev.action !== 'STALE_SOLDOUT_CONFLICT') continue;
+    pushIssue({
+      issueType: 'STALE_SOLDOUT_CONFLICT',
+      shiftId: ev.shiftId || posState.shiftId || null,
+      shiftNumber: Number(ev.shiftNumber ?? posState.shiftNumber) || null,
+      shiftDate: String(ev.timestamp || posState.shiftStartedAt || '').slice(0, 10),
+      boxNumber: ev.boxNumber ?? null,
+      packNumber: ev.packNumber || '',
+      gameName: ev.gameName || '',
+      expectedValue: 'active_box',
+      actualValue: `stale_sold_out:${ev.source || 'history'}`,
+      estimatedDiffDollars: 0,
+      message: ev.reason || `Active Box ${ev.boxNumber} pack #${ev.packNumber} conflicted with older SOLD_OUT record.`
+    });
   }
 
   return issues;

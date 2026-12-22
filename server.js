@@ -1706,7 +1706,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
     shiftHistory: existingPos?.shiftHistory || [],
     partialTakeOuts: existingPos?.partialTakeOuts || [],
     integrityOverrides: Array.isArray(h.integrityOverrides) ? h.integrityOverrides : (existingPos?.integrityOverrides || [])
-  }, { excludeShiftId: h.shiftId || h.id || null, excludeShiftStartedAt: h.startedAt || h.shiftStartedAt || null });
+  }, { existingSlotsOverride: existingPos?.slots, excludeShiftId: h.shiftId || h.id || null, excludeShiftStartedAt: h.startedAt || h.shiftStartedAt || null });
   if (incomingReportViolations.length > 0 && !h.isHistoricalBackfill) {
     return res.status(409).json({
       success: false,
@@ -3138,6 +3138,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
               historyOverride: existingObj?.shiftHistory,
               partialTakeOutsOverride: existingObj?.partialTakeOuts,
               existingOverrides: existingObj?.integrityOverrides,
+              existingSlotsOverride: existingObj?.slots,
               excludeShiftId: stateObj.shiftId || existingObj?.shiftId || null,
               excludeShiftStartedAt: stateObj.shiftStartedAt || existingObj?.shiftStartedAt || null
             });

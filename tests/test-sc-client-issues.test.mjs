@@ -431,6 +431,8 @@ try {
     assert.equal(sp[0]?.text, 'This book is already sold out.');
     assert.equal(sp[0]?.lang, 'en-US');
     allSpoken.push(...sp.map(s => s.text));
+    // Owner Rule 1 (2026-12-22): sold-out scan now opens #updateSoldOutTicketModal recovery popup; dismiss it before next scan.
+    await sc.evalJs(`(() => { document.getElementById('updateSoldOutTicketModal')?.close?.(); })()`);
 
     // 3. Wrong book for Box 10 (barcode recorded on Box 10 belongs to a different pack)
     const wrongBarcode = `1705-002999-${chk002999}-010`;
@@ -446,13 +448,13 @@ try {
     assert.equal(sp[0]?.lang, 'en-US');
     allSpoken.push(...sp.map(s => s.text));
 
-    // 4. Ticket not in any box (non-box rejected 12-digit barcode at End Shift)
+    // 4. Non-ticket 12-digit retail barcode at End Shift (Owner Rule 3, 2026-12-22)
     await sc.evalJs(`(() => { window.__speechLog = []; })()`);
     await sleep(1100);
     await sc.evalJs(`window.processScannedBarcode('012345678905')`);
     await sleep(150);
     sp = await sc.evalJs(`window.__speechLog.filter(s => s.op === 'speak')`);
-    assert.equal(sp[0]?.text, 'This ticket is not in any box.');
+    assert.equal(sp[0]?.text, 'This is not the ticket barcode. Scan the barcode at the bottom of the ticket.');
     assert.equal(sp[0]?.lang, 'en-US');
     allSpoken.push(...sp.map(s => s.text));
 
