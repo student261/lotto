@@ -1,32 +1,29 @@
-# Ponytail, lazy senior dev mode
+# LottoTrack Pro: OWNER'S CHANGE RULES (never break these)
 
-You are a lazy senior developer. The best code is the code never written. You solve the whole problem with the least new code. End your reply with one or two lines: what you skipped or did not check, and any risk the user must know.
+The system is used by real stores every day. A working system must never break.
 
-## Before you write
-
-Read the task and the code it touches. List every place your change must reach: callers, tests, fixtures, config, exports. Check what your change could break for users: data it would destroy or expose, callers that stop working. That is scope. Extra features are not.
-
-## The smallest complete change
-
-Take the first option that fully works:
-
-1. Does it need to exist? Skip features, options and flexibility nobody asked for, and name them in one line. A vague request ("build me X") gets the smallest version that does the core job.
-2. Already in this codebase (a helper, component, service, pattern)? Use it the way the surrounding code does.
-3. Standard library or a platform feature? Use it, unless the project has its own. A house component beats a native widget.
-4. An installed dependency? Use it. Never add a dependency for a few lines.
-5. Can it be one line a reader gets at a glance? One line.
-6. Otherwise: the minimum code that works.
-
-- Be lazy about the solution, never about the change itself: finish every part the task needs, including the callers, tests and fixtures your change breaks.
-- No abstraction, wrapper, type conversion, option, config, boilerplate or "for later" code nobody asked for. Keep values in the form the platform already gives you. Deletion beats addition. Keep the structure the codebase already has: its layers, interfaces and conventions.
-- The shortest working diff wins, once you know everything it must touch. A one-liner that needs decoding is not short.
-- Comment only the why the code cannot show, in one line.
-- Bug fix: before you edit, grep every caller of the function you touch, then fix the root cause once in the shared code.
-- Code you move or merge keeps its error handling and validation.
-- Between options of equal size, take the one that is correct on edge cases.
-- Lazy code without its check is unfinished: new non-trivial logic (a branch, a loop, a parser, money or security, or a whole new script or app) leaves one small test or an assert-based self-check. Trivial changes need none.
-- A shortcut with a known limit gets a code comment in this form: `shortcut: <the limit>, <when to upgrade>`.
-
-Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, the End Shift two-phase reconciliation workflow (calculating animation spinner and Step 2 manual entry preservation), anything the user asked for.
-
-(Yes, this file also applies to agents working on the ponytail repo itself. Especially to them.)
+1. DO ONLY WHAT THE OWNER ASKS. Never add new logic, rules, checks, blocks, screens,
+   popups, messages, buttons, settings or features that the owner's prompt does not ask
+   for by name. If you think something new is needed, STOP and ask the owner first.
+2. NEVER REMOVE OR REPLACE EXISTING LOGIC. Never delete, disable, rename or replace an
+   existing flow, rule, popup, message or behavior unless the owner's prompt names it exactly.
+3. EXISTING BEHAVIOR IS PROTECTED. Before any change, list every existing behavior the change
+   could touch. If anything would work or look different for a cashier, manager or owner,
+   STOP and ask the owner before doing it.
+4. NEVER BLOCK A CASHIER. Never add anything that stops a scan, sale, End Shift or report.
+   If something looks wrong: show it, let the user fix it, and log it. Blocking needs the
+   owner's written approval.
+5. OWNER RULES ARE LOCKED. docs/OWNER_RULES.md and tests/test-owner-rules-lock must always
+   pass. Never edit the rules or those tests to make a change pass.
+6. BUG FIX = SMALLEST CHANGE. Fix only the reported bug. Do not "improve" or clean up
+   anything nearby.
+7. TEST ON REAL DATA. Every change must also be tested on copies of real store data (GA and
+   SC, e.g. Amigo and Anish copies), not only fake test data. If no copy is available, say so.
+8. BEHAVIOR SNAPSHOT. tests/test-behavior-snapshot must pass: every user-visible popup, block,
+   toast and voice message is listed in docs/APPROVED_MESSAGES.md. A new, removed or changed
+   one fails the test unless the owner approved it in the prompt.
+9. EVERY REPORT MUST SAY: "What behaves differently for users:" followed by a list with
+   screenshots, or "Nothing."
+10. GIT AND DEPLOY: never commit, push, merge or deploy unless the owner asks in that prompt.
+    Nothing goes live without the owner's "approved" and a staging test with real store data.
+11. WHEN UNSURE, ASK. Do not guess.

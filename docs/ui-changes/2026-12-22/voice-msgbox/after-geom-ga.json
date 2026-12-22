@@ -1,0 +1,577 @@
+[
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "activation",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 620,
+      "top": 186,
+      "width": 680,
+      "height": 708,
+      "rectWidth": 680,
+      "rectHeight": 708
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "inventory",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 440,
+      "top": 81,
+      "width": 1040,
+      "height": 918,
+      "rectWidth": 1040,
+      "rectHeight": 918
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "receivebook",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 460,
+      "top": 197,
+      "width": 1000,
+      "height": 687,
+      "rectWidth": 1000,
+      "rectHeight": 687
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "boxdetails",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 600,
+      "top": 212,
+      "width": 720,
+      "height": 656,
+      "rectWidth": 720,
+      "rectHeight": 656
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "endshiftconfirm",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 244,
+      "top": 198,
+      "width": 1320,
+      "height": 684,
+      "rectWidth": 1320,
+      "rectHeight": 684
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "fixticket",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 620,
+      "top": 299,
+      "width": 680,
+      "height": 481,
+      "rectWidth": 680,
+      "rectHeight": 481
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "activation",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 380,
+      "top": 96,
+      "width": 680,
+      "height": 708,
+      "rectWidth": 680,
+      "rectHeight": 708
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "inventory",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 44,
+      "top": 68,
+      "width": 1040,
+      "height": 765,
+      "rectWidth": 1040,
+      "rectHeight": 765
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "receivebook",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 84,
+      "top": 107,
+      "width": 1000,
+      "height": 687,
+      "rectWidth": 1000,
+      "rectHeight": 687
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "boxdetails",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 360,
+      "top": 122,
+      "width": 720,
+      "height": 656,
+      "rectWidth": 720,
+      "rectHeight": 656
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "endshiftconfirm",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 60,
+      "top": 117,
+      "width": 1320,
+      "height": 666,
+      "rectWidth": 1320,
+      "rectHeight": 666
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "fixticket",
+    "mode": "unchanged",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 380,
+      "top": 209,
+      "width": 680,
+      "height": 481,
+      "rectWidth": 680,
+      "rectHeight": 481
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "activation",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 311,
+      "top": 30,
+      "width": 680,
+      "height": 708,
+      "rectWidth": 680,
+      "rectHeight": 708
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "inventory",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 163,
+      "top": 58,
+      "width": 1040,
+      "height": 653,
+      "rectWidth": 1040,
+      "rectHeight": 653
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "receivebook",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 183,
+      "top": 41,
+      "width": 1000,
+      "height": 687,
+      "rectWidth": 1000,
+      "rectHeight": 687
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "boxdetails",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 271,
+      "top": 56,
+      "width": 720,
+      "height": 656,
+      "rectWidth": 720,
+      "rectHeight": 656
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "endshiftconfirm",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 27,
+      "top": 77,
+      "width": 1311,
+      "height": 613,
+      "rectWidth": 1311,
+      "rectHeight": 613
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "fixticket",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 311,
+      "top": 143,
+      "width": 680,
+      "height": 481,
+      "rectWidth": 680,
+      "rectHeight": 481
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "activation",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 225,
+      "top": 22,
+      "width": 680,
+      "height": 677,
+      "rectWidth": 680,
+      "rectHeight": 677
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "inventory",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 120,
+      "top": 54,
+      "width": 1040,
+      "height": 612,
+      "rectWidth": 1040,
+      "rectHeight": 612
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "receivebook",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 140,
+      "top": 24,
+      "width": 1000,
+      "height": 672,
+      "rectWidth": 1000,
+      "rectHeight": 672
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "boxdetails",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 185,
+      "top": 32,
+      "width": 720,
+      "height": 656,
+      "rectWidth": 720,
+      "rectHeight": 656
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "endshiftconfirm",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 26,
+      "top": 54,
+      "width": 1229,
+      "height": 612,
+      "rectWidth": 1229,
+      "rectHeight": 612
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "fixticket",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 225,
+      "top": 119,
+      "width": 680,
+      "height": 481,
+      "rectWidth": 680,
+      "rectHeight": 481
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "activation",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 43,
+      "top": 30,
+      "width": 680,
+      "height": 708,
+      "rectWidth": 680,
+      "rectHeight": 708
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "inventory",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 20,
+      "top": 58,
+      "width": 983,
+      "height": 653,
+      "rectWidth": 983,
+      "rectHeight": 653
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "receivebook",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 16,
+      "top": 41,
+      "width": 992,
+      "height": 687,
+      "rectWidth": 992,
+      "rectHeight": 687
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "boxdetails",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 152,
+      "top": 56,
+      "width": 720,
+      "height": 656,
+      "rectWidth": 720,
+      "rectHeight": 656
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "endshiftconfirm",
+    "mode": "no room, unchanged",
+    "ovOpen": false,
+    "panelRect": {
+      "left": 20,
+      "top": 68,
+      "width": 983,
+      "height": 632,
+      "rectWidth": 983,
+      "rectHeight": 632
+    },
+    "cardRect": null
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "fixticket",
+    "mode": "slid left",
+    "ovOpen": true,
+    "panelRect": {
+      "left": 43,
+      "top": 143,
+      "width": 680,
+      "height": 481,
+      "rectWidth": 680,
+      "rectHeight": 481
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  }
+]

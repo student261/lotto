@@ -14,9 +14,12 @@ CREATE TABLE IF NOT EXISTS `integrity_issues` (
   `store_name` VARCHAR(120) NULL,
   `issue_type` ENUM(
     'OPEN_LOWER_THAN_PREV_CLOSE',
+    'OPEN_LOWER_THAN_LAST_CLOSE',
     'PACK_REAPPEARED_AFTER_CLOSED',
     'REPORT_TOTAL_MISMATCH',
-    'CLOSING_COUNT_MISMATCH'
+    'CLOSING_COUNT_MISMATCH',
+    'STALE_SOLDOUT_CONFLICT',
+    'INTEGRITY_OVERRIDE'
   ) NOT NULL,
   `shift_id` VARCHAR(120) NULL,
   `shift_number` INT NULL,
@@ -34,5 +37,31 @@ CREATE TABLE IF NOT EXISTS `integrity_issues` (
   INDEX `idx_integrity_type` (`issue_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- If integrity_issues was already created earlier with only the original 4 ENUM values,
+-- expand issue_type safely (idempotent; skips if already updated).
+SET @needs_integrity_enum_update := (
+  SELECT COUNT(*)
+  FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'integrity_issues'
+    AND COLUMN_NAME = 'issue_type'
+    AND (
+      COLUMN_TYPE NOT LIKE '%INTEGRITY_OVERRIDE%'
+      OR COLUMN_TYPE NOT LIKE '%STALE_SOLDOUT_CONFLICT%'
+      OR COLUMN_TYPE NOT LIKE '%OPEN_LOWER_THAN_LAST_CLOSE%'
+    )
+);
+
+SET @ddl_update_integrity_enum := IF(
+  @needs_integrity_enum_update > 0,
+  'ALTER TABLE `integrity_issues` MODIFY COLUMN `issue_type` ENUM(''OPEN_LOWER_THAN_PREV_CLOSE'',''OPEN_LOWER_THAN_LAST_CLOSE'',''PACK_REAPPEARED_AFTER_CLOSED'',''REPORT_TOTAL_MISMATCH'',''CLOSING_COUNT_MISMATCH'',''STALE_SOLDOUT_CONFLICT'',''INTEGRITY_OVERRIDE'') NOT NULL',
+  'SELECT ''integrity_issues.issue_type ENUM already up to date — no change'' AS status'
+);
+
+PREPARE stmt_update_integrity_enum FROM @ddl_update_integrity_enum;
+EXECUTE stmt_update_integrity_enum;
+DEALLOCATE PREPARE stmt_update_integrity_enum;
+
 -- Post-check:
+--   SHOW COLUMNS FROM `integrity_issues` LIKE 'issue_type';
 --   DESCRIBE `integrity_issues`;

@@ -428,14 +428,18 @@ try {
   // 2. Landing & /signup State Selector + Box 100 Cap + Create GA & SC stores via /signup
   // ------------------------------------------------------------------
   console.log('\n[2] Checking /signup UI and creating GA & SC stores via /signup...');
-  await send('Page.navigate', { url: `${BASE_URL}/landing/index.html` });
-  await waitForCond(`document.querySelectorAll('#sub-lottery-state option').length > 1`);
+  await send('Page.navigate', { url: `${BASE_URL}/` });
+  assert.equal(await waitForCond(`Boolean(document.body && document.body.innerText.includes('$699'))`), true, 'Current landing page at / renders $699 offer');
+  const landingText = await evalJs(`document.body.innerText`);
+  assert.ok(landingText.includes('Georgia') && landingText.includes('South Carolina'), 'Current landing page at / lists Georgia and South Carolina');
+  await send('Page.navigate', { url: `${BASE_URL}/signup` });
+  await waitForCond(`document.querySelectorAll('#su-state option').length > 1`);
   const landingStateSelect = await evalJs(`(() => {
-    const sel = document.getElementById('sub-lottery-state');
+    const sel = document.getElementById('su-state');
     return sel ? Array.from(sel.options).map(o => o.value).filter(Boolean) : [];
   })()`);
-  assert.ok(landingStateSelect.includes('GA') && landingStateSelect.includes('SC'), 'Landing #sub-lottery-state lists active GA & SC');
-  pass('Landing #formSubscribe includes active State dropdown (GA, SC)');
+  assert.ok(landingStateSelect.includes('GA') && landingStateSelect.includes('SC'), '/signup #su-state lists active GA & SC');
+  pass('Current landing page / (Georgia, South Carolina, $699) and /signup #su-state include active GA & SC');
 
   async function signUpLifetimeStore(storeName, stateCode, email, password) {
     await evalJs(`(() => { localStorage.clear(); sessionStorage.clear(); })()`);

@@ -831,7 +831,8 @@ async function syncAdminStateFromDatabase(db) {
             accountStatus: row.account_status || 'APPROVED',
             isActive: Boolean(row.is_active),
             approvedBy: row.approved_by,
-            approvedAt: row.approved_at
+            approvedAt: row.approved_at,
+            ...(row.tour_seen !== undefined && row.tour_seen !== null ? { tourSeen: Boolean(Number(row.tour_seen)) } : {})
           };
           const idx = st.storeUsers.findIndex(u => u.id === row.id || (u.storeId === row.store_id && u.username === row.username));
           if (idx >= 0) {
@@ -982,6 +983,7 @@ async function migrateCleanData(db) {
     await ensureColumn(db, 'shift_box_sales', 'is_returned', 'TINYINT(1) NOT NULL DEFAULT 0');
     await ensureColumn(db, 'ticket_scans_log', 'shift_number', 'INT NOT NULL DEFAULT 1');
     await ensureColumn(db, 'ticket_scans_log', 'store_id', "VARCHAR(60) NOT NULL DEFAULT 'store_amigo'");
+    await ensureColumn(db, 'store_users', 'tour_seen', 'TINYINT(1) NOT NULL DEFAULT 1');
 
     await db.query(`
       CREATE TABLE IF NOT EXISTS \`store_pos_state\` (
@@ -1694,7 +1696,15 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       });
     }
   }
-  // Layer 3: validate open >= last close and no reappeared closed packs (respecting owner/manager overrides with written reason)
+  // Reject any new integrityOverrides submitted with a blank reason
+  if (Array.isArray(h.integrityOverrides)) {
+    for (const ov of h.integrityOverrides) {
+      if (ov && !String(ov.reason || '').trim()) {
+        return res.status(400).json({ success: false, code: 'REASON_REQUIRED', message: 'A written reason is required for an integrity override.' });
+      }
+    }
+  }
+  // Layer 3: validate open >= last close and no reappeared closed packs (respecting overrides with written reason from any signed-in store user)
   const incomingReportViolations = findShiftIntegrityViolations({
     storeId: targetStoreId,
     lotteryJurisdiction: h.lotteryJurisdiction || existingPos?.lotteryJurisdiction || null,
@@ -1706,7 +1716,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
     shiftHistory: existingPos?.shiftHistory || [],
     partialTakeOuts: existingPos?.partialTakeOuts || [],
     integrityOverrides: Array.isArray(h.integrityOverrides) ? h.integrityOverrides : (existingPos?.integrityOverrides || [])
-  }, { excludeShiftId: h.shiftId || h.id || null, excludeShiftStartedAt: h.startedAt || h.shiftStartedAt || null });
+  }, { existingSlotsOverride: existingPos?.slots, excludeShiftId: h.shiftId || h.id || null, excludeShiftStartedAt: h.startedAt || h.shiftStartedAt || null });
   if (incomingReportViolations.length > 0 && !h.isHistoricalBackfill) {
     return res.status(409).json({
       success: false,
@@ -1984,7 +1994,7 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
     const storeName = storeRec?.storeName || posState?.storeName || storeId;
     const recipients = isTestStoreRecord(storeRec, storeId)
       ? resolveReportRecipients(storeId, posState, storeRec)
-      : (explicitRecipients || resolveReportRecipients(storeId, posState, storeRec));
+      : (explicitRecipients || resolveReportRecipients(storeId, posState, storeRec, { includeDisabledAutoSend: true }));
     if (recipients.length === 0) {
       return res.status(400).json({
         success: false,
@@ -1994,6 +2004,10 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
           : 'No valid report email addresses are configured for this store.'
       });
     }
+    const rawCopyEmailSend = normalizeRecipients([process.env.OWNER_REPORT_COPY_EMAIL || ''], 1).valid[0] || '';
+    const storeOwnEmailsSend = getConfiguredStoreReportEmails(posState, storeRec);
+    const hideCopyInSendResp = !req.adminSession && Boolean(rawCopyEmailSend) && !storeOwnEmailsSend.includes(rawCopyEmailSend) && !explicitRecipients?.includes(rawCopyEmailSend);
+    const visibleSendRecipients = hideCopyInSendResp ? recipients.filter(r => r !== rawCopyEmailSend) : recipients;
 
     const reportId = String(rawReportId || (reportType === 'DAY'
       ? `day_${storeId}_${formatLocalBusinessDate(reportDate)}`
@@ -2068,13 +2082,13 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
       reportId,
       reportType,
       version: enq.version,
-      recipients,
+      recipients: visibleSendRecipients,
       queuedCount: enq.queuedCount,
       emailConfigured: configured,
       status: configured ? 'QUEUED' : 'NOT_CONFIGURED',
       label: configured ? 'Email queued' : 'Email not set up',
       message: configured
-        ? `Email queued for ${recipients.length} recipient${recipients.length === 1 ? '' : 's'}.`
+        ? `Email queued for ${visibleSendRecipients.length} recipient${visibleSendRecipients.length === 1 ? '' : 's'}.`
         : 'Email not set up — report stays queued until email is configured.'
     });
   } catch (err) {
@@ -2099,11 +2113,24 @@ app.get('/api/reports/email-status', requireStoreActive, async (req, res) => {
     const isPrivileged = isServerSessionAuthorizedForReportCorrection(req);
     const mailCfg = getMailConfigStatus();
     const configured = mailCfg.configured;
+    const rawCopyEmail = normalizeRecipients([process.env.OWNER_REPORT_COPY_EMAIL || ''], 1).valid[0] || '';
+    let hideOwnerCopyEmail = '';
+    if (!req.adminSession && rawCopyEmail) {
+      const posForStatus = await loadExistingPosState(storeId, getPosStateFilePath(storeId));
+      const storeRecForStatus = (getAdminState()?.stores || []).find(s => s.storeId === storeId) || null;
+      const storeOwnEmails = getConfiguredStoreReportEmails(posForStatus, storeRecForStatus);
+      if (!storeOwnEmails.includes(rawCopyEmail)) {
+        hideOwnerCopyEmail = rawCopyEmail;
+      }
+    }
     const rows = await listReportEmailOutboxRows(storeId);
     const byKey = {};
     let latestShift = null;
     let latestDay = null;
     for (const row of rows) {
+      if (hideOwnerCopyEmail && String(row.recipient || '').trim().toLowerCase() === hideOwnerCopyEmail) {
+        continue;
+      }
       const k = `${row.report_type}:${row.report_id}`;
       if (!byKey[k]) {
         byKey[k] = { reportType: row.report_type, reportId: row.report_id, version: row.version, items: [], createdAt: row.created_at };
@@ -2763,6 +2790,10 @@ function mergePreservedPosState(existingObj, incomingObj) {
     Array.isArray(existingObj.settingsReportEmails) && existingObj.settingsReportEmails.length > 0) {
     incomingObj.settingsReportEmails = [...existingObj.settingsReportEmails];
   }
+  if ((incomingObj.settingsReportEmailAutoSend === undefined || incomingObj.settingsReportEmailAutoSend === null || typeof incomingObj.settingsReportEmailAutoSend !== 'object' || Array.isArray(incomingObj.settingsReportEmailAutoSend)) &&
+    existingObj.settingsReportEmailAutoSend && typeof existingObj.settingsReportEmailAutoSend === 'object' && !Array.isArray(existingObj.settingsReportEmailAutoSend)) {
+    incomingObj.settingsReportEmailAutoSend = { ...existingObj.settingsReportEmailAutoSend };
+  }
   if (existingObj.dayReportCorrection && !incomingObj.dayReportCorrection) {
     incomingObj.dayReportCorrection = existingObj.dayReportCorrection;
   }
@@ -3117,15 +3148,10 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
             });
             return;
           }
-          // Reject any new integrityOverrides submitted without owner/manager authority or written reason
+          // Reject any new integrityOverrides submitted without a written reason (any signed-in user of that store may submit a reason)
           const exOvIds = new Set((Array.isArray(existingObj?.integrityOverrides) ? existingObj.integrityOverrides : []).map(o => o?.id).filter(Boolean));
           for (const ov of (Array.isArray(stateObj.integrityOverrides) ? stateObj.integrityOverrides : [])) {
             if (!ov || (ov.id && exOvIds.has(ov.id))) continue;
-            if (!isServerSessionAuthorizedForReportCorrection(req)) {
-              if (txOpen) { await conn.rollback(); txOpen = false; }
-              res.status(403).json({ success: false, code: 'UNAUTHORIZED_ROLE', message: 'Please call the owner or manager to approve.' });
-              return;
-            }
             if (!String(ov.reason || '').trim()) {
               if (txOpen) { await conn.rollback(); txOpen = false; }
               res.status(400).json({ success: false, code: 'REASON_REQUIRED', message: 'A written reason is required for an integrity override.' });
@@ -3138,6 +3164,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
               historyOverride: existingObj?.shiftHistory,
               partialTakeOutsOverride: existingObj?.partialTakeOuts,
               existingOverrides: existingObj?.integrityOverrides,
+              existingSlotsOverride: existingObj?.slots,
               excludeShiftId: stateObj.shiftId || existingObj?.shiftId || null,
               excludeShiftStartedAt: stateObj.shiftStartedAt || existingObj?.shiftStartedAt || null
             });
@@ -4611,7 +4638,7 @@ function buildCleanStorePosState({ storeId, storeName, address = '', retailerNum
     totalSlots: boxCount,
     ...(strictJur ? { lotteryJurisdiction: strictJur } : {}),
     ...(cleanState ? { lotteryState: cleanState } : {}),
-    ...(cleanEmail ? { reportEmail: cleanEmail, settingsReportEmails: [cleanEmail] } : { reportEmail: '', settingsReportEmails: [] }),
+    ...(cleanEmail ? { reportEmail: cleanEmail, settingsReportEmails: [cleanEmail], settingsReportEmailAutoSend: { [cleanEmail.toLowerCase()]: true } } : { reportEmail: '', settingsReportEmails: [], settingsReportEmailAutoSend: {} }),
     shiftNumber: 1,
     shiftStatus: 'SHIFT_NOT_STARTED',
     settings: {
@@ -5557,6 +5584,113 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+function isTourFeatureEnabled() {
+  const v = String(process.env.TOUR_ENABLED ?? '').trim().toLowerCase();
+  return v !== 'false' && v !== '0';
+}
+
+function findMatchedStoreUserRecord(st, session) {
+  if (!st || !session) return null;
+  const users = Array.isArray(st.storeUsers) ? st.storeUsers : [];
+  const uid = String(session.userId || '').trim();
+  const uname = String(session.username || '').trim().toLowerCase();
+  const sid = String(session.storeId || '').trim();
+  return users.find(u =>
+    u && (u.storeId || u.store_id) === sid &&
+    ((uid && u.id === uid) || (uname && String(u.username || '').trim().toLowerCase() === uname))
+  ) || null;
+}
+
+async function evaluateUserTourEligibility(req) {
+  if (!isTourFeatureEnabled()) return { eligible: false, tourEnabled: false, reason: 'disabled' };
+  if (req.adminSession || !req.storeSession || req.storeSession.isAdmin) {
+    return { eligible: false, tourEnabled: true, reason: 'admin' };
+  }
+  const sid = String(req.storeSession.storeId || '').trim();
+  const st = getAdminState();
+  const storeRec = req.storeRecord || (st?.stores || []).find(s => s.storeId === sid) || null;
+  if (!sid || isTestStoreRecord(storeRec, sid)) {
+    return { eligible: false, tourEnabled: true, reason: 'test_store' };
+  }
+  const roleUp = String(req.storeSession.role || '').trim().toUpperCase();
+  if (['CASHIER', 'MANAGER', 'SHIFT_MANAGER', 'AUDITOR', 'CLERK', 'STAFF'].includes(roleUp)) {
+    return { eligible: false, tourEnabled: true, reason: 'non_owner_role' };
+  }
+  const isOwner = Boolean(req.storeSession.isStoreOwner) || roleUp === 'OWNER' || roleUp === 'STORE_OWNER';
+  if (!isOwner) {
+    return { eligible: false, tourEnabled: true, reason: 'not_owner' };
+  }
+
+  let dbTourSeen = null;
+  if (isDbConnected && pool) {
+    try {
+      const [rows] = await pool.query(
+        'SELECT tour_seen FROM store_users WHERE store_id = ? AND (id = ? OR LOWER(username) = ?) LIMIT 1',
+        [sid, req.storeSession.userId || '', String(req.storeSession.username || '').toLowerCase()]
+      );
+      if (rows && rows.length > 0 && rows[0].tour_seen !== undefined && rows[0].tour_seen !== null) {
+        dbTourSeen = Boolean(Number(rows[0].tour_seen));
+      }
+    } catch (_) { }
+  }
+  const memUser = findMatchedStoreUserRecord(st, req.storeSession);
+  const userTourSeen = dbTourSeen !== null
+    ? (memUser?.tourSeen === true ? true : dbTourSeen)
+    : (memUser ? memUser.tourSeen !== false : true);
+  if (userTourSeen !== false) {
+    return { eligible: false, tourEnabled: true, reason: 'already_seen_or_existing' };
+  }
+
+  try {
+    const posState = await loadExistingPosState(sid, getPosStateFilePath(sid));
+    if (Array.isArray(posState?.shiftHistory) && posState.shiftHistory.length > 0) {
+      if (memUser) {
+        memUser.tourSeen = true;
+        saveAdminState(st);
+      }
+      return { eligible: false, tourEnabled: true, reason: 'existing_store_history' };
+    }
+  } catch (_) { }
+
+  return { eligible: true, tourEnabled: true, reason: 'first_owner_login' };
+}
+
+app.get('/api/auth/tour-status', requireStoreActive, async (req, res) => {
+  try {
+    const status = await evaluateUserTourEligibility(req);
+    return res.json({ success: true, ...status });
+  } catch (err) {
+    return res.json({ success: true, tourEnabled: false, eligible: false, reason: 'error' });
+  }
+});
+
+app.post('/api/auth/tour-seen', requireStoreActive, async (req, res) => {
+  try {
+    if (req.adminSession || !req.storeSession || req.storeSession.isAdmin) {
+      return res.json({ success: true, tourSeen: false, skipped: 'admin' });
+    }
+    const sid = String(req.storeSession.storeId || '').trim();
+    const st = getAdminState();
+    const u = findMatchedStoreUserRecord(st, req.storeSession);
+    if (u) {
+      u.tourSeen = true;
+      u.tourSeenAt = new Date().toISOString();
+      saveAdminState(st);
+    }
+    if (isDbConnected && pool) {
+      try {
+        await pool.query(
+          'UPDATE store_users SET tour_seen = 1 WHERE store_id = ? AND (id = ? OR LOWER(username) = ?)',
+          [sid, req.storeSession.userId || '', String(req.storeSession.username || '').toLowerCase()]
+        );
+      } catch (_) { }
+    }
+    return res.json({ success: true, tourSeen: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Could not save tour status.' });
+  }
+});
+
 // 14b. Secure Administrator Provisioning Endpoint
 app.post('/api/admin/provision', async (req, res) => {
   try {
@@ -6317,6 +6451,7 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
       role: 'Owner',
       accountStatus: 'APPROVED',
       isActive: true,
+      tourSeen: false,
       createdAt: nowIso
     });
 
@@ -6410,8 +6545,8 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
           [storeId, JSON.stringify(cleanState)]
         );
         await pool.query(
-          `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'Owner', 'APPROVED', 1, 'SUBSCRIPTION_SELF_SERVICE', CURRENT_TIMESTAMP)`,
+          `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at, tour_seen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'Owner', 'APPROVED', 1, 'SUBSCRIPTION_SELF_SERVICE', CURRENT_TIMESTAMP, 0)`,
           [userId, storeId, ownerUser, applicantEmail, normEmail, passwordHash, applicantName]
         );
       } catch (dbErr) {
@@ -6807,6 +6942,7 @@ async function finalizeLifetimePurchase(paymentRef) {
     role: 'Owner',
     accountStatus: 'APPROVED',
     isActive: true,
+    tourSeen: false,
     licenseKey: license.key,
     createdAt: nowIso
   });
@@ -6852,8 +6988,8 @@ async function finalizeLifetimePurchase(paymentRef) {
         [storeId, JSON.stringify(buildCleanStorePosState({ storeId, storeName, ownerName: storeName, ownerEmail: email, totalBoxes: newStore.totalBoxes, lotteryJurisdiction: stateEntry.barcodeRule, lotteryState: stateEntry.code }))]
       );
       await pool.query(
-        `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'Owner', 'APPROVED', 1, 'LICENSE_PURCHASE', CURRENT_TIMESTAMP)`,
+        `INSERT INTO store_users (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at, tour_seen)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Owner', 'APPROVED', 1, 'LICENSE_PURCHASE', CURRENT_TIMESTAMP, 0)`,
         [userId, storeId, username, email, normalizedEmail, passwordHash, storeName]
       );
     } catch (dbErr) {
@@ -6925,6 +7061,7 @@ const EMAIL_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000]
 const MAX_EMAIL_ATTEMPTS = EMAIL_RETRY_DELAYS_MS.length + 1;
 let _outboxWorkerTimer = null;
 let _outboxProcessing = false;
+let _outboxPendingKick = false;
 let _warnedOutboxTableMissing = false;
 
 function toMySqlDateTime(ms) {
@@ -6946,14 +7083,18 @@ function writeJsonOutbox(rows) {
   writeJsonFileAtomic(EMAIL_OUTBOX_FILE, JSON.stringify(rows, null, 2));
 }
 
-function resolveReportRecipients(storeId, posState = null, storeRec = null) {
-  const st = getAdminState();
-  const sRec = storeRec || (st?.stores || []).find(s => s.storeId === storeId) || null;
-  if (isTestStoreRecord(sRec, storeId)) {
-    return process.env.OWNER_REPORT_COPY_EMAIL
-      ? normalizeRecipients([process.env.OWNER_REPORT_COPY_EMAIL], MAX_REPORT_RECIPIENTS).valid
-      : [];
+function isStoreEmailAutoSendEnabled(posState, email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return false;
+  const map = posState?.settingsReportEmailAutoSend;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return true;
+  for (const [k, v] of Object.entries(map)) {
+    if (String(k || '').trim().toLowerCase() === clean) return v !== false;
   }
+  return true;
+}
+
+function getConfiguredStoreReportEmails(posState = null, storeRec = null) {
   const raw = [];
   // The Settings list is authoritative once it exists, even when empty; the older fields can hold another store's address
   if (Array.isArray(posState?.settingsReportEmails)) {
@@ -6962,13 +7103,33 @@ function resolveReportRecipients(storeId, posState = null, storeRec = null) {
     raw.push(posState.reportEmail);
   } else if (posState?.settings?.targetEmails) {
     raw.push(posState.settings.targetEmails);
-  } else if (sRec?.reportEmail) {
-    raw.push(sRec.reportEmail);
-  }
-  if (process.env.OWNER_REPORT_COPY_EMAIL) {
-    raw.push(process.env.OWNER_REPORT_COPY_EMAIL);
+  } else if (storeRec?.reportEmail) {
+    raw.push(storeRec.reportEmail);
   }
   return normalizeRecipients(raw, MAX_REPORT_RECIPIENTS).valid;
+}
+
+function resolveReportRecipients(storeId, posState = null, storeRec = null, options = {}) {
+  const includeDisabledAutoSend = Boolean(options?.includeDisabledAutoSend);
+  const st = getAdminState();
+  const sRec = storeRec || (st?.stores || []).find(s => s.storeId === storeId) || null;
+  if (isTestStoreRecord(sRec, storeId)) {
+    return process.env.OWNER_REPORT_COPY_EMAIL
+      ? normalizeRecipients([process.env.OWNER_REPORT_COPY_EMAIL], MAX_REPORT_RECIPIENTS).valid
+      : [];
+  }
+  const storeCandidates = getConfiguredStoreReportEmails(posState, sRec);
+  const filteredStore = includeDisabledAutoSend
+    ? storeCandidates
+    : storeCandidates.filter(email => isStoreEmailAutoSendEnabled(posState, email));
+  const out = [...filteredStore];
+  if (process.env.OWNER_REPORT_COPY_EMAIL) {
+    const copyList = normalizeRecipients([process.env.OWNER_REPORT_COPY_EMAIL], 1).valid;
+    for (const c of copyList) {
+      if (!out.includes(c)) out.push(c);
+    }
+  }
+  return out;
 }
 
 function formatBalanceLabel(overShort) {
@@ -7289,7 +7450,10 @@ function kickEmailOutboxWorker() {
 }
 
 async function processEmailOutboxOnce() {
-  if (_outboxProcessing) return;
+  if (_outboxProcessing) {
+    _outboxPendingKick = true;
+    return;
+  }
   _outboxProcessing = true;
   try {
     if (!isMailConfigured()) {
@@ -7371,6 +7535,10 @@ async function processEmailOutboxOnce() {
     if (changed) writeJsonOutbox(all);
   } finally {
     _outboxProcessing = false;
+    if (_outboxPendingKick) {
+      _outboxPendingKick = false;
+      kickEmailOutboxWorker();
+    }
   }
 }
 
@@ -8923,10 +9091,10 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
         const normEmail = applicantEmail.toLowerCase().trim();
         await pool.query(
           `INSERT INTO store_users 
-            (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'STORE_USER', 'APPROVED', 1, ?, CURRENT_TIMESTAMP)
+            (id, store_id, username, email, normalized_email, password_hash, full_name, role, account_status, is_active, approved_by, approved_at, tour_seen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'STORE_USER', 'APPROVED', 1, ?, CURRENT_TIMESTAMP, ?)
            ON DUPLICATE KEY UPDATE account_status = 'APPROVED', approved_by = VALUES(approved_by), approved_at = CURRENT_TIMESTAMP`,
-          [`usr_${Date.now()}`, appRec.storeId, ownerUser, applicantEmail, normEmail, finalPasswordHash, appRec.applicantName, reviewer]
+          [`usr_${Date.now()}`, appRec.storeId, ownerUser, applicantEmail, normEmail, finalPasswordHash, appRec.applicantName, reviewer, existingStore ? 1 : 0]
         );
       } catch (dbErr) {
         console.warn('MySQL store approve error:', dbErr.message);
@@ -8952,6 +9120,7 @@ app.post('/api/admin/applications/:id/review', requireAdminRole, async (req, res
         role: 'STORE_USER',
         accountStatus: 'APPROVED',
         isActive: true,
+        tourSeen: Boolean(existingStore),
         approvedBy: reviewer,
         approvedAt: nowIso
       });
@@ -10503,6 +10672,9 @@ export {
   formatLocalBusinessDate,
   saveLotteryStateToDatabase,
   syncStateToNormalizedTables,
+  setMockDatabaseForTest,
+  isStoreEmailAutoSendEnabled,
   resolveReportRecipients,
-  setMockDatabaseForTest
+  enqueueSavedDayReportEmail,
+  enqueueSavedShiftReportEmail
 };
