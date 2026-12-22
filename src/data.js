@@ -3360,6 +3360,10 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
     Array.isArray(localState?.settingsReportEmails) && localState.settingsReportEmails.length > 0) {
     merged.settingsReportEmails = [...localState.settingsReportEmails];
   }
+  if ((!merged.settingsReportEmailAutoSend || typeof merged.settingsReportEmailAutoSend !== 'object' || Array.isArray(merged.settingsReportEmailAutoSend)) &&
+    localState?.settingsReportEmailAutoSend && typeof localState.settingsReportEmailAutoSend === 'object' && !Array.isArray(localState.settingsReportEmailAutoSend)) {
+    merged.settingsReportEmailAutoSend = { ...localState.settingsReportEmailAutoSend };
+  }
   if (Array.isArray(localState?.dayReportCorrections) && localState.dayReportCorrections.length > 0) {
     const cMap = new Map();
     for (const c of (Array.isArray(serverState?.dayReportCorrections) ? serverState.dayReportCorrections : [])) {
@@ -3629,11 +3633,16 @@ export function findShiftIntegrityViolations(stateObj, options = {}) {
     return Boolean(rec?.staleSoldOutConflict && rec?.status === 'ACTIVE');
   };
 
+  const onStaleConflict = typeof options.onStaleSoldOutConflict === 'function' ? options.onStaleSoldOutConflict : null;
   const checkPackRec = (rec, isSoldOutRow = false) => {
     if (!rec || !rec.packNumber || rec.packNumber === '---' || rec.carriedOverSoldOut) return;
     if (!isSoldOutRow && (rec.status === 'EMPTY' || rec.status === 'PENDING_ACTIVATION')) return;
     const closedHit = prior.findClosedForever(rec);
-    if (closedHit && !rec.isReturned && !isAlreadyActiveOnTruth(rec) && !isOverridden('PACK_REAPPEARED_AFTER_CLOSED', rec)) {
+    if (closedHit && !rec.isReturned && !isOverridden('PACK_REAPPEARED_AFTER_CLOSED', rec)) {
+      if (isAlreadyActiveOnTruth(rec)) {
+        onStaleConflict?.(rec, closedHit);
+        return;
+      }
       const boxLbl = rec.boxNumber ? `Box ${rec.boxNumber}` : 'Unboxed';
       violations.push({
         type: 'PACK_REAPPEARED_AFTER_CLOSED',
@@ -4096,6 +4105,7 @@ export function getCleanEmptyState(existingState = null) {
     cashierName,
     reportEmail: fallbackEmail,
     settingsReportEmails: fallbackEmail ? [fallbackEmail] : [],
+    settingsReportEmailAutoSend: fallbackEmail ? { [fallbackEmail.toLowerCase()]: true } : {},
     shiftStatus: 'SHIFT_ENDED',
     shiftStartedAt: null,
     totalSlots: TOTAL_SLOTS,

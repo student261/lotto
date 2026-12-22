@@ -437,7 +437,7 @@ try {
     assert.equal(srvNow.state.slots.find(s => s.boxNumber === 69).startTicket, 12);
   });
 
-  await test('Layer 3 server guard: open lower than last close & reappeared sold-out pack blocked; cashier override 403; owner override with reason 200', async () => {
+  await test('Layer 3 server guard: open lower than last close & reappeared sold-out pack blocked; cashier blank reason 400; override with reason 200', async () => {
     const badState = {
       ...gaServerState, shiftStatus: 'SHIFT_ENDED',
       slots: makeSlots(69, {
@@ -455,13 +455,13 @@ try {
     assert.ok(dBlk.violations.some(v => /Box 69 \(500X the Money\) opens at 001, but it closed at 012 last shift\./.test(v.message)), `Missing Box 69 violation: ${JSON.stringify(dBlk.violations)}`);
     assert.ok(dBlk.violations.some(v => /Box 31 \(Bulldog #0018902\) was already sold out/.test(v.message)), `Missing Box 31 violation: ${JSON.stringify(dBlk.violations)}`);
 
-    // Cashier trying to submit an override -> 403 UNAUTHORIZED_ROLE
-    const rCash = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_amigo`, {
+    // Cashier submitting blank override reason -> 400 REASON_REQUIRED (no role block)
+    const rCashEmpty = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_amigo`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cashierTok}`, 'x-store-id': 'store_amigo' },
-      body: JSON.stringify({ storeId: 'store_amigo', deviceId: 'store_pc_a', state: { ...badState, integrityOverrides: [{ id: 'ov_c', type: 'OPEN_LOWER_THAN_LAST_CLOSE', boxNumber: 69, packNumber: '1072542', gameName: '500X the Money', shiftId: 'sh_ga_dec20', reason: 'fake' }] } })
+      body: JSON.stringify({ storeId: 'store_amigo', deviceId: 'store_pc_a', state: { ...badState, integrityOverrides: [{ id: 'ov_c_empty', type: 'OPEN_LOWER_THAN_LAST_CLOSE', boxNumber: 69, packNumber: '1072542', gameName: '500X the Money', shiftId: 'sh_ga_dec20', reason: '   ' }] } })
     });
-    assert.equal(rCash.status, 403);
-    assert.match((await rCash.json()).message || '', /Please call the owner or manager to approve\./);
+    assert.equal(rCashEmpty.status, 400);
+    assert.equal((await rCashEmpty.json()).code, 'REASON_REQUIRED');
 
     // Owner override with written reason -> 200
     const rOv = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_amigo`, {

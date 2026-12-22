@@ -3931,7 +3931,7 @@
                     placeholder="name@example.com">
                   <button type="button" class="btn-add-report-email" id="btnAddReportEmail">Add</button>
                 </div>
-                <span class="settings-field-caption">Every closed shift report is emailed here.</span>
+                <span class="settings-field-caption">Reports are emailed automatically to emails with Auto-send on.</span>
               </div>
 
               <!-- Add New Store Card -->
@@ -7360,7 +7360,7 @@
       <div id="largeJumpConfirmTitle" style="font-weight: 800; font-size: 1.02rem; color: #0f172a; margin-bottom: 8px;"></div>
       <p id="largeJumpConfirmMsg" style="color: #334155; font-weight: 600; font-size: 0.94rem; margin-bottom: 18px;"></p>
       <div id="largeJumpReasonWrap" style="display: none; text-align: left; margin: 0 0 16px 0;">
-        <label for="largeJumpReasonInput" style="display: block; font-size: 0.82rem; font-weight: 700; color: #334155; margin-bottom: 6px;">Owner / Manager override reason (required)</label>
+        <label for="largeJumpReasonInput" style="display: block; font-size: 0.82rem; font-weight: 700; color: #334155; margin-bottom: 6px;">Reason (required)</label>
         <textarea id="largeJumpReasonInput" rows="2" placeholder="Explain why this shift should proceed..." style="width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.88rem;"></textarea>
         <div id="largeJumpReasonError" style="display: none; color: #dc2626; font-size: 0.8rem; font-weight: 700; margin-top: 4px;"></div>
       </div>
@@ -10104,6 +10104,7 @@
     };
   </script>
   <script type="module" src="/src/main.js"></script>
+  <script type="module" src="/src/tour.js"></script>
 </body>
 
 </html>

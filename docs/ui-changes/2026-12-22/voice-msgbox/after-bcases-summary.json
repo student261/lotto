@@ -1,0 +1,122 @@
+{
+  "ga-b4": {
+    "micro": "LAST SCAN · 4:08 PM",
+    "title": "This ticket is already scanned",
+    "sub": "Nothing counted twice",
+    "badge": "!",
+    "yellow": true,
+    "spoken": [
+      "This ticket is already scanned."
+    ]
+  },
+  "ga-b5": {
+    "micro": "LAST SCAN · 4:08 PM",
+    "title": "Shift is still active",
+    "sub": "Box #7 · End shift to count total sales",
+    "badge": "7",
+    "yellow": false,
+    "spoken": [],
+    "priorErrSpoken": [
+      "This is not the ticket barcode. Scan the barcode at the bottom of the ticket."
+    ]
+  },
+  "ga-b1": {
+    "micro": "LAST SCAN · 4:08 PM",
+    "title": "Box 7 done",
+    "sub": "4 left · Next: box 20",
+    "badge": "1/5",
+    "yellow": false,
+    "spoken": []
+  },
+  "ga-b2": {
+    "micro": "LAST SCAN · 4:08 PM",
+    "title": "Box 7 is already scanned",
+    "sub": "Nothing counted twice · Next: box 20",
+    "badge": "1/5",
+    "yellow": true,
+    "spoken": [
+      "This box is already scanned.",
+      "Next, box 20."
+    ]
+  },
+  "ga-b3": {
+    "micro": "LAST SCAN · 4:08 PM",
+    "title": "1 box left: box 40",
+    "sub": "Box 65 done · Scan box 40 before the report",
+    "badge": "4/5",
+    "yellow": true,
+    "spoken": [
+      "1 box left: box 40."
+    ]
+  },
+  "ga-b6": {
+    "micro": "LAST SCAN · 4:08 PM",
+    "title": "NOT A TICKET BARCODE",
+    "sub": "Wrong barcode. Scan the barcode at the bottom of the ticket.",
+    "badge": "!",
+    "yellow": true,
+    "spoken": [
+      "This is not the ticket barcode. Scan the barcode at the bottom of the ticket."
+    ]
+  },
+  "sc-b4": {
+    "micro": "LAST SCAN · 4:09 PM",
+    "title": "This ticket is already scanned",
+    "sub": "Nothing counted twice",
+    "badge": "!",
+    "yellow": true,
+    "spoken": [
+      "This ticket is already scanned."
+    ]
+  },
+  "sc-b5": {
+    "micro": "LAST SCAN · 4:09 PM",
+    "title": "Shift is still active",
+    "sub": "Box #7 · End shift to count total sales",
+    "badge": "7",
+    "yellow": false,
+    "spoken": [],
+    "priorErrSpoken": [
+      "This is not the ticket barcode. Scan the barcode at the bottom of the ticket."
+    ]
+  },
+  "sc-b1": {
+    "micro": "LAST SCAN · 4:09 PM",
+    "title": "Box 7 done",
+    "sub": "4 left · Next: box 20",
+    "badge": "1/5",
+    "yellow": false,
+    "spoken": []
+  },
+  "sc-b2": {
+    "micro": "LAST SCAN · 4:09 PM",
+    "title": "Box 7 is already scanned",
+    "sub": "Nothing counted twice · Next: box 20",
+    "badge": "1/5",
+    "yellow": true,
+    "spoken": [
+      "This box is already scanned.",
+      "Next, box 20."
+    ]
+  },
+  "sc-b3": {
+    "micro": "LAST SCAN · 4:09 PM",
+    "title": "1 box left: box 40",
+    "sub": "Box 65 done · Scan box 40 before the report",
+    "badge": "4/5",
+    "yellow": true,
+    "spoken": [
+      "1 box left: box 40."
+    ]
+  },
+  "sc-b6": {
+    "micro": "LAST SCAN · 4:09 PM",
+    "title": "NOT A TICKET BARCODE",
+    "sub": "Wrong barcode. Scan the barcode at the bottom of the ticket.",
+    "badge": "!",
+    "yellow": true,
+    "spoken": [
+      "This is not the ticket barcode. Scan the barcode at the bottom of the ticket."
+    ]
+  }
+}

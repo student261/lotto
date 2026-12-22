@@ -267,13 +267,14 @@
   box-sizing: border-box !important;
 }
 
-#viewSellCounter .dashboard-last-scan-card {
+#viewSellCounter .dashboard-last-scan-card,
+#lastScanModalOverlay.dashboard-last-scan-card {
   height: 130px !important;
   min-height: 130px !important;
   border-radius: var(--r-md, 12px) !important;
   background: var(--surface-2, #F1F3F6) !important;
   border: 1px solid var(--line, #E1E5EB) !important;
-  padding: 12px 20px !important;
+  padding: 10px 20px !important;
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
@@ -285,7 +286,8 @@
   overflow: hidden !important;
 }
 
-#viewSellCounter .last-scan-text-group {
+#viewSellCounter .last-scan-text-group,
+#lastScanModalOverlay .last-scan-text-group {
   display: flex !important;
   flex-direction: column !important;
   justify-content: center !important;
@@ -294,25 +296,37 @@
   overflow: hidden !important;
 }
 
-#viewSellCounter .last-scan-micro-label {
+#viewSellCounter .last-scan-micro-label,
+#lastScanModalOverlay .last-scan-micro-label {
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
 }
 
-#viewSellCounter .last-scan-game-title {
-  white-space: nowrap !important;
+#viewSellCounter .last-scan-game-title,
+#lastScanModalOverlay .last-scan-game-title {
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+  white-space: normal !important;
   overflow: hidden !important;
-  text-overflow: ellipsis !important;
+  word-break: break-word !important;
+  line-height: 1.18 !important;
 }
 
-#viewSellCounter .last-scan-box-ticket {
-  white-space: nowrap !important;
+#viewSellCounter .last-scan-box-ticket,
+#lastScanModalOverlay .last-scan-box-ticket {
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+  white-space: normal !important;
   overflow: hidden !important;
-  text-overflow: ellipsis !important;
+  word-break: break-word !important;
+  line-height: 1.22 !important;
 }
 
-#viewSellCounter .last-scan-num-badge {
+#viewSellCounter .last-scan-num-badge,
+#lastScanModalOverlay .last-scan-num-badge {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
@@ -382,15 +396,17 @@
   box-shadow: var(--sh-sm, 0 1px 3px rgba(22,32,52,.08));
 }
 
-#viewSellCounter .last-scan-game-title {
+#viewSellCounter .last-scan-game-title,
+#lastScanModalOverlay .last-scan-game-title {
   font-family: var(--font);
-  font-size: 1.15rem;
+  font-size: 1.12rem;
   font-weight: 800;
   color: var(--ink, #14171C);
 }
 
 #viewSellCounter .last-scan-box-num,
-#viewSellCounter #largeStatReadout {
+#viewSellCounter #largeStatReadout,
+#lastScanModalOverlay .last-scan-big-number {
   font-family: var(--mono);
   font-weight: 800;
   color: var(--brand, #1D4ED8);
@@ -656,16 +672,19 @@
   color: var(--ink, #EEF1F5) !important;
 }
 
-[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card {
+[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card,
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card {
   background: var(--surface, #161A20) !important;
   border-color: var(--line, #272D36) !important;
 }
 
-[data-theme="dark"] #viewSellCounter .last-scan-game-title {
+[data-theme="dark"] #viewSellCounter .last-scan-game-title,
+[data-theme="dark"] #lastScanModalOverlay .last-scan-game-title {
   color: var(--ink, #EEF1F5) !important;
 }
 
-[data-theme="dark"] #viewSellCounter .last-scan-num-badge {
+[data-theme="dark"] #viewSellCounter .last-scan-num-badge,
+[data-theme="dark"] #lastScanModalOverlay .last-scan-num-badge {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
@@ -857,60 +876,89 @@
 }
 
 /* Dedicated Alert Styling for Dashboard Upper-Right LAST SCAN Card */
-#viewSellCounter .dashboard-last-scan-card.alert-yellow {
+#viewSellCounter .dashboard-last-scan-card.alert-yellow,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow {
   background: #fffbeb !important;
   border: 1.5px solid #f59e0b !important;
   box-shadow: 0 2px 10px rgba(245, 158, 11, 0.15) !important;
 }
 
-#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-micro-label {
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-micro-label,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-micro-label {
   color: #b45309 !important;
 }
 
-#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-game-title {
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-game-title,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-game-title {
   color: #b45309 !important;
-  font-size: 18px !important;
+  font-size: 17px !important;
 }
 
-#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
+#viewSellCounter .dashboard-last-scan-card.card-msg-error .last-scan-box-ticket,
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
+  white-space: normal !important;
+  overflow: hidden !important;
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+  word-break: break-word !important;
+  line-height: 1.22 !important;
+}
+
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
   color: #92400e !important;
   font-weight: 600 !important;
-  white-space: normal !important;
-  line-height: 1.25 !important;
 }
 
-#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-num-badge {
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-num-badge,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-num-badge {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
 }
 
-#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-big-number {
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-big-number,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-big-number {
   color: #dc2626 !important;
 }
 
-[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow {
+[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow,
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow {
   background: #2a1b05 !important;
   border-color: #f59e0b !important;
 }
 
 [data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-micro-label,
-[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-game-title {
+[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-game-title,
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-micro-label,
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-game-title {
   color: #fde68a !important;
 }
 
-[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
+[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket,
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
   color: #fcd34d !important;
 }
 
-[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-num-badge {
+[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-num-badge,
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-num-badge {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
 }
 
-[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-big-number {
+[data-theme="dark"] #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-big-number,
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-big-number {
   color: #ef4444 !important;
+}
+
+#lastScanModalOverlay.dashboard-last-scan-card:not(:popover-open),
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card:not(:popover-open),
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow:not(:popover-open),
+[data-theme="dark"] #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow:not(:popover-open) {
+  display: none !important;
 }
 
 /* Top-right toast notification container for dashboard and POS views */

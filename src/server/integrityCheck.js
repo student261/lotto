@@ -287,9 +287,46 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
     }
   }
 
-  // Also surface STALE_SOLDOUT_CONFLICT entries logged when an active box conflicted with an older SOLD_OUT record
+  // Include every Shift Integrity Check continue-with-reason override in the nightly integrity email
+  const seenOvKeys = new Set();
+  const pushIntegrityOverrideIssue = (ov) => {
+    if (!ov || !String(ov.reason || '').trim()) return;
+    const actor = String(ov.actor || 'user').trim();
+    const role = String(ov.role || 'STORE').trim();
+    const ts = String(ov.timestamp || posState.shiftStartedAt || '').trim();
+    const dedupeKey = ov.id || `${ov.shiftId || ''}|${ov.boxNumber ?? ''}|${ov.packNumber || ''}|${actor}|${ts}|${ov.reason}`;
+    if (seenOvKeys.has(dedupeKey)) return;
+    seenOvKeys.add(dedupeKey);
+    const boxLbl = ov.boxNumber ? `Box ${ov.boxNumber}` : 'Unboxed';
+    const gameLbl = ov.gameName ? `${ov.gameName} ` : '';
+    const packLbl = ov.packNumber ? `#${ov.packNumber}` : '';
+    const whenLbl = ts || 'unknown time';
+    pushIssue({
+      issueType: 'INTEGRITY_OVERRIDE',
+      shiftId: ov.shiftId || posState.shiftId || null,
+      shiftNumber: Number(ov.shiftNumber ?? posState.shiftNumber) || null,
+      shiftDate: ts.slice(0, 10) || String(posState.shiftStartedAt || '').slice(0, 10),
+      boxNumber: ov.boxNumber ?? null,
+      packNumber: ov.packNumber || '',
+      gameName: ov.gameName || '',
+      expectedValue: `${actor} (${role})`,
+      actualValue: String(ov.reason).trim().slice(0, 120),
+      estimatedDiffDollars: 0,
+      message: `Override by ${actor} (${role}) at ${whenLbl}: ${boxLbl} (${gameLbl}${packLbl}) — Reason: "${String(ov.reason).trim()}"`
+    });
+  };
+  for (const ov of (Array.isArray(posState.integrityOverrides) ? posState.integrityOverrides : [])) {
+    pushIntegrityOverrideIssue(ov);
+  }
+
+  // Also surface STALE_SOLDOUT_CONFLICT & INTEGRITY_OVERRIDE audit entries logged in auditTrail
   for (const ev of (Array.isArray(posState.auditTrail) ? posState.auditTrail : [])) {
-    if (!ev || ev.action !== 'STALE_SOLDOUT_CONFLICT') continue;
+    if (!ev) continue;
+    if (ev.action === 'INTEGRITY_OVERRIDE') {
+      pushIntegrityOverrideIssue(ev);
+      continue;
+    }
+    if (ev.action !== 'STALE_SOLDOUT_CONFLICT') continue;
     pushIssue({
       issueType: 'STALE_SOLDOUT_CONFLICT',
       shiftId: ev.shiftId || posState.shiftId || null,

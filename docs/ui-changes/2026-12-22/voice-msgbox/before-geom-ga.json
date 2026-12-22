@@ -1,0 +1,512 @@
+[
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "activation",
+    "panelRect": {
+      "left": 630,
+      "top": 204,
+      "width": 660,
+      "height": 687
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "inventory",
+    "panelRect": {
+      "left": 456,
+      "top": 103,
+      "width": 1009,
+      "height": 890
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "receivebook",
+    "panelRect": {
+      "left": 485,
+      "top": 231,
+      "width": 951,
+      "height": 653
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "boxdetails",
+    "panelRect": {
+      "left": 611,
+      "top": 230,
+      "width": 698,
+      "height": 636
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "endshiftconfirm",
+    "panelRect": {
+      "left": 320,
+      "top": 268,
+      "width": 1280,
+      "height": 559
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1920,
+    "vh": 1080,
+    "win": "fixticket",
+    "panelRect": {
+      "left": 630,
+      "top": 349,
+      "width": 660,
+      "height": 397
+    },
+    "cardRect": {
+      "left": 1580,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "activation",
+    "panelRect": {
+      "left": 390,
+      "top": 114,
+      "width": 660,
+      "height": 687
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "inventory",
+    "panelRect": {
+      "left": 216,
+      "top": 87,
+      "width": 1009,
+      "height": 742
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "receivebook",
+    "panelRect": {
+      "left": 245,
+      "top": 141,
+      "width": 951,
+      "height": 653
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "boxdetails",
+    "panelRect": {
+      "left": 371,
+      "top": 140,
+      "width": 698,
+      "height": 636
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "endshiftconfirm",
+    "panelRect": {
+      "left": 80,
+      "top": 178,
+      "width": 1280,
+      "height": 559
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1440,
+    "vh": 900,
+    "win": "fixticket",
+    "panelRect": {
+      "left": 390,
+      "top": 259,
+      "width": 660,
+      "height": 397
+    },
+    "cardRect": {
+      "left": 1100,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "activation",
+    "panelRect": {
+      "left": 353,
+      "top": 48,
+      "width": 660,
+      "height": 687
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "inventory",
+    "panelRect": {
+      "left": 179,
+      "top": 75,
+      "width": 1009,
+      "height": 633
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "receivebook",
+    "panelRect": {
+      "left": 208,
+      "top": 75,
+      "width": 951,
+      "height": 653
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "boxdetails",
+    "panelRect": {
+      "left": 334,
+      "top": 74,
+      "width": 698,
+      "height": 636
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "endshiftconfirm",
+    "panelRect": {
+      "left": 47,
+      "top": 112,
+      "width": 1272,
+      "height": 559
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1366,
+    "vh": 768,
+    "win": "fixticket",
+    "panelRect": {
+      "left": 353,
+      "top": 193,
+      "width": 660,
+      "height": 397
+    },
+    "cardRect": {
+      "left": 1007,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "activation",
+    "panelRect": {
+      "left": 310,
+      "top": 40,
+      "width": 660,
+      "height": 656
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "inventory",
+    "panelRect": {
+      "left": 136,
+      "top": 71,
+      "width": 1009,
+      "height": 594
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "receivebook",
+    "panelRect": {
+      "left": 165,
+      "top": 58,
+      "width": 951,
+      "height": 639
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "boxdetails",
+    "panelRect": {
+      "left": 291,
+      "top": 50,
+      "width": 698,
+      "height": 636
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "endshiftconfirm",
+    "panelRect": {
+      "left": 44,
+      "top": 88,
+      "width": 1192,
+      "height": 559
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1280,
+    "vh": 720,
+    "win": "fixticket",
+    "panelRect": {
+      "left": 310,
+      "top": 169,
+      "width": 660,
+      "height": 397
+    },
+    "cardRect": {
+      "left": 921,
+      "top": 113,
+      "width": 320,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "activation",
+    "panelRect": {
+      "left": 182,
+      "top": 48,
+      "width": 660,
+      "height": 687
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "inventory",
+    "panelRect": {
+      "left": 35,
+      "top": 75,
+      "width": 954,
+      "height": 633
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "receivebook",
+    "panelRect": {
+      "left": 41,
+      "top": 75,
+      "width": 943,
+      "height": 653
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "boxdetails",
+    "panelRect": {
+      "left": 163,
+      "top": 74,
+      "width": 698,
+      "height": 636
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "endshiftconfirm",
+    "panelRect": {
+      "left": 35,
+      "top": 103,
+      "width": 954,
+      "height": 577
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  },
+  {
+    "vw": 1024,
+    "vh": 768,
+    "win": "fixticket",
+    "panelRect": {
+      "left": 182,
+      "top": 193,
+      "width": 660,
+      "height": 397
+    },
+    "cardRect": {
+      "left": 739,
+      "top": 113,
+      "width": 250,
+      "height": 130
+    }
+  }
+]

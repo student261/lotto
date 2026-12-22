@@ -79,14 +79,14 @@ await test('Fix C: audio.js VoiceGuide sets lang=en-US, rate=0.95, protects erro
   let speaking = false;
   let lastUtt = null;
   globalThis.SpeechSynthesisUtterance = class {
-    constructor(text) { this.text = text; this.lang = ''; this.rate = 1; this.pitch = 1; this.voice = null; this.onend = null; this.onerror = null; }
+    constructor(text) { this.text = text; this.lang = ''; this.rate = 1; this.pitch = 1; this.volume = 0.5; this.voice = null; this.onend = null; this.onerror = null; }
   };
   globalThis.window = {
     speechSynthesis: {
       get speaking() { return speaking; },
       getVoices: () => [],
       cancel: () => { calls.push({ op: 'cancel' }); speaking = false; },
-      speak: (u) => { calls.push({ op: 'speak', text: u.text, lang: u.lang, rate: u.rate }); speaking = true; lastUtt = u; }
+      speak: (u) => { calls.push({ op: 'speak', text: u.text, lang: u.lang, rate: u.rate, volume: u.volume }); speaking = true; lastUtt = u; }
     }
   };
   try {
@@ -97,6 +97,7 @@ await test('Fix C: audio.js VoiceGuide sets lang=en-US, rate=0.95, protects erro
     assert.equal(spoken[0].text, 'Some boxes are empty. Please check them.');
     assert.equal(spoken[0].lang, 'en-US');
     assert.equal(spoken[0].rate, 0.95);
+    assert.equal(spoken[0].volume, 1.0);
 
     calls.length = 0;
     voice.speakEmptySlotCheck(2, 3, 1);
@@ -106,7 +107,7 @@ await test('Fix C: audio.js VoiceGuide sets lang=en-US, rate=0.95, protects erro
       '3 empty boxes,',
       'and 1 box not scanned.'
     ]);
-    assert.ok(spoken.every(s => s.lang === 'en-US' && s.rate === 0.95));
+    assert.ok(spoken.every(s => s.lang === 'en-US' && s.rate === 0.95 && s.volume === 1.0));
 
     // Normal message must NOT cancel active error speech
     calls.length = 0;
