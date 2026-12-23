@@ -471,7 +471,7 @@ function buildCurrentClosedShiftRecord(state) {
     storeName: state.storeName || '',
     storeAddress: state.storeAddress || '',
     storeId: state.storeId || null,
-    reportEmail: state.settingsReportEmails?.[0] || state.reportEmail || state.settings?.targetEmails || '',
+    reportEmail: Array.isArray(state.settingsReportEmails) ? (state.settingsReportEmails[0] || '') : (state.reportEmail || state.settings?.targetEmails || ''),
     lotteryJurisdiction: state.lotteryJurisdiction || null,
     isDayClose: state.settings?.operationMode !== 'SHIFTS',
     isCurrentClosedShift: true

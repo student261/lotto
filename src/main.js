@@ -10552,7 +10552,8 @@ function resolveStorePackDirection(packSize, startTicket, parsed = null, explici
 
 function getStoreDefaultReportEmail() {
   const sid = getCurrentStoreId();
-  return state.settingsReportEmails?.[0] || state.reportEmail || state.settings?.targetEmails || (sid === 'store_amigo' ? 'amigofoodmart2300@gmail.com' : '');
+  if (Array.isArray(state.settingsReportEmails)) return state.settingsReportEmails[0] || '';
+  return state.reportEmail || state.settings?.targetEmails || (sid === 'store_amigo' ? 'amigofoodmart2300@gmail.com' : '');
 }
 
 function getTodayCompletedShiftsList() {
@@ -12173,7 +12174,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0, skipIntegrityGuar
     ? state.storeAddress.trim()
     : (shiftStoreObj?.address || '');
   const shiftStoreJur = parseStrictJurisdictionCode(state.lotteryJurisdiction || shiftStoreObj?.jurisdiction) || null;
-  const shiftReportEmail = state.settingsReportEmails?.[0] || state.reportEmail || state.settings?.targetEmails || shiftStoreObj?.reportEmail || '';
+  const shiftReportEmail = Array.isArray(state.settingsReportEmails) ? (state.settingsReportEmails[0] || '') : (state.reportEmail || state.settings?.targetEmails || shiftStoreObj?.reportEmail || '');
 
   // Carry over every active slot into the new shift / day:
   // Previous closing ticket becomes new opening ticket.
