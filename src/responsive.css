@@ -2124,12 +2124,12 @@ html, body {
 .dashboard-last-scan-card {
   min-width: 220px !important;
   max-width: 380px !important;
-  min-height: 98px !important;
-  height: 98px !important;
+  min-height: 130px !important;
+  height: 130px !important;
   background: #ffffff !important;
   border: 1px solid #e2e8f0 !important;
   border-radius: 12px !important;
-  padding: 8px 16px !important;
+  padding: 8px 14px !important;
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
@@ -2145,11 +2145,11 @@ html, body {
   gap: 2px !important;
   min-width: 0 !important;
   flex: 1 1 auto !important;
-  overflow: hidden !important;
+  overflow: visible !important;
 }
 
 .last-scan-micro-label {
-  font-size: 11px !important;
+  font-size: 10.5px !important;
   font-weight: 700 !important;
   color: #64748b !important;
   letter-spacing: 0.05em !important;
@@ -2160,22 +2160,25 @@ html, body {
 }
 
 .last-scan-game-title {
-  font-size: 17px !important;
+  font-size: 15px !important;
   font-weight: 800 !important;
   color: #0f172a !important;
-  line-height: 1.15 !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
+  line-height: 1.14 !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  word-break: break-word !important;
 }
 
 .last-scan-box-ticket {
-  font-size: 12.5px !important;
+  font-size: 12px !important;
   color: #64748b !important;
   font-weight: 500 !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
+  line-height: 1.15 !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  word-break: break-word !important;
 }
 
 .last-scan-num-badge {
@@ -2919,6 +2922,34 @@ html, body {
     flex: 0 1 250px !important;
     min-width: 0 !important;
     max-width: 100% !important;
+    padding: 7px 10px !important;
+    gap: 8px !important;
+  }
+
+  #viewSellCounter .dashboard-last-scan-card .last-scan-game-title,
+  #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-game-title,
+  #lastScanModalOverlay.dashboard-last-scan-card .last-scan-game-title,
+  #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-game-title {
+    font-size: 12px !important;
+    line-height: 1.12 !important;
+  }
+
+  #viewSellCounter .dashboard-last-scan-card .last-scan-box-ticket,
+  #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket,
+  #lastScanModalOverlay.dashboard-last-scan-card .last-scan-box-ticket,
+  #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
+    font-size: 10.5px !important;
+    line-height: 1.12 !important;
+  }
+
+  #viewSellCounter .dashboard-last-scan-card .last-scan-big-number,
+  #lastScanModalOverlay.dashboard-last-scan-card .last-scan-big-number {
+    font-size: 30px !important;
+  }
+
+  #viewSellCounter .dashboard-last-scan-card .last-scan-num-badge,
+  #lastScanModalOverlay.dashboard-last-scan-card .last-scan-num-badge {
+    min-width: 32px !important;
   }
 
   .dispensers-grid {

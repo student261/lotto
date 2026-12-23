@@ -249,7 +249,8 @@ await test('Nightly integrity check detects all 4 issue types + emails mock Brev
     });
     const types = new Set(dirtyRes.issues.map(i => i.issueType));
     assert.ok(types.has('OPEN_LOWER_THAN_PREV_CLOSE'));
-    assert.ok(types.has('PACK_REAPPEARED_AFTER_CLOSED'));
+    assert.equal(types.has('PACK_REAPPEARED_AFTER_CLOSED'), false);
+    assert.equal(types.has('STALE_SOLDOUT_CONFLICT'), false);
     assert.ok(types.has('REPORT_TOTAL_MISMATCH'));
     assert.ok(dirtyRes.issues.some(i => i.issueType === 'CLOSING_COUNT_MISMATCH'));
     assert.equal(dirtyRes.emailSent, true);
@@ -333,7 +334,7 @@ for (const cfg of [
     };
     assert.deepEqual(findShiftIntegrityViolations(withMistake), []);
 
-    // Truly sold-out pack from prior shift MUST still be blocked!
+    // Sold-out pack active again NEVER blocks Shift Integrity Check (logs quietly via onStaleSoldOutConflict only)
     const withRealSoldOut = {
       ...baseState,
       soldOutThisShift: [],
@@ -343,9 +344,10 @@ for (const cfg of [
         soldOutSnapshot: [makeSlot(3, { status: 'SOLD_OUT', isSoldOut: true, jurisdiction: cfg.jur, gameId: cfg.gameId, barcodePrefix: cfg.prefix, gameName: cfg.name, packNumber: cfg.pack, basePackNumber: cfg.base, checkDigit: cfg.chk, price: cfg.price, packSize: cfg.packSize, startTicket: 0, closeTicket: cfg.packSize, ticketsSold: cfg.packSize })]
       }]
     };
-    const v = findShiftIntegrityViolations(withRealSoldOut);
-    assert.equal(v.length, 1);
-    assert.equal(v[0].type, 'PACK_REAPPEARED_AFTER_CLOSED');
+    const quietHits = [];
+    const v = findShiftIntegrityViolations(withRealSoldOut, { onStaleSoldOutConflict: (rec, hit) => quietHits.push({ rec, hit }) });
+    assert.deepEqual(v, []);
+    assert.equal(quietHits.length, 1);
   });
 }
 
@@ -437,7 +439,24 @@ try {
     assert.equal(srvNow.state.slots.find(s => s.boxNumber === 69).startTicket, 12);
   });
 
-  await test('Layer 3 server guard: open lower than last close & reappeared sold-out pack blocked; cashier blank reason 400; override with reason 200', async () => {
+  await test('Layer 3 server guard: open lower than last close still blocked; sold-out-again pack allowed (logged quietly); cashier blank reason 400; override with reason 200', async () => {
+    const soldOutAgainOnlyState = {
+      ...gaServerState, shiftStatus: 'SHIFT_ENDED',
+      slots: makeSlots(69, {
+        69: { status: 'ACTIVE', gameId: 'g1770', gameName: '500X the Money', price: 50, packNumber: '1072542', packSize: 20, startTicket: 12, currentTicket: 15, ticketsSold: 3 },
+        31: { status: 'ACTIVE', gameId: 'g1688', gameName: 'Bulldog', price: 5, packNumber: '0018902', packSize: 60, startTicket: 0, currentTicket: 10, ticketsSold: 10 }
+      })
+    };
+    const rSoSave = await fetch(`${baseUrl}/api/save-shift-report?storeId=store_amigo`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerTok}`, 'x-store-id': 'store_amigo' },
+      body: JSON.stringify({
+        storeId: 'store_amigo', shiftId: soldOutAgainOnlyState.shiftId, shiftNumber: 2,
+        startedAt: dec20Start, endedAt: new Date().toISOString(), lotteryJurisdiction: 'GA',
+        slotsSnapshot: soldOutAgainOnlyState.slots, soldOutSnapshot: []
+      })
+    });
+    assert.notEqual(rSoSave.status, 409, `save-shift-report must never return 409 for sold-out-again pack (got ${rSoSave.status})`);
+
     const badState = {
       ...gaServerState, shiftStatus: 'SHIFT_ENDED',
       slots: makeSlots(69, {
@@ -453,7 +472,7 @@ try {
     assert.equal(rBlk.status, 409);
     assert.equal(dBlk.code, 'INTEGRITY_VIOLATION');
     assert.ok(dBlk.violations.some(v => /Box 69 \(500X the Money\) opens at 001, but it closed at 012 last shift\./.test(v.message)), `Missing Box 69 violation: ${JSON.stringify(dBlk.violations)}`);
-    assert.ok(dBlk.violations.some(v => /Box 31 \(Bulldog #0018902\) was already sold out/.test(v.message)), `Missing Box 31 violation: ${JSON.stringify(dBlk.violations)}`);
+    assert.equal(dBlk.violations.some(v => v.type === 'PACK_REAPPEARED_AFTER_CLOSED' || /already sold out/i.test(v.message)), false, `Box 31 sold-out-again must not block: ${JSON.stringify(dBlk.violations)}`);
 
     // Cashier submitting blank override reason -> 400 REASON_REQUIRED (no role block)
     const rCashEmpty = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_amigo`, {
@@ -463,7 +482,7 @@ try {
     assert.equal(rCashEmpty.status, 400);
     assert.equal((await rCashEmpty.json()).code, 'REASON_REQUIRED');
 
-    // Owner override with written reason -> 200
+    // Owner override with written reason -> 200 (and Box 31 logged quietly in auditTrail)
     const rOv = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_amigo`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerTok}`, 'x-store-id': 'store_amigo' },
       body: JSON.stringify({
@@ -471,13 +490,16 @@ try {
         state: {
           ...badState,
           integrityOverrides: [
-            { id: 'ov_1', type: 'OPEN_LOWER_THAN_LAST_CLOSE', boxNumber: 69, packNumber: '1072542', gameName: '500X the Money', shiftId: 'sh_ga_dec20', reason: 'Owner verified physical roll' },
-            { id: 'ov_2', type: 'PACK_REAPPEARED_AFTER_CLOSED', boxNumber: 31, packNumber: '0018902', gameName: 'Bulldog', shiftId: 'sh_ga_dec20', reason: 'Owner verified replacement test' }
+            { id: 'ov_1', type: 'OPEN_LOWER_THAN_LAST_CLOSE', boxNumber: 69, packNumber: '1072542', gameName: '500X the Money', shiftId: 'sh_ga_dec20', reason: 'Owner verified physical roll' }
           ]
         }
       })
     });
     assert.equal(rOv.status, 200);
+    const loadedAfter = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=store_amigo`, {
+      headers: { Authorization: `Bearer ${ownerTok}`, 'x-store-id': 'store_amigo' }
+    })).json();
+    assert.ok((loadedAfter.state?.auditTrail || []).some(a => a.action === 'STALE_SOLDOUT_CONFLICT' && /0018902/.test(String(a.packNumber))), 'Quiet STALE_SOLDOUT_CONFLICT expected in synced auditTrail');
   });
 
   await test('Browser: old localStorage shift copy replaced by server copy, archived, and exact toast shown', async () => {

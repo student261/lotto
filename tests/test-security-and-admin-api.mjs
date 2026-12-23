@@ -459,31 +459,58 @@ await it('Authenticated feedback routes bind to store session without ever defau
   assert.strictEqual(fbRes.body.feedback?.storeId, 'store_beta');
 });
 
-await it('Rejects cashier where store owner/admin privileges are required with 403', async () => {
+await it('Rejects cashier from admin endpoints (403) while allowing cashier report correction with reason (200) and refusing blank reason (400)', async () => {
   const cashierAdminTry = await request('GET', '/api/admin/stores', null, amigoCashierHeaders);
   assert.strictEqual(cashierAdminTry.status, 403, 'Cashier token calling admin endpoint must return 403');
+
+  const curRes = await request('GET', '/api/load-pos-state?storeId=store_amigo', null, amigoCashierHeaders);
+  assert.strictEqual(curRes.status, 200);
+  const baseState = curRes.body?.state || { storeId: 'store_amigo', lotteryJurisdiction: 'GA', slots: [], serverRevision: 1 };
+
+  const cashierBlankTry = await request('POST', '/api/sync-pos-state?storeId=store_amigo', {
+    storeId: 'store_amigo',
+    state: {
+      ...baseState,
+      dayReportCorrections: [
+        ...(baseState.dayReportCorrections || []),
+        {
+          id: 'cashier_blank_1',
+          boxNumber: 9,
+          packNumber: '0999999',
+          field: 'sold',
+          newOpen: 0,
+          newClose: 10,
+          newSold: 10,
+          reason: '   ',
+          correctedAt: new Date().toISOString()
+        }
+      ]
+    }
+  }, amigoCashierHeaders);
+  assert.strictEqual(cashierBlankTry.status, 400, 'Cashier submitting blank-reason correction must return 400');
+  assert.strictEqual(cashierBlankTry.body.code, 'REASON_REQUIRED');
 
   const cashierCorrTry = await request('POST', '/api/sync-pos-state?storeId=store_amigo', {
     storeId: 'store_amigo',
     state: {
-      storeId: 'store_amigo',
-      lotteryJurisdiction: 'GA',
-      slots: [],
-      dayReportCorrections: [{
-        id: 'cashier_forged_1',
-        boxNumber: 1,
-        packNumber: '0001111',
-        field: 'sold',
-        newOpen: 1,
-        newClose: 10,
-        newSold: 9,
-        reason: 'Unauthorized edit',
-        correctedAt: new Date().toISOString()
-      }]
+      ...baseState,
+      dayReportCorrections: [
+        ...(baseState.dayReportCorrections || []),
+        {
+          id: 'cashier_valid_1',
+          boxNumber: 9,
+          packNumber: '0999999',
+          field: 'sold',
+          newOpen: 0,
+          newClose: 10,
+          newSold: 10,
+          reason: 'Verified opening stub by cashier',
+          correctedAt: new Date().toISOString()
+        }
+      ]
     }
   }, amigoCashierHeaders);
-  assert.strictEqual(cashierCorrTry.status, 403, 'Cashier submitting report correction must return 403');
-  assert.strictEqual(cashierCorrTry.body.code, 'UNAUTHORIZED_ROLE');
+  assert.strictEqual(cashierCorrTry.status, 200, `Cashier submitting report correction with reason must return 200 (got ${cashierCorrTry.status}: ${JSON.stringify(cashierCorrTry.body)})`);
 });
 
 await it('Store requests ticket type (authenticated store token)', async () => {

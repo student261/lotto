@@ -10,7 +10,7 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import * as inventoryService from './inventoryService.js';
 import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction, DEFAULT_FIRST_TICKET_NUMBER } from './src/scel.js';
-import { deduplicateSoldOutRecords } from './src/lotteryEngine.js';
+import { deduplicateSoldOutRecords, isSameSoldOutPackForBoxReport } from './src/lotteryEngine.js';
 import {
   computeReportBoxSoldCount,
   calculateSoldOutRecordSalesAmount,
@@ -1665,6 +1665,37 @@ app.get('/api/day-report/:id/boxes', requireStoreActive, async (req, res) => {
   }
 });
 
+// Quietly log previously-sold-out active pack in auditTrail only (Owner decision, 23 Dec 2026)
+function appendQuietStaleSoldOutConflict(targetState, rec, hit, contextLabel = 'server') {
+  if (!targetState || !rec || !rec.packNumber || !hit) return false;
+  if (!Array.isArray(targetState.auditTrail)) targetState.auditTrail = [];
+  const boxVal = rec.boxNumber ?? null;
+  const already = targetState.auditTrail.some(a =>
+    a && a.action === 'STALE_SOLDOUT_CONFLICT' &&
+    isPackNumberMatch(a.packNumber, rec.packNumber) &&
+    Number(a.boxNumber ?? -1) === Number(boxVal ?? -1) &&
+    String(a.shiftId || '') === String(targetState.shiftId || '')
+  );
+  if (already) return false;
+  targetState.auditTrail.unshift({
+    id: `stale_so_srv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    action: 'STALE_SOLDOUT_CONFLICT',
+    timestamp: new Date().toISOString(),
+    shiftId: targetState.shiftId || null,
+    boxNumber: boxVal,
+    packNumber: rec.packNumber,
+    gameName: rec.gameName || 'Scratch-Off',
+    priorSource: 'shiftHistory',
+    priorShiftNumber: hit.shiftNumber ?? null,
+    priorShiftDate: hit.shiftDate || null,
+    context: contextLabel
+  });
+  if (targetState.auditTrail.length > 500) {
+    targetState.auditTrail = targetState.auditTrail.slice(0, 500);
+  }
+  return true;
+}
+
 // 5. Save Shift Report (Saves Parent + Itemized Active Box Sales with Date)
 app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
   const h = req.body || {};
@@ -1704,7 +1735,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       }
     }
   }
-  // Layer 3: validate open >= last close and no reappeared closed packs (respecting overrides with written reason from any signed-in store user)
+  // Layer 3: validate open >= last close (respecting overrides with written reason from any signed-in store user; sold-out-again packs are normal store work)
   const incomingReportViolations = findShiftIntegrityViolations({
     storeId: targetStoreId,
     lotteryJurisdiction: h.lotteryJurisdiction || existingPos?.lotteryJurisdiction || null,
@@ -1850,8 +1881,8 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
         if (!s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || s.status === 'PENDING_ACTIVATION' || s.isEmpty || s.carriedOverSoldOut || !s.gameName || s.gameName === 'Empty Slot') continue;
         // Skip if identical physical pack for this box already recorded in soldOutRows
         const dupSoldOut = dedupedSoldOutRows.some(so =>
-          so && (Boolean(so.isFullBookSale) ? Boolean(s.isFullBookSale) : (!s.isFullBookSale && Number(so.boxNumber) === Number(s.boxNumber))) &&
-          isStrictPackCollision(so, s, shiftCustomGames, s.jurisdiction || effectiveJur)
+          so && isSameSoldOutPackForBoxReport(so, s, { customGames: shiftCustomGames, jurisdiction: s.jurisdiction || effectiveJur }) &&
+          Number(so.startTicket ?? 0) === Number(s.startTicket ?? 0)
         );
         if (dupSoldOut) continue;
 
@@ -2580,7 +2611,7 @@ const SERVER_OWNER_MANAGER_ROLES = new Set([
   'STORE_OWNER', 'OWNER', 'MANAGER', 'STORE_MANAGER', 'OWNER / ADMIN', 'SUPER_ADMIN', 'ADMIN'
 ]);
 
-function isServerSessionAuthorizedForReportCorrection(req) {
+function isServerSessionStoreOwner(req) {
   if (req?.adminSession) return true;
   const sess = req?.storeSession;
   if (!sess) return false;
@@ -2592,6 +2623,13 @@ function isServerSessionAuthorizedForReportCorrection(req) {
     return Boolean(sess.isStoreOwner || (ownerUser && sessUser && ownerUser === sessUser));
   }
   return false;
+}
+
+function isServerSessionAuthorizedForReportCorrection(req) {
+  if (req?.adminSession) return true;
+  const sess = req?.storeSession;
+  if (!sess) return false;
+  return Boolean(sess.username || sess.userId || sess.storeId || sess.role || sess.isStoreOwner);
 }
 
 function collectCorrectionRecords(obj) {
@@ -3158,7 +3196,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
               return;
             }
           }
-          // Layer 3: block closing a shift if any box opens lower than last close or a closed pack reappears
+          // Layer 3: block closing a shift if any box opens lower than last close (sold-out-again packs are logged quietly in auditTrail only)
           if (stateObj.shiftStatus === 'SHIFT_ENDED' && existingObj?.shiftStatus !== 'SHIFT_ENDED') {
             const violations = findShiftIntegrityViolations(stateObj, {
               historyOverride: existingObj?.shiftHistory,
@@ -3166,7 +3204,8 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
               existingOverrides: existingObj?.integrityOverrides,
               existingSlotsOverride: existingObj?.slots,
               excludeShiftId: stateObj.shiftId || existingObj?.shiftId || null,
-              excludeShiftStartedAt: stateObj.shiftStartedAt || existingObj?.shiftStartedAt || null
+              excludeShiftStartedAt: stateObj.shiftStartedAt || existingObj?.shiftStartedAt || null,
+              onStaleSoldOutConflict: (rec, hit) => appendQuietStaleSoldOutConflict(stateObj, rec, hit, 'sync-pos-state')
             });
             if (violations.length > 0) {
               if (txOpen) { await conn.rollback(); txOpen = false; }
@@ -7261,7 +7300,7 @@ function buildShiftEmailDataFromPosState(storeId, posState, storeRec, overrides 
   }
   for (const s of (Array.isArray(stObj.slots) ? stObj.slots : [])) {
     if (!s || !s.packNumber || s.packNumber === '---' || s.status === 'EMPTY' || s.status === 'PENDING_ACTIVATION' || s.isEmpty || s.carriedOverSoldOut || !s.gameName || s.gameName === 'Empty Slot') continue;
-    if (soldOutRows.some(so => so && (Boolean(so.isFullBookSale) ? Boolean(s.isFullBookSale) : (!s.isFullBookSale && Number(so.boxNumber) === Number(s.boxNumber))) && isStrictPackCollision(so, s, customGames, s.jurisdiction || jur))) continue;
+    if (soldOutRows.some(so => so && isSameSoldOutPackForBoxReport(so, s, { customGames, jurisdiction: s.jurisdiction || jur }) && Number(so.startTicket ?? 0) === Number(s.startTicket ?? 0))) continue;
     const ctx = { jurisdiction: s.jurisdiction || jur, customGames, ...(shiftStateConfig ? { stateConfig: shiftStateConfig } : {}) };
     const corr = findCorr(s.boxNumber, s.packNumber, Boolean(s.isFullBookSale));
     const sold = corr ? parseIntSafe(corr.newSold, 0) : computeReportBoxSoldCount(s, ctx);
@@ -7504,17 +7543,19 @@ async function processEmailOutboxOnce() {
       }
     }
 
-    const all = readJsonOutbox();
-    let changed = false;
-    for (const row of all) {
-      if (!row) continue;
+    const dueCandidates = readJsonOutbox().filter(row => {
+      if (!row) return false;
       const isDueStatus = row.status === 'QUEUED' || (row.status === 'FAILED' && (Number(row.attempts) || 0) < MAX_EMAIL_ATTEMPTS);
-      if (!isDueStatus) continue;
+      if (!isDueStatus) return false;
       const nextMs = row.next_attempt_at ? new Date(row.next_attempt_at).getTime() : 0;
-      if (nextMs > nowMs) continue;
-      const res = await sendMail({ to: row.recipient, subject: row.subject, html: row.html_body });
+      return nextMs <= nowMs;
+    });
+    for (const candidate of dueCandidates) {
+      const res = await sendMail({ to: candidate.recipient, subject: candidate.subject, html: candidate.html_body });
       if (res.notConfigured) break;
-      changed = true;
+      const latestAll = readJsonOutbox();
+      const row = latestAll.find(r => r && r.id === candidate.id);
+      if (!row) continue;
       row.attempts = (Number(row.attempts) || 0) + 1;
       row.updated_at = new Date().toISOString();
       if (res.ok) {
@@ -7530,8 +7571,8 @@ async function processEmailOutboxOnce() {
           : 365 * 24 * 60 * 60_000;
         row.next_attempt_at = new Date(Date.now() + delayMs).toISOString();
       }
+      writeJsonOutbox(latestAll);
     }
-    if (changed) writeJsonOutbox(all);
   } finally {
     _outboxProcessing = false;
     if (_outboxPendingKick) {
@@ -7701,7 +7742,7 @@ app.get('/api/store/account-status', requireStoreActive, (req, res) => {
     storeId: store.storeId,
     storeName: store.storeName,
     retailerNumber: store.retailerNumber,
-    isStoreOwner: isServerSessionAuthorizedForReportCorrection({ storeSession: req.storeSession, storeRecord: store }),
+    isStoreOwner: isServerSessionStoreOwner({ storeSession: req.storeSession, storeRecord: store }),
     lotteryJurisdiction: statusJur,
     lotteryFormat: statusJurRes.ok ? getStoreLotteryFormat(st, { ...store, lotteryJurisdiction: statusJur, lotteryState: store.lotteryState || statusJurRes.stateCode }) : null,
     jurisdictionConfigured: statusJurRes.ok,

@@ -1,12 +1,25 @@
 import { strict as assert } from 'node:assert';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isSameSoldOutPackForBoxReport, deduplicateSoldOutRecords } from '../src/lotteryEngine.js';
+import { getScreenDayReportData } from '../src/dayReportData.js';
 
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'), '..');
 const CHROME_EXE = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const getFreePort = () => new Promise((res, rej) => {
+  const s = net.createServer();
+  s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
+  s.on('error', rej);
+});
+function makeTestHash(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return `pbkdf2$sha256$600000$${salt}$${crypto.pbkdf2Sync(pw, salt, 600000, 32, 'sha256').toString('hex')}`;
+}
 
 async function waitForHttp(url, timeoutMs = 15000) {
   const start = Date.now();
@@ -72,22 +85,69 @@ async function waitForHttp(url, timeoutMs = 15000) {
     { ...slotWithHistory, closeTicket: 150 }
   ], { includeReturns: true, jurisdiction: 'GA', storeId: 'store_amigo' });
   assert.equal(deduped.length, 1, 'Repeated snapshots & legacy-vs-barcode records collapse to 1 unique row');
-  console.log('  PASS: 1. Unit checks collapse same-box legacy/barcode duplicates without merging distinct packs');
+
+  // Fix A (1b): 12 copies of GA pack 0038562 pushed at 12 DIFFERENT timestamps (>1s / minutes / hours apart) inside an SC store collapse to 1 row & count once
+  const twelveCopies = Array.from({ length: 12 }, (_, idx) => ({
+    boxNumber: 12,
+    gameName: 'XTREME BUCKS',
+    barcodePrefix: '1828',
+    price: 2,
+    packSize: 150,
+    packNumber: '0038562',
+    basePackNumber: '0038562',
+    jurisdiction: idx % 2 === 0 ? 'GA' : null,
+    startTicket: 0,
+    closeTicket: 150,
+    ticketsSold: 150,
+    salesAmount: 300,
+    isSoldOut: true,
+    soldAt: `10:${String(10 + idx * 3).padStart(2, '0')} AM`,
+    closedAt: new Date(Date.UTC(2026, 11, 23, 10, idx * 4, 15)).toISOString(),
+    timestamp: new Date(Date.UTC(2026, 11, 23, 10, idx * 4, 45)).toISOString(),
+    soldOutAtIso: new Date(Date.UTC(2026, 11, 23, 10, idx * 5, 0)).toISOString()
+  }));
+  const scDedup12 = deduplicateSoldOutRecords(twelveCopies, { includeReturns: true, jurisdiction: 'SC', storeId: 'store_anish' });
+  assert.equal(scDedup12.length, 1, '12 duplicate copies of 0038562 with different timestamps inside SC store must collapse to 1 row');
+  const dayData12 = getScreenDayReportData({
+    storeId: 'store_anish',
+    lotteryJurisdiction: 'SC',
+    totalBoxes: 65,
+    slots: [],
+    soldOutThisShift: twelveCopies,
+    shiftHistory: [],
+    shiftStatus: 'SHIFT_ENDED'
+  });
+  const b12 = dayData12.boxes.find(r => Number(r.box) === 12);
+  assert.ok(b12 && !b12.isMultiPack, 'Day report shows 1 row for 12x 0038562');
+  assert.equal(dayData12.soldOutCount, 1, 'Day report soldOutCount is 1 for 12x 0038562');
+  assert.equal(dayData12.totalInstantSales, 300, 'Day report counts $300 once for 12x 0038562');
+  assert.equal(dayData12.totalTickets, 150, 'Day report counts 150 tickets once for 12x 0038562');
+
+  // Fix A (1c): REAL second sell-out of same book ALWAYS has a different startTicket (restored at new position) and counts BOTH (GA & SC)
+  for (const jur of ['GA', 'SC']) {
+    const packNum = jur === 'GA' ? '0038562' : '048373';
+    const prefix = jur === 'GA' ? '1828' : '1703';
+    const diffStart = deduplicateSoldOutRecords([
+      { boxNumber: 12, gameName: 'Test Book', barcodePrefix: prefix, price: 2, packSize: 150, packNumber: packNum, jurisdiction: jur, startTicket: 0, closeTicket: 150, ticketsSold: 150, salesAmount: 300, isSoldOut: true, soldOutAtIso: '2026-12-23T11:00:00.000Z' },
+      { boxNumber: 12, gameName: 'Test Book', barcodePrefix: prefix, price: 2, packSize: 150, packNumber: packNum, jurisdiction: jur, startTicket: 5, closeTicket: 150, ticketsSold: 145, salesAmount: 290, isSoldOut: true, soldOutAtIso: '2026-12-23T14:00:00.000Z' }
+    ], { includeReturns: true, jurisdiction: jur });
+    assert.equal(diffStart.length, 2, `${jur}: real second sell-out with different startTicket counts BOTH`);
+  }
+  console.log('  PASS: 1. Unit checks collapse 12x 0038562 across different timestamps & keep real 2nd sell-outs w/ different start (GA & SC)');
 }
 
-// 2. Chrome Browser E2E Verification across Step 1 Popup, Get Report Preview, Day Report, Reports & View Modal
+// 2. Chrome Browser E2E Verification across Step 1 Popup, Get Report Preview, Day Report, Reports & View Modal (own server, free port, temp DATA_DIR, real /signin)
 async function runBrowserTest() {
-  const API_PORT = 3094;
-  const VITE_PORT = 5194;
-  const CDP_PORT = 9364;
-  const BASE_URL = process.env.POS_BASE_URL || `http://127.0.0.1:${VITE_PORT}`;
+  const API_PORT = await getFreePort();
+  const CDP_PORT = await getFreePort();
+  const BASE_URL = process.env.POS_BASE_URL || `http://127.0.0.1:${API_PORT}`;
   const useExternal = Boolean(process.env.POS_BASE_URL);
+  const pw = 'BugATest!2026';
 
   const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-bug-a-data-'));
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lotto-bug-a-chrome-'));
 
   let backend = null;
-  let vite = null;
   let chrome = null;
   let ws = null;
 
@@ -96,37 +156,50 @@ async function runBrowserTest() {
       fs.writeFileSync(path.join(tempDataDir, 'admin_state.json'), JSON.stringify({
         admins: [],
         stores: [{
-          id: 'store_amigo',
-          name: 'Amigo Food Mart',
+          storeId: 'store_amigo',
+          storeName: 'Amigo Food Mart',
+          ownerUsername: 'bugaowner',
+          authorizationStatus: 'APPROVED',
+          operationalStatus: 'ACTIVE',
+          subscriptionStatus: 'ACTIVE',
+          documentStatus: 'APPROVED',
           status: 'APPROVED',
+          retailerAuthStatus: 'VALID',
+          softwareAccessStatus: 'ACTIVE',
           lotteryJurisdiction: 'GA',
+          lotteryState: 'GA',
           totalBoxes: 65
+        }],
+        lotteryStates: [
+          { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: 0, numberingDirection: 'ASC', isActive: true },
+          { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: 0, numberingDirection: 'ASC', isActive: true }
+        ],
+        storeUsers: [{
+          id: 'u_buga', storeId: 'store_amigo', username: 'bugaowner', email: 'buga@example.invalid',
+          normalizedEmail: 'buga@example.invalid', passwordHash: makeTestHash(pw), role: 'STORE_OWNER',
+          fullName: 'Bug A Owner', accountStatus: 'APPROVED', isActive: true, tour_seen: 1
         }],
         catalog: []
       }, null, 2));
 
       backend = spawn(process.execPath, ['server.js'], {
+        cwd: ROOT,
         env: {
           ...process.env,
           PORT: String(API_PORT),
           DATA_DIR: tempDataDir,
           IS_TEST_BACKEND: 'true',
+          ALLOW_JSON_ONLY_STORAGE: 'true',
+          DB_HOST: '127.0.0.1',
+          DB_PORT: '1',
           DB_NAME: 'jackpotlo_test',
+          TOUR_ENABLED: 'false',
           NODE_ENV: 'test'
         },
         stdio: 'ignore'
       });
-      vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', String(VITE_PORT), '--strictPort'], {
-        env: {
-          ...process.env,
-          VITE_PORT: String(VITE_PORT),
-          VITE_API_TARGET: `http://127.0.0.1:${API_PORT}`
-        },
-        stdio: 'ignore'
-      });
 
-      assert.equal(await waitForHttp(`http://127.0.0.1:${API_PORT}/api/health`, 15000), true, 'Isolated API ready');
-      assert.equal(await waitForHttp(`http://127.0.0.1:${VITE_PORT}/app/?bypass_login=1`, 20000), true, 'Isolated Vite ready');
+      assert.equal(await waitForHttp(`${BASE_URL}/api/health`, 15000), true, 'Isolated API ready');
     }
 
     chrome = spawn(CHROME_EXE, [
@@ -172,9 +245,21 @@ async function runBrowserTest() {
     await new Promise(r => ws.onopen = r);
     await send('Runtime.enable');
     await send('Page.enable');
-    await send('Page.navigate', { url: `${BASE_URL}/app/?bypass_login=1` });
+    await send('Page.navigate', { url: `${BASE_URL}/signin` });
 
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 80; i++) {
+      if (await evalJs(`Boolean(document.getElementById('signin-identifier'))`)) break;
+      await sleep(200);
+    }
+    assert.equal(await evalJs(`Boolean(document.getElementById('signin-identifier'))`), true, '/signin form mounted');
+    await evalJs(`(() => {
+      const set = (id, v) => { const el = document.getElementById(id); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
+      set('signin-identifier', 'bugaowner');
+      set('signin-password', ${JSON.stringify(pw)});
+      document.getElementById('btn-signin-submit')?.click() || document.querySelector('form')?.requestSubmit();
+    })()`);
+
+    for (let i = 0; i < 80; i++) {
       if (await evalJs(`typeof window.confirmEndShift === 'function' && Array.isArray(window.state?.slots) && window.state.slots.length >= 65`)) break;
       await sleep(250);
     }
@@ -289,7 +374,6 @@ async function runBrowserTest() {
   } finally {
     try { ws?.close(); } catch {}
     try { chrome?.kill(); } catch {}
-    try { vite?.kill(); } catch {}
     try { backend?.kill(); } catch {}
     await sleep(300);
     try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch {}

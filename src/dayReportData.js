@@ -476,7 +476,7 @@ const CASHIER_CORRECTION_ROLES = new Set([
   'CASHIER', 'CLERK', 'SALESPERSON', 'EMPLOYEE'
 ]);
 
-/** Verify whether the current user is an Owner or Manager (Cashiers are always refused). */
+/** Verify whether the current signed-in store user can correct report lines (Owner, Manager, or Cashier). */
 export function canUserCorrectReports(state = null, sessionUser = null, pinEntered = '') {
   const user = getActiveSessionUser(sessionUser);
   const rawRole = String(
@@ -500,51 +500,21 @@ export function canUserCorrectReports(state = null, sessionUser = null, pinEnter
     (rawRole === 'STORE_USER' && userIds.some(id => (storeOwner && id === storeOwner) || (storeEmail && id === storeEmail)))
   );
 
-  if ((CASHIER_CORRECTION_ROLES.has(rawRole) || (rawRole === 'STORE_USER' && !isLegacyOwnerMatch)) && !isAdmFlag) {
-    return {
-      allowed: false,
-      code: 'UNAUTHORIZED_ROLE',
-      message: 'Access denied: only a Store Owner or Manager can correct report lines.'
-    };
-  }
-
-  const clerks = Array.isArray(state?.clerks) ? state.clerks : [];
-  const pin = String(pinEntered || '').trim();
-  if (pin) {
-    const matchingClerk = clerks.find(c => c && String(c.pin || '').trim() === pin);
-    if (matchingClerk) {
-      const cRole = String(matchingClerk.role || '').trim().toUpperCase();
-      if (CASHIER_CORRECTION_ROLES.has(cRole)) {
-        return {
-          allowed: false,
-          code: 'UNAUTHORIZED_ROLE',
-          message: 'Access denied: Cashier PIN cannot authorize report corrections.'
-        };
-      }
-    } else if (clerks.some(c => c && AUTHORIZED_CORRECTION_ROLES.has(String(c.role || '').trim().toUpperCase()) && String(c.pin || '').trim())) {
-      const hasAnyOwnerOrManagerMatch = clerks.some(c =>
-        c &&
-        AUTHORIZED_CORRECTION_ROLES.has(String(c.role || '').trim().toUpperCase()) &&
-        String(c.pin || '').trim() === pin
-      );
-      if (!hasAnyOwnerOrManagerMatch && !AUTHORIZED_CORRECTION_ROLES.has(rawRole) && !isAdmFlag) {
-        return {
-          allowed: false,
-          code: 'INVALID_MANAGER_PIN',
-          message: 'Invalid Owner or Manager PIN.'
-        };
-      }
-    }
-  }
-
-  if (isAdmFlag || isLegacyOwnerMatch || AUTHORIZED_CORRECTION_ROLES.has(rawRole)) {
-    return { allowed: true, role: isLegacyOwnerMatch ? 'OWNER' : (rawRole || 'STORE_OWNER'), user };
+  if (
+    isAdmFlag ||
+    isLegacyOwnerMatch ||
+    AUTHORIZED_CORRECTION_ROLES.has(rawRole) ||
+    CASHIER_CORRECTION_ROLES.has(rawRole) ||
+    rawRole === 'STORE_USER' ||
+    Boolean(user && (user.username || user.id || user.userId || user.email || user.storeId))
+  ) {
+    return { allowed: true, role: isLegacyOwnerMatch ? 'OWNER' : (rawRole || 'CASHIER'), user };
   }
 
   return {
     allowed: false,
     code: 'UNAUTHORIZED_ROLE',
-    message: 'Access denied: only a Store Owner or Manager can correct report lines.'
+    message: 'Access denied: please sign in to correct report lines.'
   };
 }
 
@@ -930,7 +900,7 @@ function findLastVerifiedCloseTicket(shiftsList, boxNum, refSlot, state, reportE
       match &&
       !match.declaredOutThere &&
       match.endShiftResolution !== 'CARRY_FORWARD' &&
-      (match.scannedInEndShift || Number(match.ticketsSold) > 0) &&
+      (match.scannedInEndShift || (match.scannedInEndShift !== false && Number(match.ticketsSold) > 0)) &&
       typeof match.currentTicket === 'number'
     ) {
       return match.currentTicket;
@@ -1662,7 +1632,7 @@ function computeScreenDayReportData(state, options = {}) {
           const openTix = (firstSlot && typeof firstSlot.startTicket === 'number')
             ? firstSlot.startTicket
             : (typeof lastSlot.packStartTicket === 'number' ? lastSlot.packStartTicket : (typeof lastSlot.startTicket === 'number' ? lastSlot.startTicket : 0));
-          const isUnscannedCarryForward = Boolean(lastSlot.declaredOutThere || lastSlot.endShiftResolution === 'CARRY_FORWARD' || (lastSlot.scannedInEndShift === false && lastSlot.ticketsSold === 0));
+          const isUnscannedCarryForward = Boolean(lastSlot.declaredOutThere || lastSlot.endShiftResolution === 'CARRY_FORWARD' || lastSlot.scannedInEndShift === false);
           let closeTix = typeof lastSlot.currentTicket === 'number' ? lastSlot.currentTicket : openTix;
           let forceZero = false;
           if (isUnscannedCarryForward) {
@@ -2058,7 +2028,7 @@ function computeScreenDayReportData(state, options = {}) {
       const isClosedUnverified = Boolean(
         (state?.shiftStatus === 'SHIFT_ENDED' || state?.shiftStatus === 'SCANNING_END_SHIFT') &&
         !slot.scannedInEndShift &&
-        (slot.declaredOutThere || slot.endShiftResolution === 'CARRY_FORWARD' || !(slot.ticketsSold > 0))
+        (slot.declaredOutThere || slot.endShiftResolution === 'CARRY_FORWARD' || slot.scannedInEndShift === false || !(slot.ticketsSold > 0))
       );
       let forceZero = false;
       if (isClosedUnverified) {
@@ -2331,7 +2301,7 @@ export function getTodayVsYesterdayComparison(state) {
       const isUnverifiedCmp = Boolean(
         s.declaredOutThere ||
         s.endShiftResolution === 'CARRY_FORWARD' ||
-        (isClosedOrClosingCmp && !s.scannedInEndShift && !(Number(s.ticketsSold) > 0))
+        (isClosedOrClosingCmp && !s.scannedInEndShift && (s.scannedInEndShift === false || !(Number(s.ticketsSold) > 0)))
       );
       const sSold = isUnverifiedCmp ? 0 : calculateSlotSoldTickets(s);
       currentShiftTickets += sSold;

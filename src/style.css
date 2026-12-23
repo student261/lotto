@@ -20799,17 +20799,17 @@ dialog#shiftReportModal::backdrop {
 /* Right Column: LAST SCAN Card */
 .dashboard-last-scan-card,
 #lastScanModalOverlay.dashboard-last-scan-card {
-  min-height: 98px !important;
-  height: 98px !important;
+  min-height: 130px !important;
+  height: 130px !important;
   box-sizing: border-box !important;
   background: #f8fafc !important;
   border: 1px solid #e2e8f0 !important;
   border-radius: 12px !important;
-  padding: 8px 18px !important;
+  padding: 8px 14px !important;
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  gap: 16px !important;
+  gap: 10px !important;
   flex: 0 0 320px !important;
   max-width: 380px !important;
   min-width: 220px !important;
@@ -20841,33 +20841,34 @@ dialog#shiftReportModal::backdrop {
   display: flex !important;
   flex-direction: column !important;
   justify-content: center !important;
+  gap: 2px !important;
   min-width: 0 !important;
   flex: 1 1 auto !important;
-  overflow: hidden !important;
+  overflow: visible !important;
 }
 
 .last-scan-micro-label {
-  font-size: 11px !important;
+  font-size: 10.5px !important;
   font-weight: 800 !important;
   color: #64748b !important;
   letter-spacing: 0.06em !important;
   text-transform: uppercase !important;
-  margin-bottom: 2px !important;
+  margin-bottom: 1px !important;
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
 }
 
 .last-scan-game-title {
-  font-size: 19px !important;
+  font-size: 15.5px !important;
   font-weight: 800 !important;
   color: #0f172a !important;
-  line-height: 1.15 !important;
-  display: -webkit-box !important;
-  -webkit-line-clamp: 2 !important;
-  -webkit-box-orient: vertical !important;
+  line-height: 1.14 !important;
+  display: block !important;
+  -webkit-line-clamp: unset !important;
   white-space: normal !important;
-  overflow: hidden !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
   word-break: break-word !important;
 }
 
@@ -20876,16 +20877,16 @@ dialog#shiftReportModal::backdrop {
 }
 
 .last-scan-box-ticket {
-  font-size: 13px !important;
+  font-size: 12px !important;
   color: #64748b !important;
   font-weight: 500 !important;
-  margin-top: 2px !important;
-  line-height: 1.22 !important;
-  display: -webkit-box !important;
-  -webkit-line-clamp: 2 !important;
-  -webkit-box-orient: vertical !important;
+  margin-top: 1px !important;
+  line-height: 1.15 !important;
+  display: block !important;
+  -webkit-line-clamp: unset !important;
   white-space: normal !important;
-  overflow: hidden !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
   word-break: break-word !important;
 }
 
@@ -21113,6 +21114,8 @@ dialog#shiftReportModal::backdrop {
   flex-direction: column !important;
   align-items: center !important;
   justify-content: center !important;
+  flex: 1 0 auto !important;
+  margin-bottom: 4px !important;
 }
 
 .box-main-number {
@@ -21144,6 +21147,27 @@ dialog#shiftReportModal::backdrop {
   align-items: center !important;
   justify-content: space-between !important;
   min-height: 38px !important;
+}
+
+.card-footer-cluster.has-activate-btn,
+.card-footer-cluster:has(.btn-card-activate) {
+  display: grid !important;
+  grid-template-columns: auto minmax(0, 1fr) !important;
+  align-items: center !important;
+  column-gap: 6px !important;
+  row-gap: 4px !important;
+}
+
+.card-footer-cluster.has-activate-btn .ticket-sold-count,
+.card-footer-cluster:has(.btn-card-activate) .ticket-sold-count {
+  justify-self: end !important;
+}
+
+.card-footer-cluster.has-activate-btn .card-scan-badge,
+.card-footer-cluster:has(.btn-card-activate) .card-scan-badge {
+  grid-column: 1 / -1 !important;
+  justify-self: center !important;
+  margin-top: 2px !important;
 }
 
 .card-footer-cluster .ticket-sold-count {
