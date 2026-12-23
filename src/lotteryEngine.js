@@ -349,29 +349,44 @@ export function isSameSoldOutPackForBoxReport(
 
   const recJur = parseStrictJurisdictionCode(recA.jurisdiction);
   const tgtJur = parseStrictJurisdictionCode(recB.jurisdiction);
-  if (recJur && tgtJur && recJur !== tgtJur) return false;
+  const rawA = String(recA.packNumber || '').trim();
+  const rawB = String(recB.packNumber || '').trim();
+  const sameRawPackDigits = Boolean(rawA && rawB && rawA.replace(/\D/g, '') === rawB.replace(/\D/g, ''));
+  if (recJur && tgtJur && recJur !== tgtJur && !sameRawPackDigits) return false;
 
   const explicitJur = parseStrictJurisdictionCode(jurisdiction);
+  const recordJur = (recJur && tgtJur && recJur === tgtJur) ? recJur : (recJur || tgtJur || null);
   const res = resolveStoreLotteryEngine({
     storeId,
-    explicitJurisdiction: explicitJur || recJur || tgtJur,
+    explicitJurisdiction: explicitJur || recordJur,
     storesList
   });
-  const effJur = res.ok ? res.jurisdiction : (explicitJur || recJur || tgtJur);
+  const effJur = res.ok ? res.jurisdiction : (explicitJur || recordJur);
 
-  const effEngine = effJur ? getLotteryEngine(effJur) : null;
-  if (effEngine
-    ? effEngine.matchPack(recA, recB, customGames)
-    : isStrictPackCollision(recA, recB, customGames, null)
-  ) {
+  // If the book's own jurisdiction differs from the store's jurisdiction (e.g. a GA book
+  // saved inside an SC store), check the record's own engine first so duplicates still match.
+  const enginesToTry = [];
+  if (recordJur) enginesToTry.push(recordJur);
+  if (effJur && !enginesToTry.includes(effJur)) enginesToTry.push(effJur);
+  for (const jCode of enginesToTry) {
+    const eng = getLotteryEngine(jCode);
+    if (eng && eng.matchPack(recA, recB, customGames)) {
+      return true;
+    }
+  }
+  if (enginesToTry.length === 0 && isStrictPackCollision(recA, recB, customGames, null)) {
     return true;
   }
 
-  if (!recA.packNumber || !recB.packNumber) return false;
-  const rawA = String(recA.packNumber || '').trim();
-  const rawB = String(recB.packNumber || '').trim();
+  if (!rawA || !rawB) return false;
+  if (sameRawPackDigits) {
+    const gA = resolveInventoryRecordGameNumber(recA, customGames, recJur || effJur);
+    const gB = resolveInventoryRecordGameNumber(recB, customGames, tgtJur || effJur);
+    if (!gA || !gB || gA === gB) return true;
+  }
+  const canonJur = recordJur || effJur;
 
-  if (effJur === 'SC') {
+  if (canonJur === 'SC') {
     const idA = extractSouthCarolinaCanonicalPackIdentity(recA, customGames);
     const idB = extractSouthCarolinaCanonicalPackIdentity(recB, customGames);
     if (!idA.canonicalPack || !idB.canonicalPack) return false;
@@ -385,7 +400,7 @@ export function isSameSoldOutPackForBoxReport(
   const idB = extractGeorgiaCanonicalPackIdentity(recB, customGames);
   if (!idA.basePack || !idB.basePack) return false;
   if (idA.gameNumber && idB.gameNumber && idA.gameNumber !== idB.gameNumber) return false;
-  if (idA.isComplete && idB.isComplete) return false;
+  if (idA.isComplete && idB.isComplete) return sameRawPackDigits;
   if (idA.basePack !== idB.basePack) return false;
   const startA = Number(recA.startTicket ?? 0);
   const startB = Number(recB.startTicket ?? 0);
@@ -394,7 +409,7 @@ export function isSameSoldOutPackForBoxReport(
 
 /**
  * Deduplicates sold-out/return snapshot entries across multiple shift snapshots so a pack
- * is never double-counted while preserving genuine multi-pack replacements in the same box.
+ * is never double-counted while preserving genuine multi-pack replacements or re-activations.
  */
 export function deduplicateSoldOutRecords(
   records = [],
@@ -425,9 +440,7 @@ export function deduplicateSoldOutRecords(
       const cA = Number(existing.closeTicket ?? existing.currentTicket ?? 0);
       const sB = Number(raw.startTicket ?? 0);
       const cB = Number(raw.closeTicket ?? raw.currentTicket ?? 0);
-      if (sA === sB && cA === cB) return true;
-      if (isTrueSoldOutRecord(existing) && isTrueSoldOutRecord(raw) && cA === cB) return true;
-      return false;
+      return sA === sB && cA === cB;
     });
 
     if (matchIdx === -1) {

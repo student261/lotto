@@ -274,7 +274,7 @@
   border-radius: var(--r-md, 12px) !important;
   background: var(--surface-2, #F1F3F6) !important;
   border: 1px solid var(--line, #E1E5EB) !important;
-  padding: 10px 20px !important;
+  padding: 8px 14px !important;
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
@@ -282,7 +282,7 @@
   flex: 0 0 320px !important;
   min-width: 220px !important;
   max-width: 380px !important;
-  gap: 16px !important;
+  gap: 10px !important;
   overflow: hidden !important;
 }
 
@@ -291,13 +291,16 @@
   display: flex !important;
   flex-direction: column !important;
   justify-content: center !important;
+  gap: 2px !important;
   min-width: 0 !important;
   flex: 1 1 auto !important;
-  overflow: hidden !important;
+  overflow: visible !important;
 }
 
 #viewSellCounter .last-scan-micro-label,
 #lastScanModalOverlay .last-scan-micro-label {
+  font-size: 10.5px !important;
+  line-height: 1.15 !important;
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
@@ -305,24 +308,42 @@
 
 #viewSellCounter .last-scan-game-title,
 #lastScanModalOverlay .last-scan-game-title {
-  display: -webkit-box !important;
-  -webkit-line-clamp: 2 !important;
-  -webkit-box-orient: vertical !important;
+  display: block !important;
+  -webkit-line-clamp: unset !important;
   white-space: normal !important;
-  overflow: hidden !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
   word-break: break-word !important;
-  line-height: 1.18 !important;
+  font-size: 0.96rem !important;
+  line-height: 1.14 !important;
 }
 
 #viewSellCounter .last-scan-box-ticket,
 #lastScanModalOverlay .last-scan-box-ticket {
-  display: -webkit-box !important;
-  -webkit-line-clamp: 2 !important;
-  -webkit-box-orient: vertical !important;
+  display: block !important;
+  -webkit-line-clamp: unset !important;
   white-space: normal !important;
-  overflow: hidden !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
   word-break: break-word !important;
-  line-height: 1.22 !important;
+  font-size: 12px !important;
+  line-height: 1.15 !important;
+}
+
+#viewSellCounter .dashboard-last-scan-card.is-long-msg .last-scan-game-title,
+#lastScanModalOverlay.dashboard-last-scan-card.is-long-msg .last-scan-game-title,
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-game-title,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-game-title {
+  font-size: 0.86rem !important;
+  line-height: 1.12 !important;
+}
+
+#viewSellCounter .dashboard-last-scan-card.is-long-msg .last-scan-box-ticket,
+#lastScanModalOverlay.dashboard-last-scan-card.is-long-msg .last-scan-box-ticket,
+#viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket,
+#lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
+  font-size: 11px !important;
+  line-height: 1.13 !important;
 }
 
 #viewSellCounter .last-scan-num-badge,
@@ -426,6 +447,8 @@
 #viewSellCounter .box-card {
   border-radius: 10px !important;
   background: var(--surface, #FFFFFF) !important;
+  height: 180px !important;
+  min-height: 180px !important;
 }
 
 #viewSellCounter .box-card.shift-scan-done,
@@ -508,7 +531,9 @@
   display: flex !important;
   flex-direction: column !important;
   align-items: flex-start !important;
-  justify-content: flex-start !important;
+  justify-content: center !important;
+  flex: 1 0 auto !important;
+  margin-bottom: 4px !important;
 }
 
 #viewSellCounter .box-card .box-main-number {
@@ -537,6 +562,56 @@
   align-items: center !important;
   justify-content: space-between !important;
   min-height: 40px !important;
+  margin-top: auto !important;
+}
+
+#viewSellCounter .box-card .card-footer-cluster.has-activate-btn,
+#viewSellCounter .box-card .card-footer-cluster:has(.btn-card-activate) {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto !important;
+  align-items: center !important;
+  column-gap: 4px !important;
+  row-gap: 2px !important;
+  min-height: 0 !important;
+}
+
+#viewSellCounter .box-card:has(.btn-card-activate) .box-main-number {
+  font-size: 46px !important;
+  margin: 0 !important;
+}
+
+#viewSellCounter .box-card:has(.btn-card-activate) .card-center-body {
+  margin-bottom: 2px !important;
+}
+
+#viewSellCounter .box-card:has(.btn-card-activate) .card-dashed-line {
+  margin: 4px 0 !important;
+}
+
+#viewSellCounter .box-card .card-footer-cluster.has-activate-btn .ticket-sold-count,
+#viewSellCounter .box-card .card-footer-cluster:has(.btn-card-activate) .ticket-sold-count {
+  justify-self: end !important;
+  font-size: 26px !important;
+}
+
+#viewSellCounter .box-card .card-footer-cluster.has-activate-btn .card-scan-badge,
+#viewSellCounter .box-card .card-footer-cluster:has(.btn-card-activate) .card-scan-badge {
+  grid-column: 1 / -1 !important;
+  justify-self: center !important;
+  margin-top: 0 !important;
+  max-width: 100% !important;
+  font-size: 0.54rem !important;
+  padding: 2px 4px !important;
+  white-space: normal !important;
+  text-align: center !important;
+  line-height: 1.08 !important;
+}
+
+#viewSellCounter .box-card .card-footer-cluster.has-activate-btn .btn-card-activate,
+#viewSellCounter .box-card .card-footer-cluster:has(.btn-card-activate) .btn-card-activate {
+  padding: 4px 7px !important;
+  font-size: 0.72rem !important;
+  min-width: 0 !important;
 }
 
 #viewSellCounter .box-card .card-footer-cluster .ticket-sold-count {
@@ -548,13 +623,14 @@
   color: #ffffff !important;
   border: none !important;
   border-radius: 6px !important;
-  padding: 6px 14px !important;
+  padding: 5px 10px !important;
   font-family: var(--font, 'Figtree', sans-serif) !important;
-  font-size: 0.82rem !important;
+  font-size: 0.78rem !important;
   font-weight: 700 !important;
   letter-spacing: 0.01em !important;
   cursor: pointer !important;
   line-height: 1.2 !important;
+  white-space: nowrap !important;
   box-shadow: 0 1px 3px rgba(37, 99, 235, 0.3) !important;
   transition: all 0.15s ease !important;
   position: relative !important;
@@ -891,19 +967,25 @@
 #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-game-title,
 #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-game-title {
   color: #b45309 !important;
-  font-size: 17px !important;
+  font-size: 14.5px !important;
+  line-height: 1.14 !important;
+  display: block !important;
+  -webkit-line-clamp: unset !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
 }
 
 #viewSellCounter .dashboard-last-scan-card.card-msg-error .last-scan-box-ticket,
 #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket,
 #lastScanModalOverlay.dashboard-last-scan-card.alert-yellow .last-scan-box-ticket {
   white-space: normal !important;
-  overflow: hidden !important;
-  display: -webkit-box !important;
-  -webkit-line-clamp: 2 !important;
-  -webkit-box-orient: vertical !important;
+  overflow: visible !important;
+  display: block !important;
+  -webkit-line-clamp: unset !important;
+  text-overflow: clip !important;
   word-break: break-word !important;
-  line-height: 1.22 !important;
+  font-size: 11.5px !important;
+  line-height: 1.14 !important;
 }
 
 #viewSellCounter .dashboard-last-scan-card.alert-yellow .last-scan-box-ticket,

@@ -736,6 +736,26 @@ try {
           if (win.afterCloseFn) await browser.evalJs(win.afterCloseFn);
         }
       }
+      // Switch away to Reports / Inventory page / Settings / Settlement: #lastScanModalOverlay & slide-left must NEVER appear there
+      await browser.evalJs(`document.getElementById('tabSettlement')?.click()`);
+      await sleep(220);
+      assert.equal(await browser.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Settlement must never show #lastScanModalOverlay`);
+      assert.equal(await browser.evalJs(`Boolean(document.getElementById('settlementModernModal')?.dataset?.ltSlidDialog)`), false, `${cfg.jur}: Settlement must never slide left`);
+      await browser.clickDomBtn('#closeSettlementModalBtn');
+
+      await browser.evalJs(`(() => { document.getElementById('navInventory')?.click(); setTimeout(() => document.getElementById('invFixCountModal')?.showModal(), 40); })()`);
+      await sleep(220);
+      assert.equal(await browser.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Inventory page must never show #lastScanModalOverlay`);
+      await browser.evalJs(`(() => { document.getElementById('invFixCountModal')?.close(); document.getElementById('navSettings')?.click(); setTimeout(() => document.getElementById('settingsAddPersonModal')?.showModal(), 40); })()`);
+      await sleep(220);
+      assert.equal(await browser.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Settings page must never show #lastScanModalOverlay`);
+      await browser.evalJs(`(() => { document.getElementById('settingsAddPersonModal')?.close(); document.getElementById('navHistory')?.click(); setTimeout(() => document.getElementById('pastDaysModal')?.showModal(), 40); })()`);
+      await sleep(220);
+      assert.equal(await browser.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Reports page must never show #lastScanModalOverlay`);
+      assert.equal(await browser.evalJs(`Boolean(document.getElementById('pastDaysModal')?.dataset?.ltSlidDialog)`), false, `${cfg.jur}: Reports dialogs must never slide left`);
+      await browser.evalJs(`(() => { document.getElementById('pastDaysModal')?.close(); document.getElementById('navSellCounter')?.click(); })()`);
+      await sleep(220);
+
       await browser.setViewport(1440, 900);
       await browser.evalJs(`(() => { window.state.shiftStatus = 'IN_PROGRESS'; window.renderHeaderAndMetrics?.(); window.renderDispenserRack?.(); window.renderSlotsRibbon?.(); })()`);
     });

@@ -366,16 +366,19 @@ function runUnitAndAggregationSuite() {
     assert.equal(rRet.boxes[0].ticketsSold, 88, `Scenario 8 (${cfg.code}): Return counts up to removal position (85 + 3 = 88)`);
   }
 
-  // Scenario 9 (Unit): Manual Report Correction auth, validation, recalculation, original preservation, auditTrail
+  // Scenario 9 (Unit): Manual Report Correction auth (Owner & Cashier allowed; unauthenticated refused), validation, recalculation
   const ownerSess = { username: 'owner1', name: 'Owner One', role: 'STORE_OWNER' };
   const cashierSess = { username: 'cashier1', name: 'Cashier One', role: 'CASHIER' };
   const corrState = JSON.parse(JSON.stringify(stateS1));
   corrState.slots[1].packStartTicket = 0;
 
-  assert.equal(canUserCorrectReports(corrState, cashierSess).allowed, false, 'Scenario 9: Cashier refused permission');
-  const cashAttempt = applyManualReportCorrection(corrState, { boxNumber: 10, packNumber: '0002002', field: 'open', value: 5, reason: 'Try' }, cashierSess);
-  assert.equal(cashAttempt.success, false);
-  assert.equal(cashAttempt.code, 'UNAUTHORIZED_ROLE');
+  assert.equal(canUserCorrectReports(corrState, cashierSess).allowed, true, 'Scenario 9: Cashier allowed same as Owner');
+  assert.equal(canUserCorrectReports(corrState, null).allowed, false, 'Scenario 9: Unauthenticated null session refused');
+  const unauthAttempt = applyManualReportCorrection(corrState, { boxNumber: 10, packNumber: '0002002', field: 'open', value: 5, reason: 'Try' }, null);
+  assert.equal(unauthAttempt.code, 'UNAUTHORIZED_ROLE');
+
+  const cashierCorr = applyManualReportCorrection(corrState, { boxNumber: 10, packNumber: '0002002', field: 'open', value: 0, reason: 'Cashier pre-check' }, cashierSess);
+  assert.equal(cashierCorr.success, true, 'Scenario 9: Cashier correction with reason succeeds');
 
   const noReasonAttempt = applyManualReportCorrection(corrState, { boxNumber: 10, packNumber: '0002002', field: 'open', value: 5, reason: '   ' }, ownerSess);
   assert.equal(noReasonAttempt.success, false, 'Scenario 9: Blank reason refused');
@@ -431,14 +434,14 @@ function runUnitAndAggregationSuite() {
   assert.equal(unkStateRes.jurisdiction, null);
   assert.equal(unkStateRes.code, 'STORE_JURISDICTION_UNCONFIGURED');
 
-  // Legacy owner STORE_USER (matching ownerUsername) vs non-owner STORE_USER vs CASHIER
+  // Any authenticated STORE_USER (including cashier/clerk) has report correction permission; unauthenticated refused
   const legacyOwnerState = {
     ...corrState,
     storeId: 'store_legacy_test',
     storesList: [{ storeId: 'store_legacy_test', ownerUsername: 'legacy_owner', lotteryJurisdiction: 'GA', lotteryState: 'GA' }]
   };
   assert.equal(canUserCorrectReports(legacyOwnerState, { username: 'legacy_owner', role: 'STORE_USER', isStoreOwner: true }).allowed, true, 'Legacy STORE_USER owner allowed');
-  assert.equal(canUserCorrectReports(legacyOwnerState, { username: 'other_user', role: 'STORE_USER' }).allowed, false, 'Non-owner STORE_USER refused');
+  assert.equal(canUserCorrectReports(legacyOwnerState, { username: 'other_user', role: 'STORE_USER' }).allowed, true, 'STORE_USER allowed');
 
   // Q5: Carry-forward check — open/sold leave next-day opening & inventory untouched; closing correction carries forward even across downward SHIFT_ENDED edit
   const cfState = {
@@ -1083,22 +1086,24 @@ async function runBrowserAndServerSuite() {
       await sleep(250);
     }
     assert.equal(cashierBooted, true, 'Scenario 9 E2E: Cashier signed in cleanly via /signin');
-    const cashierDenied = await evalJs(`(() => {
+    const cashierCheck = await evalJs(`(() => {
       document.getElementById('navDayReport')?.click();
       const btn = document.getElementById('drBtnCorrectReport');
-      const directRes = window.applyManualReportCorrection({ boxNumber: 10, packNumber: '0002002', field: 'sold', value: 1, reason: 'Cashier try' });
+      const blankRes = window.applyManualReportCorrection({ boxNumber: 10, packNumber: '0002002', field: 'sold', value: 1, reason: '   ' });
+      const validRes = window.applyManualReportCorrection({ boxNumber: 10, packNumber: '0002002', field: 'open', value: 5, reason: 'Cashier allowed edit' });
       return {
-        btnHiddenOrDisabled: !btn || btn.style.display === 'none' || btn.disabled,
+        btnVisible: Boolean(btn && getComputedStyle(btn).display !== 'none' && !btn.disabled),
         canCorr: window.canUserCorrectReports(),
-        directCode: directRes?.code,
-        directOk: directRes?.success
+        blankCode: blankRes?.code,
+        validOk: validRes?.success
       };
     })()`);
-    assert.equal(cashierDenied.btnHiddenOrDisabled, true, 'Scenario 9 E2E: Correct report button hidden/disabled for Cashier');
-    assert.equal(cashierDenied.directOk, false);
-    assert.equal(cashierDenied.directCode, 'UNAUTHORIZED_ROLE', 'Scenario 9 E2E: Cashier refused by applyManualReportCorrection');
+    assert.equal(cashierCheck.btnVisible, true, 'Scenario 9 E2E: Correct report button visible & enabled for Cashier');
+    assert.equal(cashierCheck.canCorr?.allowed, true);
+    assert.equal(cashierCheck.blankCode, 'REASON_REQUIRED', 'Scenario 9 E2E: Cashier still must provide written reason');
+    assert.equal(cashierCheck.validOk, true, 'Scenario 9 E2E: Cashier applyManualReportCorrection succeeds');
 
-    // Q4 Server Enforcement E2E: Cashier or reason-less corrections MUST be rejected by server POST /api/sync-pos-state
+    // Q4 Server Enforcement E2E: Reason-less corrections refused 400 REASON_REQUIRED; valid Cashier correction accepted 200
     const cashierApiLogin = await fetch(`${API_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1113,7 +1118,7 @@ async function runBrowserAndServerSuite() {
     const latestServerJson = await latestServerRes.json();
     const baseRevForCorr = Number(latestServerJson.state?.serverRevision || 1);
 
-    const cashierForgeRes = await fetch(`${API_URL}/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
+    const blankReasonRes = await fetch(`${API_URL}/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cashierAuth.token}`, 'x-store-id': storeId },
       body: JSON.stringify({
@@ -1123,18 +1128,18 @@ async function runBrowserAndServerSuite() {
           serverRevision: baseRevForCorr,
           dayReportCorrections: [
             ...(latestServerJson.state?.dayReportCorrections || []),
-            { id: 'forged_cashier_corr_1', date: latestServerJson.state?.dayReportCorrections?.[0]?.date || '', boxNumber: 10, packNumber: '0002002', field: 'sold', newOpen: 0, newClose: 5, newSold: 5, newAmount: 50, reason: 'Cashier forged bypass', correctedAt: new Date().toISOString() }
+            { id: 'cashier_noreason_corr_1', date: latestServerJson.state?.dayReportCorrections?.[0]?.date || '', boxNumber: 10, packNumber: '0002002', field: 'sold', newOpen: 0, newClose: 5, newSold: 5, newAmount: 50, reason: '   ', correctedAt: new Date().toISOString() }
           ]
         }
       })
     });
-    const cashierForgeJson = await cashierForgeRes.json();
-    assert.equal(cashierForgeRes.status, 403, 'Q4 Server Check: Server rejects new correction sent by Cashier session with HTTP 403');
-    assert.equal(cashierForgeJson.code, 'UNAUTHORIZED_ROLE');
+    const blankReasonJson = await blankReasonRes.json();
+    assert.equal(blankReasonRes.status, 400, 'Q4 Server Check: Server rejects Cashier correction without a reason with HTTP 400');
+    assert.equal(blankReasonJson.code, 'REASON_REQUIRED');
 
-    const blankReasonRes = await fetch(`${API_URL}/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
+    const cashierValidRes = await fetch(`${API_URL}/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${loginJson.token}`, 'x-store-id': storeId },
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cashierAuth.token}`, 'x-store-id': storeId },
       body: JSON.stringify({
         storeId,
         state: {
@@ -1142,24 +1147,24 @@ async function runBrowserAndServerSuite() {
           serverRevision: baseRevForCorr,
           dayReportCorrections: [
             ...(latestServerJson.state?.dayReportCorrections || []),
-            { id: 'owner_noreason_corr_1', date: latestServerJson.state?.dayReportCorrections?.[0]?.date || '', boxNumber: 10, packNumber: '0002002', field: 'sold', newOpen: 0, newClose: 5, newSold: 5, newAmount: 50, reason: '   ', correctedAt: new Date().toISOString() }
+            { id: 'cashier_valid_corr_1', date: latestServerJson.state?.dayReportCorrections?.[0]?.date || '', boxNumber: 10, packNumber: '0002002', field: 'open', newOpen: 5, newClose: 20, newSold: 15, newAmount: 150, reason: 'Cashier verified stub', correctedAt: new Date().toISOString() }
           ]
         }
       })
     });
-    const blankReasonJson = await blankReasonRes.json();
-    assert.equal(blankReasonRes.status, 400, 'Q4 Server Check: Server rejects Owner correction without a reason with HTTP 400');
-    assert.equal(blankReasonJson.code, 'REASON_REQUIRED');
+    assert.equal(cashierValidRes.status, 200, 'Q4 Server Check: Server accepts valid Cashier correction with written reason (HTTP 200)');
+    const cashierValidJson = await cashierValidRes.json();
+    const revAfterCashValid = Number(cashierValidJson.state?.serverRevision || (baseRevForCorr + 1));
 
-    // Normal cashier POS sync (without adding/modifying corrections) must still succeed
+    // Normal cashier POS sync must still succeed
     const cashierNormalSyncRes = await fetch(`${API_URL}/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cashierAuth.token}`, 'x-store-id': storeId },
       body: JSON.stringify({
         storeId,
         state: {
-          ...latestServerJson.state,
-          serverRevision: baseRevForCorr
+          ...(cashierValidJson.state || latestServerJson.state),
+          serverRevision: revAfterCashValid
         }
       })
     });
@@ -2693,7 +2698,7 @@ async function runBrowserAndServerSuite() {
     }
     assert.equal(cashierBooted16, true, 'Cashier signed in via /signin cleanly');
 
-    const cashierCheck = await evalJs(`(async () => {
+    const cashierCheck16 = await evalJs(`(async () => {
       document.getElementById('navHistory')?.click();
       document.getElementById('histBtnPastDaysModal')?.click();
       document.querySelector('#pdFilterTabs [data-range="all"]')?.click();
@@ -2702,26 +2707,37 @@ async function runBrowserAndServerSuite() {
       targetRow?.querySelector('.btn-pd-view')?.click();
       const corrBtn = document.getElementById('drModalCorrectBtn');
       const tok = sessionStorage.getItem('lotto_store_token') || '';
+      const rBlank = await fetch('/api/save-day-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-store-token': tok, 'x-store-id': ${JSON.stringify(storeId)} },
+        body: JSON.stringify({ storeId: ${JSON.stringify(storeId)}, reportDate: '2026-12-12', dayTotal: { amount: 999 }, dayReportCorrections: [{ id: 'c_cashier_blank', boxNumber: 4, packNumber: '0044001', reason: '   ', field: 'ticketsSold', newSold: 99 }] })
+      });
       const rSaveDay = await fetch('/api/save-day-report', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-store-token': tok, 'x-store-id': ${JSON.stringify(storeId)} },
-        body: JSON.stringify({ storeId: ${JSON.stringify(storeId)}, reportDate: '2026-12-12', dayTotal: { amount: 999 }, dayReportCorrections: [{ id: 'c_cashier_hack', boxNumber: 4, packNumber: '0044001', reason: 'Attempt', field: 'ticketsSold', newSold: 99 }] })
+        body: JSON.stringify({ storeId: ${JSON.stringify(storeId)}, reportDate: '2026-12-12', dayTotal: { amount: 75 }, dayReportCorrections: [{ id: 'c_cashier_ok', date: '2026-12-12', boxNumber: 4, packNumber: '0044001', reason: 'Cashier verified stub', field: 'ticketsSold', newSold: 15 }] })
       });
+      const srvNow = await (await fetch('/api/load-pos-state?storeId=' + encodeURIComponent(${JSON.stringify(storeId)}), {
+        headers: { 'x-store-token': tok, 'x-store-id': ${JSON.stringify(storeId)} }
+      })).json();
+      const baseSrv = srvNow?.state || window.state;
       const rSync = await fetch('/api/sync-pos-state', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-store-token': tok, 'x-store-id': ${JSON.stringify(storeId)} },
-        body: JSON.stringify({ storeId: ${JSON.stringify(storeId)}, state: { ...window.state, dayReportCorrections: [...(window.state.dayReportCorrections || []), { id: 'c_cashier_sync', boxNumber: 4, packNumber: '0044001', reason: 'Hack', field: 'ticketsSold', newSold: 99 }] } })
+        body: JSON.stringify({ storeId: ${JSON.stringify(storeId)}, state: { ...baseSrv, dayReportCorrections: [...(baseSrv.dayReportCorrections || []), { id: 'c_cashier_sync_ok', date: '2026-12-12', boxNumber: 4, packNumber: '0044001', reason: 'Cashier verified past day stub', field: 'ticketsSold', newSold: 15 }] } })
       });
       return {
-        corrBtnDisplay: corrBtn ? getComputedStyle(corrBtn).display : 'missing',
+        corrBtnVisible: Boolean(corrBtn && getComputedStyle(corrBtn).display !== 'none' && !corrBtn.hidden),
+        blankDayStatus: rBlank.status,
         dayReportStatus: rSaveDay.status,
         syncStatus: rSync.status
       };
     })()`);
-    assert.equal(cashierCheck.corrBtnDisplay, 'none', 'Cashier cannot see #drModalCorrectBtn on past day report');
-    assert.equal(cashierCheck.dayReportStatus, 403, 'Server returns 403 when Cashier submits day report correction');
-    assert.equal(cashierCheck.syncStatus, 403, 'Server returns 403 when Cashier syncs unauthorized dayReportCorrections');
-    console.log('✓ Scenario 16 (Past Closed Day Report Manual Correction by Owner + Reload Persistence + Cashier 403) E2E passed');
+    assert.equal(cashierCheck16.corrBtnVisible, true, 'Cashier can see #drModalCorrectBtn on past day report');
+    assert.equal(cashierCheck16.blankDayStatus, 400, 'Server returns 400 REASON_REQUIRED when Cashier submits blank reason');
+    assert.notEqual(cashierCheck16.dayReportStatus, 403, 'Server no longer rejects Cashier with 403 on /api/save-day-report');
+    assert.equal(cashierCheck16.syncStatus, 200, 'Server accepts Cashier day report correction via /api/sync-pos-state with written reason');
+    console.log('✓ Scenario 16 (Past Closed Day Report Manual Correction by Owner + Reload Persistence + Cashier Allowed w/ Reason) E2E passed');
 
     console.log('✓ All Part B real-login Chrome E2E checks passed');
   } finally {

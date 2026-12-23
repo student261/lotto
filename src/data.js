@@ -1019,6 +1019,19 @@ export function computeReportBoxSoldCount(boxOrSlot, stateOrCtx = null) {
     return isNaN(n) ? def : n;
   };
   const isStaleTerminal = isStaleCountdownTerminalSoldOutRecord(boxOrSlot);
+  const isSoldOutOrReturned = Boolean(
+    isStaleTerminal ||
+    boxOrSlot.isSoldOut ||
+    boxOrSlot.status === 'SOLD_OUT' ||
+    boxOrSlot.isReturned ||
+    boxOrSlot.isFullBookSale
+  );
+  const isUnscannedZero = !isSoldOutOrReturned && Boolean(
+    boxOrSlot.declaredOutThere ||
+    boxOrSlot.endShiftResolution === 'CARRY_FORWARD' ||
+    boxOrSlot.scannedInEndShift === false
+  );
+  if (isUnscannedZero) return 0;
   if (!isStaleTerminal && boxOrSlot.sold !== undefined && boxOrSlot.sold !== null && boxOrSlot.sold !== '-') {
     const n = parseInt(String(boxOrSlot.sold), 10);
     if (!isNaN(n) && n >= 0) return n;
@@ -1026,11 +1039,6 @@ export function computeReportBoxSoldCount(boxOrSlot, stateOrCtx = null) {
   const explicitSold = (boxOrSlot.ticketsSold !== undefined && boxOrSlot.ticketsSold !== null)
     ? parseInt(String(boxOrSlot.ticketsSold), 10)
     : NaN;
-  const isUnscannedZero = Boolean(
-    boxOrSlot.declaredOutThere ||
-    boxOrSlot.endShiftResolution === 'CARRY_FORWARD' ||
-    boxOrSlot.scannedInEndShift === false
-  );
   if (!isStaleTerminal && !isNaN(explicitSold) && explicitSold > 0) return explicitSold;
   if (!isNaN(explicitSold) && explicitSold === 0 && isUnscannedZero) return 0;
   if (isStaleTerminal || boxOrSlot.isSoldOut || boxOrSlot.isReturned) {
@@ -2281,7 +2289,7 @@ function parseLotteryBarcodeCore(raw, customGames = [], jurisdiction = 'GA', opt
   };
 }
 
-export function formatTicketDisplayBarcode(rawOrParsed, customGames = [], overrideSecurityCode = null, jurisdiction = 'GA') {
+export function formatTicketDisplayBarcode(rawOrParsed, customGames = [], overrideSecurityCode = null, jurisdiction = 'GA', options = null) {
   if (!rawOrParsed) return '---';
   const parsed = (rawOrParsed && typeof rawOrParsed === 'object' && rawOrParsed.isValid !== undefined)
     ? rawOrParsed
@@ -2298,9 +2306,17 @@ export function formatTicketDisplayBarcode(rawOrParsed, customGames = [], overri
     return parsed.displayBarcode;
   }
 
+  const game = parsed.gameNumber || '1000';
+  const showGaFullPack = parsed.jurisdiction !== 'SC' && (activeBookDigits === 7 || Boolean(options?.gaFullPack));
+  const fullGaPack7 = showGaFullPack
+    ? (/^\d{7}$/.test(String(parsed.packNumber || ''))
+      ? String(parsed.packNumber)
+      : getZeroPaddedFullPackNumber(parsed.rawPackNumber || parsed.packCombined || parsed.packNumber || parsed.raw || '', customGames))
+    : '';
+
   // Pack barcode manifest (no individual ticket number)
   if (parsed.isPackBarcode || parsed.ticketNumber === null) {
-    const game = parsed.gameNumber || '1000';
+    if (fullGaPack7) return `${game}-${fullGaPack7}`;
     const pack = parsed.basePackNumber || parsed.packNumber || '000000';
     const check = (parsed.checkCode !== null && parsed.checkCode !== undefined) ? String(parsed.checkCode) : '';
     if (check) {
@@ -2309,13 +2325,16 @@ export function formatTicketDisplayBarcode(rawOrParsed, customGames = [], overri
     return `${game}-${pack}`;
   }
 
-  const game = parsed.gameNumber || '1000';
   const pack = parsed.basePackNumber || parsed.packNumber || '000000';
   const check = (parsed.checkCode !== null && parsed.checkCode !== undefined) ? String(parsed.checkCode) : '';
   const ticket = parsed.ticketString || (parsed.ticketNumber !== null ? String(parsed.ticketNumber).padStart(3, '0') : '000');
   const sec = (overrideSecurityCode !== null && overrideSecurityCode !== undefined && String(overrideSecurityCode).trim() !== '')
     ? String(overrideSecurityCode).trim()
     : (parsed.securityCode || computeLotterySeriesCode(game, parsed.ticketNumber, customGames, parsed.packSize || parsed.inferredDetails?.packSize, parsed.jurisdiction || jurisdiction));
+
+  if (fullGaPack7) {
+    return `${game}-${fullGaPack7}-${ticket} (${sec})`;
+  }
 
   if (parsed.rawPackNumber && parsed.rawPackNumber.length === 7) {
     return `${game}-${parsed.rawPackNumber}-${ticket} (${sec})`;
@@ -2328,8 +2347,8 @@ export function formatTicketDisplayBarcode(rawOrParsed, customGames = [], overri
   return `${game}-${pack}-${ticket} (${sec})`;
 }
 
-export function formatLotteryBarcode(rawCode, customGames = [], overrideSecurityCode = null, jurisdiction = 'GA') {
-  return formatTicketDisplayBarcode(rawCode, customGames, overrideSecurityCode, jurisdiction);
+export function formatLotteryBarcode(rawCode, customGames = [], overrideSecurityCode = null, jurisdiction = 'GA', options = null) {
+  return formatTicketDisplayBarcode(rawCode, customGames, overrideSecurityCode, jurisdiction, options);
 }
 
 /**
@@ -3587,9 +3606,11 @@ export function collectPriorClosedPackState(stateObj, { historyOverride = null, 
         continue;
       }
       if (sl.status === 'ACTIVE') {
+        const unscannedCarry = Boolean(sl.declaredOutThere || sl.endShiftResolution === 'CARRY_FORWARD' || (sl.scannedInEndShift === false && !(Number(sl.ticketsSold) > 0)));
+        const effClose = unscannedCarry ? Number(sl.startTicket ?? 0) : Number(sl.currentTicket ?? sl.startTicket ?? 0);
         upsertActive({
           ref: sl,
-          closeTicket: Number(sl.currentTicket ?? sl.startTicket ?? 0),
+          closeTicket: effClose,
           startTicket: Number(sl.startTicket ?? 0),
           boxNumber: Number(sl.boxNumber || 0),
           shiftNumber: shNum,
@@ -3628,39 +3649,14 @@ export function findShiftIntegrityViolations(stateObj, options = {}) {
     isStrictPackCollision(ov, rec, customGames, rec?.jurisdiction || jur)
   );
 
-  const existingSlots = Array.isArray(options.existingSlotsOverride) ? options.existingSlotsOverride : null;
-  const isAlreadyActiveOnTruth = (rec) => {
-    if (existingSlots) {
-      return existingSlots.some(es =>
-        es && es.status === 'ACTIVE' && !es.isSoldOut && es.packNumber &&
-        isStrictPackCollision(es, rec, customGames, rec?.jurisdiction || es.jurisdiction || jur)
-      );
-    }
-    return Boolean(rec?.staleSoldOutConflict && rec?.status === 'ACTIVE');
-  };
-
   const onStaleConflict = typeof options.onStaleSoldOutConflict === 'function' ? options.onStaleSoldOutConflict : null;
   const checkPackRec = (rec, isSoldOutRow = false) => {
     if (!rec || !rec.packNumber || rec.packNumber === '---' || rec.carriedOverSoldOut) return;
     if (!isSoldOutRow && (rec.status === 'EMPTY' || rec.status === 'PENDING_ACTIVATION')) return;
     const closedHit = prior.findClosedForever(rec);
-    if (closedHit && !rec.isReturned && !isOverridden('PACK_REAPPEARED_AFTER_CLOSED', rec)) {
-      if (isAlreadyActiveOnTruth(rec)) {
-        onStaleConflict?.(rec, closedHit);
-        return;
-      }
-      const boxLbl = rec.boxNumber ? `Box ${rec.boxNumber}` : 'Unboxed';
-      violations.push({
-        type: 'PACK_REAPPEARED_AFTER_CLOSED',
-        boxNumber: rec.boxNumber ?? null,
-        packNumber: rec.packNumber,
-        gameName: rec.gameName || 'Scratch-Off',
-        previousShiftNumber: closedHit.shiftNumber,
-        previousShiftDate: closedHit.shiftDate,
-        kind: closedHit.kind,
-        message: `${boxLbl} (${rec.gameName || 'Scratch-Off'} #${rec.packNumber}) was already ${closedHit.kind} in Shift #${closedHit.shiftNumber} (${closedHit.shiftDate}). Remove or replace it before closing.`
-      });
-      return;
+    if (closedHit && !rec.isReturned) {
+      // Owner decision (23 Dec 2026): sold-out before, active again is normal store work; record quietly in audit trail only.
+      onStaleConflict?.(rec, closedHit);
     }
     const lastActive = prior.findLastActive(rec);
     if (lastActive && !lastActive.isCountdown && (isCountUpOnly(rec, { jurisdiction: rec.jurisdiction || jur, customGames }) || !rec.isCountdown)) {
@@ -3854,7 +3850,13 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
           scannedInEndShift: Boolean(srv.scannedInEndShift || loc.scannedInEndShift)
         };
         if (nextSlot.status === 'ACTIVE') {
-          nextSlot.ticketsSold = calculateSlotSoldTickets(nextSlot, null, null, { jurisdiction: nextSlot.jurisdiction || jur, customGames });
+          const isClosingOrEnded = (st) => st === 'SCANNING_END_SHIFT' || st === 'SHIFT_ENDED';
+          const inEndShiftOrClosed = isClosingOrEnded(merged.shiftStatus) || isClosingOrEnded(serverState?.shiftStatus) || isClosingOrEnded(localState?.shiftStatus);
+          if (inEndShiftOrClosed && !nextSlot.scannedInEndShift) {
+            nextSlot.ticketsSold = 0;
+          } else {
+            nextSlot.ticketsSold = calculateSlotSoldTickets(nextSlot, null, null, { jurisdiction: nextSlot.jurisdiction || jur, customGames });
+          }
         }
         nextSlots.push(nextSlot);
       } else {

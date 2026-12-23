@@ -385,7 +385,7 @@ function buildCurrentClosedShiftRecord(state) {
         totalSold += cSold;
         totalRevenue += cAmt;
       } else {
-        const isCountable = Boolean(s.scannedInEndShift) || (s.ticketsSold !== undefined && s.ticketsSold > 0);
+        const isCountable = Boolean(s.scannedInEndShift) || (s.scannedInEndShift !== false && s.ticketsSold !== undefined && s.ticketsSold > 0);
         const sold = isCountable ? calculateSlotSoldTickets(s, null, null, { ...eng, jurisdiction: jur, storeId: state.storeId }) : 0;
         totalSold += sold;
         totalRevenue += sold * (Number(s.price) || 0);

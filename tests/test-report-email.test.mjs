@@ -129,7 +129,8 @@ fs.writeFileSync(path.join(dataDir, 'admin_state.json'), JSON.stringify({
   storeUsers: [
     { id: 'u_gao', storeId: 'store_amigo', username: 'gaowner', email: 'gaowner@example.invalid', normalizedEmail: 'gaowner@example.invalid', passwordHash: makeTestHash(gaOwnerPw), fullName: 'GA Owner', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true },
     { id: 'u_gac', storeId: 'store_amigo', username: 'gacashier', email: 'gacashier@example.invalid', normalizedEmail: 'gacashier@example.invalid', passwordHash: makeTestHash(gaCashierPw), fullName: 'GA Cashier', role: 'CASHIER', accountStatus: 'APPROVED', isActive: true },
-    { id: 'u_sco', storeId: 'store_anish', username: 'scowner', email: 'scowner@example.invalid', normalizedEmail: 'scowner@example.invalid', passwordHash: makeTestHash(scOwnerPw), fullName: 'SC Owner', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true }
+    { id: 'u_sco', storeId: 'store_anish', username: 'scowner', email: 'scowner@example.invalid', normalizedEmail: 'scowner@example.invalid', passwordHash: makeTestHash(scOwnerPw), fullName: 'SC Owner', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true },
+    { id: 'u_scc', storeId: 'store_anish', username: 'sccashier', email: 'sccashier@example.invalid', normalizedEmail: 'sccashier@example.invalid', passwordHash: makeTestHash(gaCashierPw), fullName: 'SC Cashier', role: 'CASHIER', accountStatus: 'APPROVED', isActive: true }
   ],
   storeSessions: [], catalog: [], ticketRequests: [], approvedTickets: [], allocations: [], applications: [], feedback: [], auditLogs: []
 }, null, 2));
@@ -348,13 +349,20 @@ try {
     assert.ok(mockRequests[0].body.htmlContent.includes('$120.00'));
   });
 
-  await test('Auth & validation: cashier 403, other store 403, invalid email 400, owner resend 200', async () => {
+  await test('Auth & validation: unauth 401, cashier 200, other store 403, invalid email 400, owner resend 200', async () => {
+    const rUnauth = await fetch(`${srv.baseUrl}/api/reports/send-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storeId: 'store_amigo', reportType: 'SHIFT', shiftNumber: 4 })
+    });
+    assert.equal(rUnauth.status, 401);
+
     const rCashier = await fetch(`${srv.baseUrl}/api/reports/send-email`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gaCashierTok}`, 'x-store-id': 'store_amigo' },
       body: JSON.stringify({ reportType: 'SHIFT', shiftNumber: 4 })
     });
-    assert.equal(rCashier.status, 403);
+    assert.equal(rCashier.status, 200);
 
     const rCross = await fetch(`${srv.baseUrl}/api/reports/send-email`, {
       method: 'POST',
@@ -478,12 +486,19 @@ try {
     assert.equal(ownerSt.emailConfigured, false);
     assert.equal(ownerSt.latestShift?.label, 'Email not set up');
 
+    const scCashTok2 = await login(srv.baseUrl, 'sccashier@example.invalid', gaCashierPw);
+    const scCashSt = await (await fetch(`${srv.baseUrl}/api/reports/email-status?storeId=store_anish`, {
+      headers: { Authorization: `Bearer ${scCashTok2}`, 'x-store-id': 'store_anish' }
+    })).json();
+    assert.equal(scCashSt.emailConfigured, false);
+    assert.equal(scCashSt.isPrivileged, true);
+    assert.equal(scCashSt.latestShift?.label, 'Email not set up');
+
     const cashSt = await (await fetch(`${srv.baseUrl}/api/reports/email-status?storeId=store_amigo`, {
       headers: { Authorization: `Bearer ${cashTok2}`, 'x-store-id': 'store_amigo' }
     })).json();
     assert.equal(cashSt.emailConfigured, false);
-    assert.equal(cashSt.isPrivileged, false);
-    assert.notEqual(cashSt.latestShift?.label, 'Email not set up');
+    assert.equal(cashSt.isPrivileged, true);
 
     const warnCount = (srv.getLogs().match(/Email not configured/g) || []).length;
     assert.equal(warnCount, 1, `Expected exactly one missing-config warning, got ${warnCount}`);

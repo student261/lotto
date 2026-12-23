@@ -11,8 +11,7 @@ import {
   resolveHistoricalShiftTotals,
   isCountUpOnly,
   isBoxActive,
-  isBoxSoldOut,
-  isTrulySoldOutRecord
+  isBoxSoldOut
 } from '../data.js';
 import { deduplicateSoldOutRecords } from '../lotteryEngine.js';
 
@@ -59,7 +58,6 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
   });
 
   const seenPackLast = [];
-  const closedForever = [];
   const matchEntry = (list, rec) => list.find(x => isStrictPackCollision(x.ref, rec, customGames, rec.jurisdiction || x.ref.jurisdiction || jur));
   const pushIssue = (iss) => {
     const issueKey = [
@@ -82,8 +80,7 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
     }
   };
 
-  // Only genuinely sold-out books (all tickets sold) are tracked as closedForever;
-  // books returned to the safe or restored from Removed may legally return to a box.
+  // Owner decision (23 Dec 2026): sold-out then active-again packs are normal store work and logged quietly in auditTrail only.
 
   for (const sh of chronological) {
     const shId = sh.shiftId || sh.id || `shift_${sh.shiftNumber}_${sh.endedAt || sh.startedAt || ''}`;
@@ -123,26 +120,6 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
           message: `Box ${so.boxNumber ?? '—'} (${so.gameName || ''} #${so.packNumber}): stored sold count ${so.ticketsSold} != computed ${expectedSoSold}.`
         });
       }
-
-      const prevClosed = matchEntry(closedForever, so);
-      if (prevClosed && prevClosed.shiftId !== shId && isTrulySoldOutRecord(so)) {
-        pushIssue({
-          issueType: 'PACK_REAPPEARED_AFTER_CLOSED',
-          shiftId: shId,
-          shiftNumber: Number(sh.shiftNumber) || null,
-          shiftDate: shDate,
-          boxNumber: so.boxNumber ?? null,
-          packNumber: so.packNumber,
-          gameName: so.gameName || '',
-          expectedValue: `closed:${prevClosed.kind}`,
-          actualValue: `sold:${sold}`,
-          estimatedDiffDollars: Number(amt.toFixed(2)),
-          message: `Box ${so.boxNumber ?? '—'} (${so.gameName || ''} #${so.packNumber}) reappeared after being ${prevClosed.kind} earlier.`
-        });
-      }
-      if (!prevClosed && isTrulySoldOutRecord(so)) {
-        closedForever.push({ ref: so, kind: 'sold out', shiftId: shId, shiftNumber: Number(sh.shiftNumber) || null, shiftDate: shDate });
-      }
     }
 
     for (const sl of snapSlots) {
@@ -151,7 +128,8 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
       const slCtx = { ...ctx, jurisdiction: sl.jurisdiction || jur };
       const countUp = isCountUpOnly(sl, slCtx) || !sl.isCountdown;
       const openVal = Number(sl.startTicket ?? 0);
-      const closeVal = Number(sl.currentTicket ?? openVal);
+      const unscannedCarry = Boolean(sl.declaredOutThere || sl.endShiftResolution === 'CARRY_FORWARD' || (sl.scannedInEndShift === false && !(Number(sl.ticketsSold) > 0)));
+      const closeVal = unscannedCarry ? openVal : Number(sl.currentTicket ?? openVal);
       const sold = computeReportBoxSoldCount(sl, slCtx);
       const price = Number(sl.price) || 0;
       if (sl.scannedInEndShift || isBoxSoldOut(sl) || Number(sl.ticketsSold) > 0) {
@@ -176,22 +154,7 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
         });
       }
 
-      const prevClosed = matchEntry(closedForever, sl);
-      if (prevClosed && prevClosed.shiftId !== shId) {
-        pushIssue({
-          issueType: 'PACK_REAPPEARED_AFTER_CLOSED',
-          shiftId: shId,
-          shiftNumber: Number(sh.shiftNumber) || null,
-          shiftDate: shDate,
-          boxNumber: sl.boxNumber ?? null,
-          packNumber: sl.packNumber,
-          gameName: sl.gameName || '',
-          expectedValue: `closed:${prevClosed.kind}`,
-          actualValue: `open:${pad3(openVal)}`,
-          estimatedDiffDollars: Number((sold * price).toFixed(2)),
-          message: `Box ${sl.boxNumber} (${sl.gameName || ''} #${sl.packNumber}) reappeared after being ${prevClosed.kind} earlier.`
-        });
-      } else if (countUp) {
+      if (countUp) {
         const prev = matchEntry(seenPackLast, sl);
         if (prev && openVal < prev.closeTicket) {
           pushIssue({
@@ -210,11 +173,7 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
         }
       }
 
-      if (isBoxSoldOut(sl) && isTrulySoldOutRecord(sl)) {
-        if (!prevClosed) {
-          closedForever.push({ ref: sl, kind: 'sold out', shiftId: shId, shiftNumber: Number(sh.shiftNumber) || null, shiftDate: shDate });
-        }
-      } else if (isBoxActive(sl)) {
+      if (!isBoxSoldOut(sl) && isBoxActive(sl)) {
         const existingIdx = seenPackLast.findIndex(x => isStrictPackCollision(x.ref, sl, customGames, sl.jurisdiction || jur));
         const entry = { ref: sl, closeTicket: closeVal };
         if (existingIdx >= 0) seenPackLast[existingIdx] = entry;
@@ -249,24 +208,7 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
   const curSlots = Array.isArray(posState.slots) ? posState.slots : [];
   for (const sl of curSlots) {
     if (!sl || !sl.packNumber || sl.packNumber === '---' || sl.carriedOverSoldOut || sl.status === 'EMPTY' || sl.status === 'PENDING_ACTIVATION') continue;
-    const prevClosed = matchEntry(closedForever, sl);
-    if (prevClosed && prevClosed.shiftId !== posState.shiftId) {
-      const slCtx = { ...ctx, jurisdiction: sl.jurisdiction || jur };
-      const sold = computeReportBoxSoldCount(sl, slCtx);
-      pushIssue({
-        issueType: 'PACK_REAPPEARED_AFTER_CLOSED',
-        shiftId: posState.shiftId || null,
-        shiftNumber: Number(posState.shiftNumber) || null,
-        shiftDate: String(posState.shiftStartedAt || '').slice(0, 10),
-        boxNumber: sl.boxNumber ?? null,
-        packNumber: sl.packNumber,
-        gameName: sl.gameName || '',
-        expectedValue: `closed:${prevClosed.kind}`,
-        actualValue: `open:${pad3(sl.startTicket ?? 0)}`,
-        estimatedDiffDollars: Number((sold * (Number(sl.price) || 0)).toFixed(2)),
-        message: `Live Box ${sl.boxNumber} (${sl.gameName || ''} #${sl.packNumber}) reappeared after being ${prevClosed.kind} earlier.`
-      });
-    } else if (isCountUpOnly(sl, ctx) || !sl.isCountdown) {
+    if (isCountUpOnly(sl, ctx) || !sl.isCountdown) {
       const prev = matchEntry(seenPackLast, sl);
       const openVal = Number(sl.startTicket ?? 0);
       if (prev && openVal < prev.closeTicket) {
@@ -319,27 +261,12 @@ export function checkStoreIntegrity(storeId, storeName, posState) {
     pushIntegrityOverrideIssue(ov);
   }
 
-  // Also surface STALE_SOLDOUT_CONFLICT & INTEGRITY_OVERRIDE audit entries logged in auditTrail
+  // Surface INTEGRITY_OVERRIDE audit entries logged in auditTrail (STALE_SOLDOUT_CONFLICT stays quiet in auditTrail only)
   for (const ev of (Array.isArray(posState.auditTrail) ? posState.auditTrail : [])) {
     if (!ev) continue;
     if (ev.action === 'INTEGRITY_OVERRIDE') {
       pushIntegrityOverrideIssue(ev);
-      continue;
     }
-    if (ev.action !== 'STALE_SOLDOUT_CONFLICT') continue;
-    pushIssue({
-      issueType: 'STALE_SOLDOUT_CONFLICT',
-      shiftId: ev.shiftId || posState.shiftId || null,
-      shiftNumber: Number(ev.shiftNumber ?? posState.shiftNumber) || null,
-      shiftDate: String(ev.timestamp || posState.shiftStartedAt || '').slice(0, 10),
-      boxNumber: ev.boxNumber ?? null,
-      packNumber: ev.packNumber || '',
-      gameName: ev.gameName || '',
-      expectedValue: 'active_box',
-      actualValue: `stale_sold_out:${ev.source || 'history'}`,
-      estimatedDiffDollars: 0,
-      message: ev.reason || `Active Box ${ev.boxNumber} pack #${ev.packNumber} conflicted with older SOLD_OUT record.`
-    });
   }
 
   return issues;

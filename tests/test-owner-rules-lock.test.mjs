@@ -13,20 +13,26 @@ import { fileURLToPath } from 'node:url';
 import {
   calculateSlotSoldTickets,
   compareShiftRecency,
+  computeReportBoxSoldCount,
   findShiftIntegrityViolations,
   getStateFirstTicketNumber,
   isCountUpOnly,
-  parseLotteryBarcode
+  parseLotteryBarcode,
+  reconcileConflictingStates
 } from '../src/data.js';
+import { getHistoryScreenData } from '../src/historyData.js';
 import {
   DEFAULT_FIRST_TICKET_NUMBER,
   SC_PENDING_PACK_SIZES,
   computeScCheckDigit
 } from '../src/scel.js';
 import {
+  deduplicateSoldOutRecords,
   findStoreLotteryGame,
+  isSameSoldOutPackForBoxReport,
   parseStoreLotteryBarcode
 } from '../src/lotteryEngine.js';
+import { getScreenDayReportData } from '../src/dayReportData.js';
 import {
   checkStoreIntegrity,
   runNightlyIntegrityCheck
@@ -117,7 +123,7 @@ await test('Rule 8: Same-box replacement pack math (both packs counted once)', a
   assert.equal((firstSold + secondSold) * 10, 250);
 });
 
-await test('Rule 9: Normal returns / partial restores allowed; truly sold-out pack into empty box still blocked', async () => {
+await test('Rule 9: Normal returns / restores allowed; sold-out-again never blocks Shift Integrity Check; open lower than last close still blocked', async () => {
   for (const cfg of [
     { jur: 'GA', gameId: 'g1711', prefix: '1711', pack: '0551122', base: '055112', chk: '2', packSize: 30 },
     { jur: 'SC', gameId: 'sc1703', prefix: '1703', pack: '048399', base: '048399', chk: computeScCheckDigit('048399'), packSize: 30 }
@@ -134,16 +140,29 @@ await test('Rule 9: Normal returns / partial restores allowed; truly sold-out pa
     };
     assert.deepEqual(findShiftIntegrityViolations(retObj), [], `${cfg.jur}: returned pack must be allowed back`);
 
-    const blockedObj = {
+    const soldOutReActiveObj = {
       ...retObj,
       shiftHistory: [{
         ...baseHist[0],
         soldOutSnapshot: [makeSlot(4, { status: 'SOLD_OUT', isSoldOut: true, jurisdiction: cfg.jur, gameId: cfg.gameId, barcodePrefix: cfg.prefix, packNumber: cfg.pack, basePackNumber: cfg.base, checkDigit: cfg.chk, price: 10, packSize: cfg.packSize, startTicket: 0, closeTicket: cfg.packSize, ticketsSold: cfg.packSize })]
       }]
     };
-    const v = findShiftIntegrityViolations(blockedObj);
-    assert.equal(v.length, 1, `${cfg.jur}: truly SOLD_OUT pack in empty box must stay blocked`);
-    assert.equal(v[0].type, 'PACK_REAPPEARED_AFTER_CLOSED');
+    const quietHits = [];
+    const v = findShiftIntegrityViolations(soldOutReActiveObj, { onStaleSoldOutConflict: (rec, hit) => quietHits.push({ rec, hit }) });
+    assert.deepEqual(v, [], `${cfg.jur}: sold-out pack active again must never block Shift Integrity Check`);
+    assert.equal(quietHits.length, 1, `${cfg.jur}: sold-out pack active again should log quietly via onStaleSoldOutConflict`);
+
+    const lowerOpenObj = {
+      ...retObj,
+      shiftHistory: [{
+        ...baseHist[0],
+        soldOutSnapshot: [],
+        slotsSnapshot: [makeSlot(12, { status: 'ACTIVE', jurisdiction: cfg.jur, gameId: cfg.gameId, barcodePrefix: cfg.prefix, packNumber: cfg.pack, basePackNumber: cfg.base, checkDigit: cfg.chk, price: 10, packSize: cfg.packSize, startTicket: 5, currentTicket: 15, ticketsSold: 10 })]
+      }]
+    };
+    const vLow = findShiftIntegrityViolations(lowerOpenObj);
+    assert.equal(vLow.length, 1, `${cfg.jur}: opening lower than last close must still block`);
+    assert.equal(vLow[0].type, 'OPEN_LOWER_THAN_LAST_CLOSE');
   }
 });
 
@@ -165,10 +184,15 @@ await test('Rule 17 (unit): shift recency uses shiftId/shiftStartedAt, never shi
   ), -1);
 });
 
-await test('Rule 19 (Issue 2): SC barcode 1703-048373-9-004 (025) preserves ticket 004 unchanged', async () => {
-  const p = parseStoreLotteryBarcode('1703-048373-9-004 (025)', [], 'SC', 'store_anish');
-  assert.equal(p.isValid, true);
-  assert.equal(Number(p.ticketNumber), 4);
+await test('Rule 19 (Issue 2 CLOSED): GA & SC barcodes with 004 preserve ticket 004 unchanged and lock Rule 19 in docs/OWNER_RULES.md', async () => {
+  const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+  assert.match(ownerRulesMd, /Issue 2 CLOSED[\s\S]*LOCKED/, 'Rule 19 must be LOCKED in docs/OWNER_RULES.md');
+  const pSc = parseStoreLotteryBarcode('1703-048373-9-004 (025)', [], 'SC', 'store_anish');
+  assert.equal(pSc.isValid, true);
+  assert.equal(Number(pSc.ticketNumber), 4);
+  const pGa = parseStoreLotteryBarcode('1417-0123456-004', [], 'GA', 'store_amigo');
+  assert.equal(pGa.isValid, true);
+  assert.equal(Number(pGa.ticketNumber), 4);
 });
 
 await test('Rules 20b, 20c, 20d, 20e: #1812 spec, 25 null SC pack sizes, manual sold-out check, and SOLD OUT banner locked', async () => {
@@ -320,7 +344,13 @@ fs.writeFileSync(path.join(dataDir, 'admin_state.json'), JSON.stringify({
     { storeId: 'store_ga_lock', storeName: 'GA Lock Store', ownerUsername: 'gaowner', lotteryJurisdiction: 'GA', lotteryState: 'GA', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'ga@example.invalid', reportEmail: 'ga@example.invalid' },
     { storeId: 'store_sc_lock', storeName: 'SC Lock Store', ownerUsername: 'scowner', lotteryJurisdiction: 'SC', lotteryState: 'SC', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'sc@example.invalid', reportEmail: 'sc@example.invalid' },
     { storeId: 'store_ga_pend', storeName: 'GA Pending Store', ownerUsername: 'gapend', lotteryJurisdiction: 'GA', lotteryState: 'GA', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'PENDING_VERIFICATION', ownerEmail: 'gap@example.invalid', reportEmail: 'gap@example.invalid' },
-    { storeId: 'store_ga_mail', storeName: 'GA Mail Store', ownerUsername: 'gamail', lotteryJurisdiction: 'GA', lotteryState: 'GA', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'gam@example.invalid', reportEmail: 'gam@example.invalid' }
+    { storeId: 'store_ga_mail', storeName: 'GA Mail Store', ownerUsername: 'gamail', lotteryJurisdiction: 'GA', lotteryState: 'GA', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'gam@example.invalid', reportEmail: 'gam@example.invalid' },
+    { storeId: 'store_amigo_23dec', storeName: 'AMIGO FOOD MART (Copy)', ownerUsername: 'amigo23', lotteryJurisdiction: 'GA', lotteryState: 'GA', totalBoxes: 70, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'amigo23@example.invalid', reportEmail: 'amigo23@example.invalid' },
+    { storeId: 'store_anish_23dec', storeName: 'ANISH STORE (Copy)', ownerUsername: 'anish23', lotteryJurisdiction: 'SC', lotteryState: 'SC', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'anish23@example.invalid', reportEmail: 'anish23@example.invalid' },
+    { storeId: 'store_ga_re23', storeName: 'GA ReActive Store', ownerUsername: 'gare23', lotteryJurisdiction: 'GA', lotteryState: 'GA', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'gare23@example.invalid', reportEmail: 'gare23@example.invalid' },
+    { storeId: 'store_sc_re23', storeName: 'SC ReActive Store', ownerUsername: 'scre23', lotteryJurisdiction: 'SC', lotteryState: 'SC', totalBoxes: 65, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'scre23@example.invalid', reportEmail: 'scre23@example.invalid' },
+    { storeId: 'store_r29_ga', storeName: 'GA Rule29 OptionB Store', ownerUsername: 'r29ga', lotteryJurisdiction: 'GA', lotteryState: 'GA', totalBoxes: 15, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'r29ga@example.invalid', reportEmail: 'r29ga@example.invalid' },
+    { storeId: 'store_r29_sc', storeName: 'SC Rule29 OptionB Store', ownerUsername: 'r29sc', lotteryJurisdiction: 'SC', lotteryState: 'SC', totalBoxes: 15, authorizationStatus: 'APPROVED', operationalStatus: 'ACTIVE', subscriptionStatus: 'ACTIVE', documentStatus: 'APPROVED', status: 'ACTIVE', softwareAccessStatus: 'ACTIVE', retailerAuthStatus: 'VALID', ownerEmail: 'r29sc@example.invalid', reportEmail: 'r29sc@example.invalid' }
   ],
   lotteryStates: [
     { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: 0, numberingDirection: 'ASC', isActive: true },
@@ -332,7 +362,13 @@ fs.writeFileSync(path.join(dataDir, 'admin_state.json'), JSON.stringify({
     { id: 'u3', storeId: 'store_sc_lock', username: 'scowner', email: 'scowner@example.invalid', normalizedEmail: 'scowner@example.invalid', passwordHash: makeTestHash(scPw), fullName: 'SC Owner', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true },
     { id: 'u3c', storeId: 'store_sc_lock', username: 'sccash', email: 'sccash@example.invalid', normalizedEmail: 'sccash@example.invalid', passwordHash: makeTestHash(gaCashPw), fullName: 'SC Cashier', role: 'CASHIER', accountStatus: 'APPROVED', isActive: true },
     { id: 'u4', storeId: 'store_ga_pend', username: 'gapend', email: 'gapend@example.invalid', normalizedEmail: 'gapend@example.invalid', passwordHash: makeTestHash(gaPw), fullName: 'GA Pend', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true },
-    { id: 'u5', storeId: 'store_ga_mail', username: 'gamail', email: 'gamail@example.invalid', normalizedEmail: 'gamail@example.invalid', passwordHash: makeTestHash(gaPw), fullName: 'GA Mail', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true }
+    { id: 'u5', storeId: 'store_ga_mail', username: 'gamail', email: 'gamail@example.invalid', normalizedEmail: 'gamail@example.invalid', passwordHash: makeTestHash(gaPw), fullName: 'GA Mail', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true },
+    { id: 'u6', storeId: 'store_amigo_23dec', username: 'amigo23', email: 'amigo23@example.invalid', normalizedEmail: 'amigo23@example.invalid', passwordHash: makeTestHash(gaPw), fullName: 'Amigo Owner', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true, tourSeen: true },
+    { id: 'u6s', storeId: 'store_anish_23dec', username: 'anish23', email: 'anish23@example.invalid', normalizedEmail: 'anish23@example.invalid', passwordHash: makeTestHash(scPw), fullName: 'Anish Owner', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true, tourSeen: true },
+    { id: 'u7', storeId: 'store_ga_re23', username: 'gare23', email: 'gare23@example.invalid', normalizedEmail: 'gare23@example.invalid', passwordHash: makeTestHash(gaPw), fullName: 'GA ReActive', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true, tourSeen: true },
+    { id: 'u8', storeId: 'store_sc_re23', username: 'scre23', email: 'scre23@example.invalid', normalizedEmail: 'scre23@example.invalid', passwordHash: makeTestHash(scPw), fullName: 'SC ReActive', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true, tourSeen: true },
+    { id: 'u9', storeId: 'store_r29_ga', username: 'r29ga', email: 'r29ga@example.invalid', normalizedEmail: 'r29ga@example.invalid', passwordHash: makeTestHash(gaPw), fullName: 'GA R29', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true, tourSeen: true },
+    { id: 'u10', storeId: 'store_r29_sc', username: 'r29sc', email: 'r29sc@example.invalid', normalizedEmail: 'r29sc@example.invalid', passwordHash: makeTestHash(scPw), fullName: 'SC R29', role: 'STORE_OWNER', accountStatus: 'APPROVED', isActive: true, tourSeen: true }
   ],
   storeSessions: [], catalog: [], ticketRequests: [], approvedTickets: [], allocations: [], applications: [], feedback: [], auditLogs: []
 }, null, 2));
@@ -374,6 +410,159 @@ fs.writeFileSync(path.join(dataDir, 'pos_state_store_ga_pend.json'), JSON.string
   shiftStatus: 'IN_PROGRESS', shiftNumber: 1, shiftId: 'sh_gap_1', shiftStartedAt: nowIso,
   slots: makeSlots(65), inStockInventory: [], soldOutThisShift: [], partialTakeOuts: [],
   shiftHistory: [], dayReports: [], dayReportCorrections: [], customGames: [], auditTrail: [], integrityOverrides: [], serverRevision: 1, lastSavedAt: nowIso
+}, null, 2));
+
+const anishBase = JSON.parse(fs.readFileSync(path.join(ROOT, 'server_data', 'pos_state_store_anish.json'), 'utf8'));
+fs.writeFileSync(path.join(dataDir, 'pos_state_store_anish_23dec.json'), JSON.stringify({
+  ...anishBase,
+  storeId: 'store_anish_23dec',
+  storeName: 'ANISH STORE (Copy)',
+  lotteryJurisdiction: 'SC',
+  lotteryState: 'SC',
+  settingsReportEmails: ['anish23@example.invalid']
+}, null, 2));
+
+// Build realistic Amigo copy from read-only server_data/pos_state_store_amigo.json with 13 historical SOLD_OUT boxes (Dec 14 & Dec 20)
+const amigoBase = JSON.parse(fs.readFileSync(path.join(ROOT, 'server_data', 'pos_state_store_amigo.json'), 'utf8'));
+const amigo23BoxDefs = [
+  { box: 7, gameId: 'g107', prefix: '1418', name: '10X MONEY', price: 2, packSize: 150, pack: '0707001', start: 2, close: 7, soldDate: '2026-12-20' },
+  { box: 16, gameId: 'g109', prefix: '1898', name: 'CROSS WORD', price: 3, packSize: 100, pack: '0716002', start: 5, close: 10, soldDate: '2026-12-20' },
+  { box: 3, gameId: 'g101', prefix: '1417', name: '5X MONEY', price: 1, packSize: 300, pack: '0703003', start: 10, close: 20, soldDate: '2026-12-20' },
+  { box: 15, gameId: 'g103', prefix: '1322', name: 'LOTERIA', price: 2, packSize: 150, pack: '0715004', start: 4, close: 9, soldDate: '2026-12-20' },
+  { box: 22, gameId: 'g104', prefix: '1891', name: 'HIT 100', price: 2, packSize: 150, pack: '0722005', start: 1, close: 6, soldDate: '2026-12-20' },
+  { box: 23, gameId: 'g105', prefix: '1853', name: 'SPICY HOT CASH', price: 2, packSize: 150, pack: '0723006', start: 3, close: 8, soldDate: '2026-12-20' },
+  { box: 27, gameId: 'g111', prefix: '1899', name: 'LUCKY 7S', price: 5, packSize: 60, pack: '0727007', start: 2, close: 5, soldDate: '2026-12-20' },
+  { box: 34, gameId: 'g115', prefix: '1422', name: '50X MONEY', price: 10, packSize: 30, pack: '0734008', start: 1, close: 4, soldDate: '2026-12-20' },
+  { box: 36, gameId: 'g1650', prefix: '1650', name: 'RUBY RED TREASURES', price: 10, packSize: 30, pack: '0736009', start: 0, close: 3, soldDate: '2026-12-20' },
+  { box: 38, gameId: 'g1770', prefix: '1770', name: '500X THE MONEY', price: 50, packSize: 20, pack: '0738010', start: 1, close: 2, soldDate: '2026-12-20' },
+  { box: 39, gameId: 'g1812', prefix: '1812', name: '$3,000 FESTIVE FRENZY', price: 30, packSize: 10, pack: '0739011', start: 2, close: 4, soldDate: '2026-12-20' },
+  { box: 40, gameId: 'g1917', prefix: '1917', name: '50X MERRY MONEY', price: 20, packSize: 15, pack: '0740012', start: 1, close: 3, soldDate: '2026-12-20' },
+  { box: 68, gameId: 'g118', prefix: '1423', name: 'Cash 500000 $', price: 20, packSize: 15, pack: '0768013', start: 1, close: 3, soldDate: '2026-12-14' }
+];
+const amigo23Slots = makeSlots(70);
+const dec20SoldOuts = [];
+const dec14SoldOuts = [];
+for (const d of amigo23BoxDefs) {
+  amigo23Slots[d.box - 1] = makeSlot(d.box, {
+    status: 'ACTIVE', jurisdiction: 'GA', gameId: d.gameId, barcodePrefix: d.prefix,
+    gameName: d.name, price: d.price, packSize: d.packSize, packNumber: d.pack, basePackNumber: d.pack,
+    startTicket: d.start, currentTicket: d.start, activatedAtIso: nowIso
+  });
+  const soRec = makeSlot(d.box, {
+    status: 'SOLD_OUT', isSoldOut: true, jurisdiction: 'GA', gameId: d.gameId, barcodePrefix: d.prefix,
+    gameName: d.name, price: d.price, packSize: d.packSize, packNumber: d.pack, basePackNumber: d.pack,
+    startTicket: 0, closeTicket: d.packSize, ticketsSold: d.packSize
+  });
+  if (d.soldDate === '2026-12-14') dec14SoldOuts.push(soRec);
+  else dec20SoldOuts.push(soRec);
+}
+const sumSoldTotals = (rows) => rows.reduce((acc, r) => {
+  const t = Number(r.ticketsSold || 0);
+  acc.t += t;
+  acc.r += t * Number(r.price || 0);
+  return acc;
+}, { t: 0, r: 0 });
+const dec20Totals = sumSoldTotals(dec20SoldOuts);
+const dec14Totals = sumSoldTotals(dec14SoldOuts);
+const amigo23HistBase = Array.isArray(amigoBase.shiftHistory) ? JSON.parse(JSON.stringify(amigoBase.shiftHistory)) : [];
+const amigo23History = [
+  {
+    id: 'sh_amigo_dec20', shiftId: 'sh_amigo_dec20', shiftNumber: 20, shiftDate: '2026-12-20',
+    startedAt: '2026-12-20T10:00:00.000Z', endedAt: '2026-12-20T21:00:00.000Z',
+    totalTicketsSold: dec20Totals.t, totalSalesRevenue: dec20Totals.r,
+    slotsSnapshot: [], soldOutSnapshot: dec20SoldOuts, jurisdiction: 'GA'
+  },
+  {
+    id: 'sh_amigo_dec14', shiftId: 'sh_amigo_dec14', shiftNumber: 14, shiftDate: '2026-12-14',
+    startedAt: '2026-12-14T10:00:00.000Z', endedAt: '2026-12-14T21:00:00.000Z',
+    totalTicketsSold: dec14Totals.t, totalSalesRevenue: dec14Totals.r,
+    slotsSnapshot: [], soldOutSnapshot: dec14SoldOuts, jurisdiction: 'GA'
+  },
+  ...amigo23HistBase
+];
+const amigo23OriginalSoldSnapshot = JSON.stringify({ dec20SoldOuts, dec14SoldOuts, prevCount: amigo23History.length });
+fs.writeFileSync(path.join(dataDir, 'pos_state_store_amigo_23dec.json'), JSON.stringify({
+  ...amigoBase,
+  storeId: 'store_amigo_23dec', storeName: 'AMIGO FOOD MART (Copy)',
+  lotteryJurisdiction: 'GA', lotteryState: 'GA',
+  totalBoxes: 70, settingsTotalBoxes: 70,
+  settingsReportEmails: ['amigo23@example.invalid'],
+  shiftStatus: 'IN_PROGRESS', shiftNumber: 21, shiftId: 'sh_amigo_dec23', shiftStartedAt: nowIso,
+  slots: amigo23Slots, soldOutThisShift: [], partialTakeOuts: [],
+  shiftHistory: amigo23History,
+  auditTrail: [], integrityOverrides: [], serverRevision: 1, lastSavedAt: nowIso
+}, null, 2));
+
+fs.writeFileSync(path.join(dataDir, 'pos_state_store_ga_re23.json'), JSON.stringify({
+  storeId: 'store_ga_re23', storeName: 'GA ReActive Store', lotteryJurisdiction: 'GA', lotteryState: 'GA',
+  totalBoxes: 65, settingsTotalBoxes: 65, settingsReportEmails: ['gare23@example.invalid'],
+  shiftStatus: 'IN_PROGRESS', shiftNumber: 1, shiftId: 'sh_ga_re23_1', shiftStartedAt: nowIso,
+  slots: makeSlots(65, {
+    1: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g101', barcodePrefix: '1417', gameName: '5X MONEY', price: 1, packSize: 300, packNumber: '0811101', basePackNumber: '0811101', startTicket: 0, currentTicket: 4, ticketsSold: 4, activatedAtIso: nowIso },
+    2: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g1650', barcodePrefix: '1650', gameName: 'RUBY RED TREASURES', price: 10, packSize: 30, packNumber: '0811202', basePackNumber: '0811202', startTicket: 0, currentTicket: 0, ticketsSold: 0, activatedAtIso: nowIso }
+  }),
+  inStockInventory: [], soldOutThisShift: [], partialTakeOuts: [],
+  shiftHistory: [], dayReports: [], dayReportCorrections: [], customGames: [], auditTrail: [], integrityOverrides: [], serverRevision: 1, lastSavedAt: nowIso
+}, null, 2));
+
+const scChk1 = computeScCheckDigit('048601');
+const scChk2 = computeScCheckDigit('048602');
+fs.writeFileSync(path.join(dataDir, 'pos_state_store_sc_re23.json'), JSON.stringify({
+  storeId: 'store_sc_re23', storeName: 'SC ReActive Store', lotteryJurisdiction: 'SC', lotteryState: 'SC',
+  totalBoxes: 65, settingsTotalBoxes: 65, settingsReportEmails: ['scre23@example.invalid'],
+  shiftStatus: 'IN_PROGRESS', shiftNumber: 1, shiftId: 'sh_sc_re23_1', shiftStartedAt: nowIso,
+  slots: makeSlots(65, {
+    1: { status: 'ACTIVE', jurisdiction: 'SC', gameId: 'sc1703', barcodePrefix: '1703', gameName: 'Mighty Jumbo Bucks', price: 10, packSize: 30, packNumber: '048601', basePackNumber: '048601', checkDigit: scChk1, scCheckDigitVerified: true, startTicket: 0, currentTicket: 4, ticketsSold: 4, activatedAtIso: nowIso },
+    2: { status: 'ACTIVE', jurisdiction: 'SC', gameId: 'sc1703', barcodePrefix: '1703', gameName: 'Mighty Jumbo Bucks', price: 10, packSize: 30, packNumber: '048602', basePackNumber: '048602', checkDigit: scChk2, scCheckDigitVerified: true, startTicket: 0, currentTicket: 0, ticketsSold: 0, activatedAtIso: nowIso }
+  }),
+  inStockInventory: [], soldOutThisShift: [], partialTakeOuts: [],
+  shiftHistory: [], dayReports: [], dayReportCorrections: [], customGames: [], auditTrail: [], integrityOverrides: [], serverRevision: 1, lastSavedAt: nowIso
+}, null, 2));
+
+const r29GaSlots = makeSlots(15, {
+  1: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g101', barcodePrefix: '1417', gameName: '5X MONEY', price: 1, packSize: 300, packNumber: '0011011', basePackNumber: '0011011', startTicket: 0, currentTicket: 11, ticketsSold: 11, activatedAtIso: nowIso },
+  2: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g104', barcodePrefix: '1891', gameName: 'HIT 100', price: 2, packSize: 150, packNumber: '0022024', basePackNumber: '0022024', startTicket: 0, currentTicket: 5, ticketsSold: 5, activatedAtIso: nowIso },
+  3: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g109', barcodePrefix: '1898', gameName: 'CROSS WORD', price: 3, packSize: 100, packNumber: '0033037', basePackNumber: '0033037', startTicket: 0, currentTicket: 4, ticketsSold: 4, activatedAtIso: nowIso },
+  4: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g111', barcodePrefix: '1899', gameName: 'LUCKY 7S', price: 5, packSize: 60, packNumber: '0044042', basePackNumber: '0044042', startTicket: 0, currentTicket: 3, ticketsSold: 3, activatedAtIso: nowIso },
+  5: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g115', barcodePrefix: '1422', gameName: '50X MONEY', price: 10, packSize: 30, packNumber: '0055055', basePackNumber: '0055055', startTicket: 0, currentTicket: 2, ticketsSold: 2, activatedAtIso: nowIso },
+  6: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g118', barcodePrefix: '1423', gameName: '100X MONEY', price: 20, packSize: 15, packNumber: '0066068', basePackNumber: '0066068', startTicket: 0, currentTicket: 1, ticketsSold: 1, activatedAtIso: nowIso },
+  7: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g121', barcodePrefix: '1881', gameName: 'GRANT 50', price: 30, packSize: 10, packNumber: '0077071', basePackNumber: '0077071', startTicket: 0, currentTicket: 0, ticketsSold: 0, activatedAtIso: nowIso },
+  8: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g124', barcodePrefix: '1890', gameName: 'CASH 500000 $', price: 50, packSize: 18, packNumber: '0088084', basePackNumber: '0088084', startTicket: 0, currentTicket: 1, ticketsSold: 1, activatedAtIso: nowIso },
+  9: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g1908', barcodePrefix: '1908', gameName: 'BULLDOG BUCKS', price: 5, packSize: 60, packNumber: '0099097', basePackNumber: '0099097', startTicket: 0, currentTicket: 0, ticketsSold: 0, activatedAtIso: nowIso },
+  10: { status: 'ACTIVE', jurisdiction: 'GA', gameId: 'g1910', barcodePrefix: '1910', gameName: 'JUMBO BREW BUCKS', price: 2, packSize: 150, packNumber: '0016625', basePackNumber: '0016625', startTicket: 0, currentTicket: 10, ticketsSold: 10, activatedAtIso: nowIso },
+  11: { status: 'SOLD_OUT', isSoldOut: true, jurisdiction: 'GA', gameId: 'g1910', barcodePrefix: '1910', gameName: 'JUMBO BREW BUCKS', price: 2, packSize: 150, packNumber: '0016624', basePackNumber: '0016624', startTicket: 11, currentTicket: 150, ticketsSold: 139, activatedAtIso: nowIso }
+});
+fs.writeFileSync(path.join(dataDir, 'pos_state_store_r29_ga.json'), JSON.stringify({
+  storeId: 'store_r29_ga', storeName: 'GA Rule29 OptionB Store', lotteryJurisdiction: 'GA', lotteryState: 'GA',
+  totalBoxes: 15, settingsTotalBoxes: 15, settingsReportEmails: ['r29ga@example.invalid'],
+  shiftStatus: 'IN_PROGRESS', shiftNumber: 1, shiftId: 'sh_r29_ga_1', shiftStartedAt: nowIso,
+  slots: r29GaSlots,
+  soldOutThisShift: [{ boxNumber: 11, gameId: 'g1910', gameName: 'JUMBO BREW BUCKS', barcodePrefix: '1910', price: 2, packSize: 150, packNumber: '0016624', basePackNumber: '0016624', jurisdiction: 'GA', startTicket: 11, closeTicket: 150, ticketsSold: 139, salesAmount: 278, isSoldOut: true, soldAt: '11:00 AM' }],
+  inStockInventory: [], partialTakeOuts: [], shiftHistory: [], dayReports: [], dayReportCorrections: [], customGames: [], auditTrail: [], integrityOverrides: [], serverRevision: 1, lastSavedAt: nowIso
+}, null, 2));
+
+const makeR29ScSlot = (boxNumber, gameId, pre, nm, pr, sz, pk, cur) => {
+  const chk = computeScCheckDigit(pk);
+  return { status: 'ACTIVE', jurisdiction: 'SC', gameId, barcodePrefix: pre, gameName: nm, price: pr, packSize: sz, packNumber: pk, basePackNumber: pk, checkDigit: chk, packCombined: `${pk}-${chk}`, scCheckDigitVerified: true, startTicket: 0, currentTicket: cur, ticketsSold: cur, activatedAtIso: nowIso };
+};
+const r29ScSlots = makeSlots(15, {
+  1: makeR29ScSlot(1, 'sc1646', '1646', 'Money Roll', 1, 300, '020101', 9),
+  2: makeR29ScSlot(2, 'sc1665', '1665', 'Double Play', 2, 150, '020102', 6),
+  3: makeR29ScSlot(3, 'sc1676', '1676', 'Crossword Cash', 3, 100, '020103', 4),
+  4: makeR29ScSlot(4, 'sc1677', '1677', 'Ruby 7s', 5, 60, '020104', 3),
+  5: makeR29ScSlot(5, 'sc1703', '1703', 'Mighty Jumbo Bucks', 10, 30, '020105', 2),
+  6: makeR29ScSlot(6, 'sc1646', '1646', 'Money Roll', 1, 300, '020106', 0),
+  7: makeR29ScSlot(7, 'sc1703', '1703', 'Mighty Jumbo Bucks', 10, 30, '048373', 4),
+  8: makeR29ScSlot(8, 'sc1703', '1703', 'Mighty Jumbo Bucks', 10, 30, '020108', 1),
+  9: makeR29ScSlot(9, 'sc1713', '1713', 'Carolina Riches', 20, 15, '020109', 1),
+  10: makeR29ScSlot(10, 'sc1703', '1703', 'Mighty Jumbo Bucks', 10, 30, '048371', 1)
+});
+fs.writeFileSync(path.join(dataDir, 'pos_state_store_r29_sc.json'), JSON.stringify({
+  storeId: 'store_r29_sc', storeName: 'SC Rule29 OptionB Store', lotteryJurisdiction: 'SC', lotteryState: 'SC',
+  totalBoxes: 15, settingsTotalBoxes: 15, settingsReportEmails: ['r29sc@example.invalid'],
+  shiftStatus: 'IN_PROGRESS', shiftNumber: 1, shiftId: 'sh_r29_sc_1', shiftStartedAt: nowIso,
+  slots: r29ScSlots,
+  soldOutThisShift: [], inStockInventory: [], partialTakeOuts: [], shiftHistory: [], dayReports: [], dayReportCorrections: [], customGames: [], auditTrail: [], integrityOverrides: [], serverRevision: 1, lastSavedAt: nowIso
 }, null, 2));
 
 await new Promise(res => brevoSrv.listen(0, '127.0.0.1', res));
@@ -491,16 +680,28 @@ try {
     assert.notEqual(closeR.status, 403, `save-shift-report must not be blocked with 403 when Retailer Auth is PENDING (got ${closeR.status})`);
   });
 
-  await test('Rule 13 & 17: Cashier gets 403 on report correction; blank integrity override reason gets 400 REASON_REQUIRED; STALE_SHIFT rejected', async () => {
+  await test('Rule 13 & 17: Cashier gets 400 on blank-reason correction, 200 on valid correction; STALE_SHIFT rejected', async () => {
+    const curGaState = (await (await fetch(`${baseUrl}/api/load-pos-state?storeId=store_ga_lock`, {
+      headers: { Authorization: `Bearer ${gaTok}`, 'x-store-id': 'store_ga_lock' }
+    })).json()).state;
+    const blankCashCorr = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_ga_lock`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gaCashTok}`, 'x-store-id': 'store_ga_lock' },
+      body: JSON.stringify({
+        storeId: 'store_ga_lock', deviceId: 'd_cash',
+        state: { ...curGaState, dayReportCorrections: [{ id: 'c_blank', date: '2026-12-19', boxNumber: 9, packNumber: '0999999', reason: '   ', newOpen: 0, newClose: 5, newSold: 5, newAmount: 50 }] }
+      })
+    });
+    assert.equal(blankCashCorr.status, 400);
+    assert.equal((await blankCashCorr.json()).code, 'REASON_REQUIRED');
+
     const corrCash = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_ga_lock`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gaCashTok}`, 'x-store-id': 'store_ga_lock' },
       body: JSON.stringify({
         storeId: 'store_ga_lock', deviceId: 'd_cash',
-        state: { ...gaInitialState, dayReportCorrections: [{ id: 'c1', date: '2026-12-19', reason: 'cashier try', deltaSales: 10 }] }
+        state: { ...curGaState, dayReportCorrections: [{ id: 'c1', date: '2026-12-19', boxNumber: 9, packNumber: '0999999', reason: 'cashier verified stub', newOpen: 0, newClose: 5, newSold: 5, newAmount: 50 }] }
       })
     });
-    assert.equal(corrCash.status, 403);
-    assert.equal((await corrCash.json()).code, 'UNAUTHORIZED_ROLE');
+    assert.equal(corrCash.status, 200, 'Cashier correction with written reason must succeed 200');
 
     const staleR = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_ga_lock`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gaTok}`, 'x-store-id': 'store_ga_lock' },
@@ -515,14 +716,15 @@ try {
     };
     const resCashBlank = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_ga_lock`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gaCashTok}`, 'x-store-id': 'store_ga_lock' },
-      body: JSON.stringify({ storeId: 'store_ga_lock', deviceId: 'd_cash', state: { ...badClose, integrityOverrides: [{ id: 'ov_bad', type: 'PACK_REAPPEARED_AFTER_CLOSED', boxNumber: 31, packNumber: '0018902', shiftId: 'sh_ga_dec22', reason: '   ' }] } })
+      body: JSON.stringify({ storeId: 'store_ga_lock', deviceId: 'd_cash', state: { ...badClose, integrityOverrides: [{ id: 'ov_bad', type: 'OPEN_LOWER_THAN_LAST_CLOSE', boxNumber: 31, packNumber: '0018902', shiftId: 'sh_ga_dec22', reason: '   ' }] } })
     });
     assert.equal(resCashBlank.status, 400);
     assert.equal((await resCashBlank.json()).code, 'REASON_REQUIRED');
   });
 
   await test('Rule 15: End Shift sync queues & delivers real email via mock Brevo outbox once (deduped)', async () => {
-    const beforeCount = mockEmails.length;
+    const mailCountForStore = () => mockEmails.filter(m => String(m?.body?.subject || '').includes('GA Mail Store')).length;
+    const beforeCount = mailCountForStore();
     const mailState = {
       storeId: 'store_ga_mail', storeName: 'GA Mail Store', lotteryJurisdiction: 'GA', lotteryState: 'GA',
       shiftStatus: 'SHIFT_ENDED', shiftId: 'sh_mail_1', shiftNumber: 1, shiftStartedAt: nowIso,
@@ -537,14 +739,14 @@ try {
       body: JSON.stringify({ storeId: 'store_ga_mail', deviceId: 'mail_dev_1', state: mailState })
     });
     assert.equal(r1.status, 200, `mail sync failed: ${await r1.clone().text()}`);
-    assert.equal(await waitFor(async () => mockEmails.length >= beforeCount + 2, 6000, 100), true, 'Expected recipient + owner copy mock Brevo emails');
-    const afterFirst = mockEmails.length;
+    assert.equal(await waitFor(async () => mailCountForStore() >= beforeCount + 2, 6000, 100), true, 'Expected recipient + owner copy mock Brevo emails');
+    const afterFirst = mailCountForStore();
     await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_ga_mail`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mailTok}`, 'x-store-id': 'store_ga_mail' },
       body: JSON.stringify({ storeId: 'store_ga_mail', deviceId: 'mail_dev_1', state: { ...mailState, serverRevision: 1 } })
     });
     await sleep(500);
-    assert.equal(mockEmails.length, afterFirst, 'Duplicate shift close must not resend email');
+    assert.equal(mailCountForStore(), afterFirst, 'Duplicate shift close must not resend email');
   });
 
   // ==================== BROWSER E2E: GA STORE ====================
@@ -655,7 +857,7 @@ try {
     await sleep(1100);
   });
 
-  await test('Rule 1 & 2 (GA Amigo 13-box End Shift): all 13 boxes scan cleanly, STALE_SOLDOUT_CONFLICT logged, server syncs 200, totals exact, nightly check emails it; orphan sold-out still opens recovery', async () => {
+  await test('Rule 1 & 2 (GA Amigo 13-box End Shift): all 13 boxes scan cleanly, quiet STALE_SOLDOUT_CONFLICT logged, server syncs 200, totals exact, nightly check stays quiet; orphan sold-out still opens recovery', async () => {
     await gaBrowser.evalJs(`(() => { window.state.shiftStatus = 'SCANNING_END_SHIFT'; window.renderHeaderAndMetrics?.(); window.renderDispenserRack?.(); })()`);
     await sleep(200);
     for (const item of expectedAmigoClose) {
@@ -670,7 +872,7 @@ try {
       assert.equal(st.detOpen, false, `Box ${item.box} must not open details modal`);
       assert.ok(!/ALREADY SOLD OUT/i.test(st.title), `Box ${item.box} must not hit dead-end ALREADY SOLD OUT (got ${st.title})`);
       assert.equal(st.slot.scannedInEndShift, true, `Box ${item.box} must be marked scannedInEndShift=true`);
-      assert.equal(st.slot.ticketsSold, item.sold, `Box ${item.box} ticketsSold must equal ${item.sold}`);
+      assert.equal(st.slot.ticketsSold, item.sold, `Box ${item.box} ticketsSold must equal ${item.sold} (got ${JSON.stringify(st.slot)}, scanTitle=${JSON.stringify(st.title)})`);
     }
 
     // Check STALE_SOLDOUT_CONFLICT logged for all 13 boxes
@@ -700,11 +902,11 @@ try {
     });
     assert.equal(closeRes.status, 200, `End Shift sync for 13 active Amigo boxes must succeed (got ${closeRes.status}: ${await closeRes.clone().text()})`);
 
-    // Verify nightly integrity check surfaces STALE_SOLDOUT_CONFLICT & sends email to mock Brevo
+    // Verify nightly integrity check does NOT warn or email for STALE_SOLDOUT_CONFLICT / sold-out-again packs
     const issues = checkStoreIntegrity('store_ga_lock', 'GA Lock Store', closePayload);
-    assert.equal(issues.filter(i => i.issueType === 'STALE_SOLDOUT_CONFLICT').length, 13);
+    assert.equal(issues.some(i => i.issueType === 'STALE_SOLDOUT_CONFLICT' || i.issueType === 'PACK_REAPPEARED_AFTER_CLOSED'), false);
     const mailBefore = mockEmails.length;
-    const nightRes = await runNightlyIntegrityCheck({
+    await runNightlyIntegrityCheck({
       stores: [{ storeId: 'store_ga_lock', storeName: 'GA Lock Store' }],
       loadPosStateFn: async () => closePayload,
       sendMailFn: async (msg) => {
@@ -714,8 +916,11 @@ try {
       dataDir,
       ownerCopyEmail: 'owner-copy@example.invalid'
     });
-    assert.equal(nightRes.emailSent, true);
-    assert.ok(mockEmails.slice(mailBefore).some(m => /STALE_SOLDOUT_CONFLICT|Integrity/i.test(JSON.stringify(m.body || {}))), 'Expected nightly integrity check email in mock Brevo');
+    assert.equal(
+      mockEmails.slice(mailBefore).some(m => /STALE_SOLDOUT_CONFLICT|PACK_REAPPEARED_AFTER_CLOSED/i.test(JSON.stringify(m.body || {}))),
+      false,
+      'Nightly integrity check must not email STALE_SOLDOUT_CONFLICT or PACK_REAPPEARED_AFTER_CLOSED'
+    );
 
     // Orphan truly sold-out pack scanned during End Shift MUST open recovery modal (never dead-end!)
     await sleep(1100);
@@ -1655,6 +1860,1087 @@ try {
         try { cb.chrome?.kill('SIGKILL'); } catch (_) {}
         await sleep(250);
         try { fs.rmSync(cb.prof, { recursive: true, force: true }); } catch (_) {}
+      }
+    }
+  });
+
+  await test('Owner answer (23 Dec 2026) docs lock: Rule 2 & Rule 9 updated in OWNER_RULES.md; PACK_REAPPEARED_AFTER_CLOSED removed from runtime & nightly check', async () => {
+    const rulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.ok(rulesMd.includes('Owner answer, 23 Dec 2026'), 'OWNER_RULES.md must record Owner answer, 23 Dec 2026');
+    assert.ok(rulesMd.includes('`PACK_REAPPEARED_AFTER_CLOSED` removed everywhere') && rulesMd.includes('**LOCKED**'));
+    const icSrc = fs.readFileSync(path.join(ROOT, 'src', 'server', 'integrityCheck.js'), 'utf8');
+    assert.equal(icSrc.includes('PACK_REAPPEARED_AFTER_CLOSED'), false, 'integrityCheck.js must not emit PACK_REAPPEARED_AFTER_CLOSED');
+  });
+
+  await test('Amigo 13-box copy (Dec 14 & Dec 20 historical SOLD_OUT): End Shift -> Get Report -> Next Shift -> Get Report all succeed with NO popup, exact totals, 0 nightly alerts, history untouched', async () => {
+    const saveShot = async (cdp, name) => {
+      if (!process.env.SCREENSHOTS_DIR) return;
+      fs.mkdirSync(process.env.SCREENSHOTS_DIR, { recursive: true });
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(process.env.SCREENSHOTS_DIR, name), Buffer.from(shot.data, 'base64'));
+    };
+    const br = await openBrowser(`${baseUrl}/signin`);
+    try {
+      await signInBrowser(br, 'amigo23', gaPw, 'store_amigo_23dec');
+      // Shift 21: enter End Shift, scan all 13 active boxes, click Get Report -> confirm
+      await br.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+      await waitFor(() => br.evalJs(`window.state?.shiftStatus === 'SCANNING_END_SHIFT'`), 5000);
+      for (const d of amigo23BoxDefs) {
+        const bc = `${d.prefix}-${d.pack}-${String(d.close).padStart(3, '0')}`;
+        await br.evalJs(`window.processScannedBarcode(${JSON.stringify(bc)})`);
+        await sleep(80);
+      }
+      await sleep(1100);
+      await br.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+      await sleep(250);
+      const preClose = await br.evalJs(`({
+        jumpOpen: Boolean(document.getElementById('largeJumpConfirmModal')?.open),
+        confOpen: Boolean(document.getElementById('endShiftConfirmModal')?.open)
+      })`);
+      assert.equal(preClose.jumpOpen, false, 'Amigo 13-box Get Report must NOT open Shift Integrity Check popup');
+      assert.equal(preClose.confOpen, true, 'End Shift confirmation modal must open cleanly');
+      await br.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
+      assert.equal(await waitFor(() => br.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED' && document.getElementById('shiftClosedReportSection')?.style.display !== 'none'`), 15000), true, 'Amigo Shift #21 report must finish without popup');
+
+      const expShift1T = amigo23BoxDefs.reduce((s, d) => s + (d.close - d.start), 0);
+      const expShift1Rev = amigo23BoxDefs.reduce((s, d) => s + (d.close - d.start) * d.price, 0);
+      const rep1 = await br.evalJs(`({
+        jumpOpen: Boolean(document.getElementById('largeJumpConfirmModal')?.open),
+        totals: window.getShiftSalesTotals?.(),
+        subTxt: document.getElementById('repDocSubtotal')?.textContent || '',
+        conflicts: (window.state.auditTrail || []).filter(a => a.action === 'STALE_SOLDOUT_CONFLICT').length
+      })`);
+      assert.equal(rep1.jumpOpen, false);
+      assert.equal(rep1.totals?.totalSold, expShift1T, `Shift 21 tickets must equal ${expShift1T}`);
+      assert.equal(rep1.totals?.totalRevenue, expShift1Rev, `Shift 21 revenue must equal ${expShift1Rev}`);
+      assert.ok(rep1.conflicts >= 13, `Expected >=13 quiet STALE_SOLDOUT_CONFLICT audit entries, got ${rep1.conflicts}`);
+      await saveShot(br, '01-amigo-13box-shift-report-after.png');
+
+      // Nightly check on saved server state must stay completely quiet for these 13 boxes
+      const amTok = await apiLogin('amigo23', gaPw);
+      const srv1 = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=store_amigo_23dec`, { headers: { Authorization: `Bearer ${amTok}`, 'x-store-id': 'store_amigo_23dec' } })).json();
+      assert.equal(checkStoreIntegrity('store_amigo_23dec', 'AMIGO FOOD MART (Copy)', srv1.state).some(i => i.issueType === 'PACK_REAPPEARED_AFTER_CLOSED' || i.issueType === 'STALE_SOLDOUT_CONFLICT'), false);
+
+      // Start Next Shift (#22), scan 1 more ticket per box -> End Shift -> Get Report
+      await br.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+      assert.equal(await waitFor(() => br.evalJs(`window.state?.shiftStatus === 'IN_PROGRESS'`), 8000), true, 'Next Shift #22 must start cleanly');
+      await br.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+      await waitFor(() => br.evalJs(`window.state?.shiftStatus === 'SCANNING_END_SHIFT'`), 5000);
+      const nextStepDefs = amigo23BoxDefs.map(d => ({ ...d, nextClose: d.close + 1 }));
+      for (const d of nextStepDefs) {
+        await br.evalJs(`window.processScannedBarcode(${JSON.stringify(`${d.prefix}-${d.pack}-${String(d.nextClose).padStart(3, '0')}`)})`);
+        await sleep(80);
+      }
+      await sleep(1100);
+      await br.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+      await sleep(250);
+      assert.equal(await br.evalJs(`Boolean(document.getElementById('largeJumpConfirmModal')?.open)`), false, 'Next shift must NOT open Shift Integrity Check popup');
+      assert.equal(await br.evalJs(`Boolean(document.getElementById('endShiftConfirmModal')?.open)`), true);
+      await br.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
+      assert.equal(await waitFor(() => br.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED' && document.getElementById('shiftClosedReportSection')?.style.display !== 'none'`), 15000), true, 'Next Shift #22 report must succeed');
+      const expShift2Rev = nextStepDefs.reduce((s, d) => s + d.price, 0);
+      const rep2 = await br.evalJs(`window.getShiftSalesTotals?.()`);
+      assert.equal(rep2.totalSold, 13);
+      assert.equal(rep2.totalRevenue, expShift2Rev);
+
+      // Click Start Shift to archive Shift #22 cleanly to server & wait until synced to disk before verifying history
+      await br.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+      assert.equal(await waitFor(() => br.evalJs(`window.state?.shiftStatus === 'IN_PROGRESS' && (window.state.shiftHistory || []).length === ${JSON.parse(amigo23OriginalSoldSnapshot).prevCount + 2}`), 8000), true);
+      await waitFor(async () => {
+        const s = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=store_amigo_23dec`, { headers: { Authorization: `Bearer ${amTok}`, 'x-store-id': 'store_amigo_23dec' } })).json();
+        return (s?.state?.shiftHistory || []).length === JSON.parse(amigo23OriginalSoldSnapshot).prevCount + 2;
+      }, 10000);
+
+      // Verify old Dec 14 & Dec 20 SOLD_OUT history records on disk were NOT deleted, voided, or modified
+      const diskAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'pos_state_store_amigo_23dec.json'), 'utf8'));
+      const shDec20 = diskAfter.shiftHistory.find(h => h.shiftId === 'sh_amigo_dec20');
+      const shDec14 = diskAfter.shiftHistory.find(h => h.shiftId === 'sh_amigo_dec14');
+      assert.deepEqual(shDec20?.soldOutSnapshot, dec20SoldOuts, 'Dec 20 SOLD_OUT history records must stay untouched');
+      assert.deepEqual(shDec14?.soldOutSnapshot, dec14SoldOuts, 'Dec 14 SOLD_OUT history records must stay untouched');
+      assert.equal(diskAfter.shiftHistory.length, JSON.parse(amigo23OriginalSoldSnapshot).prevCount + 2, '2 new shifts appended cleanly with zero historical removals');
+    } finally {
+      try { br.ws?.close(); } catch (_) {}
+      try { br.chrome?.kill('SIGKILL'); } catch (_) {}
+      await sleep(200);
+      try { fs.rmSync(br.prof, { recursive: true, force: true }); } catch (_) {}
+    }
+  });
+
+  await test('GA & SC: Sold-Out -> Rule 1 still asks recovery -> Active Again (Same Shift & Next Shift) -> Counted accurately with NO popup; Open < Last Close STILL blocked', async () => {
+    const saveShot = async (cdp, name) => {
+      if (!process.env.SCREENSHOTS_DIR) return;
+      fs.mkdirSync(process.env.SCREENSHOTS_DIR, { recursive: true });
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(process.env.SCREENSHOTS_DIR, name), Buffer.from(shot.data, 'base64'));
+    };
+    const cases = [
+      {
+        jur: 'GA', user: 'gare23', pw: gaPw, sid: 'store_ga_re23',
+        b1: { pack: '0811101', prefix: '1417', price: 1, packSize: 300, makeBar: (t) => `1417-0811101-${String(t).padStart(3, '0')}` },
+        b2: { pack: '0811202', prefix: '1650', price: 10, packSize: 30, makeBar: (t) => `1650-0811202-${String(t).padStart(3, '0')}` }
+      },
+      {
+        jur: 'SC', user: 'scre23', pw: scPw, sid: 'store_sc_re23',
+        b1: { pack: '048601', prefix: '1703', price: 10, packSize: 30, makeBar: (t) => `1703-048601-${scChk1}-${String(t).padStart(3, '0')}` },
+        b2: { pack: '048602', prefix: '1703', price: 10, packSize: 30, makeBar: (t) => `1703-048602-${scChk2}-${String(t).padStart(3, '0')}` }
+      }
+    ];
+
+    for (const c of cases) {
+      const cb = await openBrowser(`${baseUrl}/signin`);
+      try {
+        await signInBrowser(cb, c.user, c.pw, c.sid);
+
+        // 1) SAME SHIFT: Box 1 sells out, then Rule 1 recovery puts it back active at 004, closes Shift 1 at 010 -> NO popup, 6 tickets counted for Box 1 (+ Box 2 untouched 0)
+        await cb.evalJs(`document.querySelector('.box-card[data-box="1"]')?.click()`);
+        await waitFor(() => cb.evalJs(`Boolean(document.getElementById('boxAdjustModal')?.open)`), 5000);
+        await cb.evalJs(`document.getElementById('btnMarkPackSoldOut')?.click()`);
+        await sleep(250);
+        assert.equal(await cb.evalJs(`window.state.slots.find(s => s.boxNumber === 1)?.status`), 'EMPTY', `${c.jur}: Box 1 emptied after Sold Out`);
+
+        // Mark Box 2 Sold Out too in Shift 1 (000 -> packSize) so it sits in Shift 1 soldOutSnapshot for Next Shift test!
+        await cb.evalJs(`document.querySelector('.box-card[data-box="2"]')?.click()`);
+        await waitFor(() => cb.evalJs(`Boolean(document.getElementById('boxAdjustModal')?.open)`), 5000);
+        await cb.evalJs(`document.getElementById('btnMarkPackSoldOut')?.click()`);
+        await sleep(250);
+
+        // Scan Box 1 pack again in SAME shift -> Rule 1 MUST open #updateSoldOutTicketModal -> confirm -> set position 004 -> assign Box 1
+        await sleep(1100);
+        await cb.evalJs(`window.processScannedBarcode(${JSON.stringify(c.b1.makeBar(4))})`);
+        await sleep(250);
+        assert.equal(await cb.evalJs(`Boolean(document.getElementById('updateSoldOutTicketModal')?.open)`), true, `${c.jur} Rule 1: scanning sold-out pack must open #updateSoldOutTicketModal`);
+        await cb.evalJs(`document.getElementById('btnSoldOutYes')?.click()`);
+        await sleep(200);
+        await cb.evalJs(`(() => {
+          document.getElementById('inputFixTicketPosition').value = '4';
+          document.getElementById('btnConfirmFixTicketPos')?.click();
+        })()`);
+        await sleep(200);
+        await cb.evalJs(`(() => {
+          const bInp = document.getElementById('setBoxNumberInput');
+          bInp.value = '1';
+          bInp.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('btnSetBoxConfirm')?.click();
+        })()`);
+        await sleep(250);
+        await cb.evalJs(`document.getElementById('btnSetBoxSuccessDone')?.click()`);
+        await sleep(200);
+        assert.equal(await cb.evalJs(`window.state.slots.find(s => s.boxNumber === 1)?.status`), 'ACTIVE', `${c.jur}: Box 1 must be ACTIVE after same-shift Rule 1 recovery`);
+
+        // Close Shift 1: Box 1 at 010 (10 - 4 = 6 sold); Box 2 was Sold Out (0 -> packSize = 30 sold)
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SCANNING_END_SHIFT'`), 5000);
+        await sleep(1100);
+        await cb.evalJs(`window.processScannedBarcode(${JSON.stringify(c.b1.makeBar(10))})`);
+        await sleep(200);
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await sleep(250);
+        assert.equal(await cb.evalJs(`Boolean(document.getElementById('largeJumpConfirmModal')?.open)`), false, `${c.jur} same-shift active-again must show NO Shift Integrity Check popup`);
+        assert.equal(await cb.evalJs(`Boolean(document.getElementById('endShiftConfirmModal')?.open)`), true);
+        await cb.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
+        assert.equal(await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED' && document.getElementById('shiftClosedReportSection')?.style.display !== 'none'`), 15000), true);
+        const s1Tot = await cb.evalJs(`window.getShiftSalesTotals?.()`);
+        const expS1T = 6 + c.b2.packSize;
+        const expS1Rev = (6 * c.b1.price) + (c.b2.packSize * c.b2.price);
+        assert.equal(s1Tot.totalSold, expS1T, `${c.jur} Shift 1 total tickets`);
+        assert.equal(s1Tot.totalRevenue, expS1Rev, `${c.jur} Shift 1 total revenue`);
+        if (c.jur === 'GA') await saveShot(cb, '02-ga-soldout-active-again-after.png');
+
+        // 2) NEXT SHIFT: Start Shift 2, scan Box 2 pack (which is SOLD_OUT in Shift 1 history!), Rule 1 opens recovery, restore to Box 2 at 005, close at 015 -> NO popup, 10 tickets counted!
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        assert.equal(await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'IN_PROGRESS' && window.state?.shiftNumber === 2`), 8000), true);
+
+        await sleep(1100);
+        await cb.evalJs(`window.processScannedBarcode(${JSON.stringify(c.b2.makeBar(5))})`);
+        await sleep(250);
+        assert.equal(await cb.evalJs(`Boolean(document.getElementById('updateSoldOutTicketModal')?.open)`), true, `${c.jur} Shift 2 Rule 1: scanning prior-shift sold-out pack must open #updateSoldOutTicketModal`);
+        await cb.evalJs(`document.getElementById('btnSoldOutYes')?.click()`);
+        await sleep(200);
+        await cb.evalJs(`(() => {
+          document.getElementById('inputFixTicketPosition').value = '5';
+          document.getElementById('btnConfirmFixTicketPos')?.click();
+        })()`);
+        await sleep(200);
+        await cb.evalJs(`(() => {
+          const bInp = document.getElementById('setBoxNumberInput');
+          bInp.value = '2';
+          bInp.dispatchEvent(new Event('input', { bubbles: true }));
+          document.getElementById('btnSetBoxConfirm')?.click();
+        })()`);
+        await sleep(250);
+        await cb.evalJs(`document.getElementById('btnSetBoxSuccessDone')?.click()`);
+        await sleep(200);
+        assert.equal(await cb.evalJs(`window.state.slots.find(s => s.boxNumber === 2)?.status`), 'ACTIVE', `${c.jur}: Box 2 must be ACTIVE after Shift 2 Rule 1 recovery`);
+
+        // Close Shift 2: Box 1 stays at 010 (0 sold), Box 2 moves 005 -> 015 (10 sold = 10 * price)
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SCANNING_END_SHIFT'`), 5000);
+        await sleep(1100);
+        await cb.evalJs(`window.processScannedBarcode(${JSON.stringify(c.b1.makeBar(10))})`);
+        await sleep(150);
+        await cb.evalJs(`window.processScannedBarcode(${JSON.stringify(c.b2.makeBar(15))})`);
+        await sleep(200);
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await sleep(250);
+        assert.equal(await cb.evalJs(`Boolean(document.getElementById('largeJumpConfirmModal')?.open)`), false, `${c.jur} Shift 2 next-shift active-again must show NO popup`);
+        await cb.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
+        assert.equal(await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED' && document.getElementById('shiftClosedReportSection')?.style.display !== 'none'`), 15000), true);
+        const s2Tot = await cb.evalJs(`window.getShiftSalesTotals?.()`);
+        assert.equal(s2Tot.totalSold, 10, `${c.jur} Shift 2 next-shift recovered pack must count 10 sold`);
+        assert.equal(s2Tot.totalRevenue, 10 * c.b2.price);
+
+        // Shift 3: Sell out Box 2 completely (015 -> 030 = 15 tickets) and close Box 1 unchanged -> NO popup, 15 sold counted, nightly clean, Shift 1 old SOLD_OUT record untouched
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        assert.equal(await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'IN_PROGRESS' && window.state?.shiftNumber === 3`), 8000), true);
+
+        await cb.evalJs(`document.querySelector('.box-card[data-box="2"]')?.click()`);
+        await waitFor(() => cb.evalJs(`Boolean(document.getElementById('boxAdjustModal')?.open)`), 5000);
+        await cb.evalJs(`document.getElementById('btnMarkPackSoldOut')?.click()`);
+        await sleep(250);
+
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SCANNING_END_SHIFT'`), 5000);
+        await sleep(1100);
+        await cb.evalJs(`window.processScannedBarcode(${JSON.stringify(c.b1.makeBar(10))})`);
+        await sleep(200);
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await sleep(250);
+        assert.equal(await cb.evalJs(`Boolean(document.getElementById('largeJumpConfirmModal')?.open)`), false, `${c.jur} Shift 3 sellout after recovery must show NO popup`);
+        await cb.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
+        assert.equal(await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED' && document.getElementById('shiftClosedReportSection')?.style.display !== 'none'`), 15000), true);
+        const s3Tot = await cb.evalJs(`window.getShiftSalesTotals?.()`);
+        assert.equal(s3Tot.totalSold, 15);
+        assert.equal(s3Tot.totalRevenue, 15 * c.b2.price);
+
+        // Start Shift 4 so Shift 3 also archives cleanly into server history before verifying history + nightly check
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        assert.equal(await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'IN_PROGRESS' && window.state?.shiftNumber === 4`), 8000), true);
+
+        const tok = await apiLogin(c.user, c.pw);
+        await waitFor(async () => {
+          const s = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=${c.sid}`, { headers: { Authorization: `Bearer ${tok}`, 'x-store-id': c.sid } })).json();
+          return Number(s?.state?.shiftNumber) === 4 && (s?.state?.shiftHistory || []).length >= 3;
+        }, 10000);
+        const srvAfter = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=${c.sid}`, { headers: { Authorization: `Bearer ${tok}`, 'x-store-id': c.sid } })).json();
+        const oldS1 = (srvAfter.state.shiftHistory || []).find(h => Number(h.shiftNumber) === 1);
+        assert.ok(oldS1 && oldS1.soldOutSnapshot.some(so => so.packNumber === c.b2.pack && so.isSoldOut === true), `${c.jur}: Shift 1 SOLD_OUT record must stay untouched in history`);
+        const cleanIssues = checkStoreIntegrity(c.sid, c.jur, srvAfter.state);
+        assert.deepEqual(cleanIssues, [], `${c.jur}: nightly integrity check must report 0 issues after sold-out->active-again->sold-out flow (got ${JSON.stringify(cleanIssues)})`);
+        const nClean = await runNightlyIntegrityCheck({
+          stores: [{ storeId: c.sid, storeName: `${c.jur} ReActive Store` }],
+          loadPosStateFn: async () => srvAfter.state,
+          sendMailFn: async () => ({ ok: true, messageId: 'unexpected' }),
+          dataDir,
+          ownerCopyEmail: 'owner-copy@example.invalid'
+        });
+        assert.equal(nClean.emailSent, false, `${c.jur}: nightly integrity email must stay quiet`);
+
+        // 3) OPEN LOWER THAN LAST CLOSE MUST STILL BLOCK (popup + 409 on /api/sync-pos-state + 409 on /api/save-shift-report + nightly issue)
+        await cb.evalJs(`(() => {
+          const b1 = window.state.slots.find(s => s.boxNumber === 1);
+          b1.startTicket = 2; // closed at 010 in Shift 3 -> lower open!
+          b1.currentTicket = 12;
+          b1.ticketsSold = 10;
+          b1.scannedInEndShift = true;
+          window.state.shiftStatus = 'SCANNING_END_SHIFT';
+          window.renderHeaderAndMetrics?.();
+          window.renderDispenserRack?.();
+        })()`);
+        await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await sleep(250);
+        const lowPop = await cb.evalJs(`({
+          open: Boolean(document.getElementById('largeJumpConfirmModal')?.open),
+          hdr: document.querySelector('#largeJumpConfirmModal div > span')?.textContent || '',
+          msg: document.getElementById('largeJumpConfirmMsg')?.textContent || ''
+        })`);
+        assert.equal(lowPop.open, true, `${c.jur}: Open lower than last close MUST still open Shift Integrity Check popup`);
+        assert.match(lowPop.hdr, /Shift Integrity Check/i);
+        assert.match(lowPop.msg, /opens at 002, last closed at 010/i);
+        if (c.jur === 'GA') await saveShot(cb, '03-open-lower-still-blocked-after.png');
+
+        const badSnap = await cb.evalJs(`window.state`);
+        const curSrv = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=${c.sid}`, { headers: { Authorization: `Bearer ${tok}`, 'x-store-id': c.sid } })).json();
+        const r409Sync = await fetch(`${baseUrl}/api/sync-pos-state?storeId=${c.sid}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}`, 'x-store-id': c.sid },
+          body: JSON.stringify({ storeId: c.sid, deviceId: 'test_low', state: { ...badSnap, serverRevision: curSrv.state.serverRevision, shiftStatus: 'SHIFT_ENDED' } })
+        });
+        assert.equal(r409Sync.status, 409, `${c.jur}: /api/sync-pos-state must still return 409 for open lower than last close`);
+        const r409Save = await fetch(`${baseUrl}/api/save-shift-report?storeId=${c.sid}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}`, 'x-store-id': c.sid },
+          body: JSON.stringify({ storeId: c.sid, shiftId: badSnap.shiftId, shiftNumber: 4, startedAt: badSnap.shiftStartedAt, endedAt: new Date().toISOString(), lotteryJurisdiction: c.jur, slotsSnapshot: badSnap.slots, soldOutSnapshot: [] })
+        });
+        assert.equal(r409Save.status, 409, `${c.jur}: /api/save-shift-report must still return 409 for open lower than last close`);
+        assert.ok(checkStoreIntegrity(c.sid, c.jur, badSnap).some(i => i.issueType === 'OPEN_LOWER_THAN_PREV_CLOSE'));
+      } finally {
+        try { cb.ws?.close(); } catch (_) {}
+        try { cb.chrome?.kill('SIGKILL'); } catch (_) {}
+        await sleep(200);
+        try { fs.rmSync(cb.prof, { recursive: true, force: true }); } catch (_) {}
+      }
+    }
+  });
+
+  await test('Rule 13 Parity (GA & SC cashier browsers): Cashier has Owner report correction, email status & retry parity (sidebar role, tour & Clear Box PIN untouched)', async () => {
+    const chkSc = computeScCheckDigit('012345');
+    for (const cfg of [
+      { jur: 'GA', user: 'gacash', sid: 'store_ga_lock', rbSample: '1417-0123456-004' },
+      { jur: 'SC', user: 'sccash', sid: 'store_sc_lock', rbSample: `1703-012345-${chkSc}-004 (025)` }
+    ]) {
+      const cb = await openBrowser(`${baseUrl}/signin`);
+      try {
+        await signInBrowser(cb, cfg.user, gaCashPw, cfg.sid);
+
+        // Rule 19 Receive Book start ticket preserved as 004 for both GA & SC
+        await cb.evalJs(`window.openReceiveBookModernModal?.(${JSON.stringify(cfg.rbSample)})`);
+        await sleep(250);
+        assert.equal(await cb.evalJs(`document.getElementById('rbPosInput')?.value || ''`), '004', `${cfg.jur}: Issue 2 closed — Receive Book start ticket stays 004`);
+        await cb.evalJs(`document.getElementById('receiveBookModernModal')?.close?.()`);
+        await sleep(150);
+
+        // Keep unchanged: new-owner-only tour eligibility (eligible:false for cashier), admin separation (403), sidebar role badge present
+        const tok = await cb.evalJs(`sessionStorage.getItem('lotto_store_token') || ''`);
+        const tourElig = await (await fetch(`${baseUrl}/api/auth/tour-status`, {
+          headers: { Authorization: `Bearer ${tok}`, 'x-store-id': cfg.sid }
+        })).json();
+        assert.equal(Boolean(tourElig.eligible), false, `${cfg.jur}: one-time tour must remain false for cashier`);
+        assert.equal(tourElig.reason, 'non_owner_role', `${cfg.jur}: tour must stay restricted to owners only`);
+
+        const admTry = await fetch(`${baseUrl}/api/admin/stores`, {
+          headers: { Authorization: `Bearer ${tok}` }
+        });
+        assert.equal(admTry.status, 403, `${cfg.jur}: admin endpoint must still reject cashier 403`);
+
+        const sidebarRole = await cb.evalJs(`document.getElementById('sidebarUserRole')?.textContent?.trim() || ''`);
+        assert.ok(sidebarRole.length > 0, `${cfg.jur}: sidebar role label remains present`);
+
+        // Server email-status + send-email parity for Cashier
+        const stRes = await fetch(`${baseUrl}/api/reports/email-status?storeId=${cfg.sid}`, {
+          headers: { Authorization: `Bearer ${tok}`, 'x-store-id': cfg.sid }
+        });
+        assert.equal(stRes.status, 200);
+        const stJson = await stRes.json();
+        assert.equal(stJson.isPrivileged, true, `${cfg.jur}: Cashier email-status isPrivileged must be true`);
+
+        const sendRes = await fetch(`${baseUrl}/api/reports/send-email`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}`, 'x-store-id': cfg.sid },
+          body: JSON.stringify({ storeId: cfg.sid, reportType: 'SHIFT', shiftNumber: 2, targetEmail: cfg.jur === 'GA' ? 'ga@example.invalid' : 'sc@example.invalid' })
+        });
+        assert.equal(sendRes.status, 200, `${cfg.jur}: Cashier POST /api/reports/send-email must return 200`);
+
+        // Close a shift or use shiftHistory, verify Cashier sees Correct buttons in Day Report, Past Days modal, and Historical Shift modal
+        const pastCheck = await cb.evalJs(`(() => {
+          if (!Array.isArray(window.state.shiftHistory) || window.state.shiftHistory.length === 0) {
+            window.state.shiftHistory = [{
+              id: 'sh_cash_past_' + ${JSON.stringify(cfg.jur)},
+              shiftNumber: 1,
+              date: '12/18/2026',
+              startedAt: '2026-12-18T08:00:00.000Z',
+              endedAt: '2026-12-18T18:00:00.000Z',
+              cashier: 'Cashier Test',
+              totalTicketsSold: 5,
+              totalSalesRevenue: 25,
+              slotsSnapshot: [{ boxNumber: 1, status: 'ACTIVE', jurisdiction: ${JSON.stringify(cfg.jur)}, gameName: 'Test', price: 5, packSize: 60, packNumber: ${JSON.stringify(cfg.jur === 'SC' ? '048373' : '0627503')}, startTicket: 0, currentTicket: 5, ticketsSold: 5 }]
+            }];
+          }
+          document.getElementById('navDayReport')?.click();
+          const dayPageCorrVisible = getComputedStyle(document.getElementById('drBtnCorrectReport')).display !== 'none';
+          document.getElementById('navHistory')?.click();
+          document.getElementById('histBtnPastDaysModal')?.click();
+          document.querySelector('#pdFilterTabs [data-range="all"]')?.click();
+          document.querySelector('#pdHistoryTableBody .btn-pd-view')?.click();
+          const pastModalCorrVisible = getComputedStyle(document.getElementById('drModalCorrectBtn')).display !== 'none';
+          document.getElementById('dayReportModal')?.close();
+          document.getElementById('pastDaysModal')?.close();
+          document.querySelector('#histTableBody .btn-rpt-view')?.click();
+          const shiftModalCorrVisible = getComputedStyle(document.getElementById('btnModalShiftRepCorrect')).display !== 'none';
+          document.getElementById('modalShiftReportViewer')?.close();
+          document.getElementById('navSellCounter')?.click();
+          return { dayPageCorrVisible, pastModalCorrVisible, shiftModalCorrVisible, canCorr: window.canUserCorrectReports?.() };
+        })()`);
+        assert.equal(pastCheck.canCorr?.allowed, true, `${cfg.jur}: Cashier canUserCorrectReports must be true`);
+        assert.equal(pastCheck.dayPageCorrVisible, true, `${cfg.jur}: Cashier must see #drBtnCorrectReport`);
+        assert.equal(pastCheck.pastModalCorrVisible, true, `${cfg.jur}: Cashier must see #drModalCorrectBtn on past days`);
+        assert.equal(pastCheck.shiftModalCorrVisible, true, `${cfg.jur}: Cashier must see #btnModalShiftRepCorrect`);
+      } finally {
+        try { cb.ws?.close(); } catch (_) {}
+        try { cb.chrome?.kill('SIGKILL'); } catch (_) {}
+        await sleep(250);
+        try { fs.rmSync(cb.prof, { recursive: true, force: true }); } catch (_) {}
+      }
+    }
+  });
+
+  await test('Rule 26 (GA & SC browsers): NEEDS ACTIVATION card has zero button/number overlap; #lastScanModalOverlay & slide-left strictly Dashboard-only', async () => {
+    for (const cfg of [
+      { jur: 'GA', cdp: gaBrowser },
+      { jur: 'SC', cdp: scBrowser }
+    ]) {
+      // Check NEEDS ACTIVATION spacing in both IN_PROGRESS and SCANNING_END_SHIFT
+      for (const shStatus of ['IN_PROGRESS', 'SCANNING_END_SHIFT']) {
+        const geom = await cfg.cdp.evalJs(`(() => {
+          window.showSellCounterView?.();
+          window.state.shiftStatus = ${JSON.stringify(shStatus)};
+          const slot = window.state.slots.find(s => s.status === 'ACTIVE');
+          slot.needsActivation = true;
+          window.renderHeaderAndMetrics?.();
+          window.renderDispenserRack?.();
+          const card = document.querySelector('.box-card[data-box="' + slot.boxNumber + '"]');
+          const num = card?.querySelector('.box-main-number')?.getBoundingClientRect();
+          const dash = card?.querySelector('.card-dashed-line')?.getBoundingClientRect();
+          const btn = card?.querySelector('.btn-card-activate')?.getBoundingClientRect();
+          const overlap = Boolean(num && btn && btn.left < num.right && btn.right > num.left && btn.top < num.bottom && btn.bottom > num.top);
+          slot.needsActivation = false;
+          return { boxNumber: slot.boxNumber, overlap, numBottom: Math.round(num?.bottom || 0), dashBottom: Math.round(dash?.bottom || 0), btnTop: Math.round(btn?.top || 0) };
+        })()`);
+        assert.equal(geom.overlap, false, `${cfg.jur} (${shStatus}) box ${geom.boxNumber}: Activate button must not overlap box number (${JSON.stringify(geom)})`);
+        assert.ok(geom.btnTop >= geom.numBottom && geom.btnTop >= geom.dashBottom, `${cfg.jur} (${shStatus}): Activate button must sit cleanly below dashed line & box number (${JSON.stringify(geom)})`);
+      }
+
+      // Restore IN_PROGRESS and verify #lastScanModalOverlay is Dashboard-only
+      await cfg.cdp.evalJs(`(() => { window.state.shiftStatus = 'IN_PROGRESS'; window.renderHeaderAndMetrics?.(); window.renderDispenserRack?.(); })()`);
+      await sleep(150);
+
+      // Settlement off
+      await cfg.cdp.evalJs(`document.getElementById('tabSettlement')?.click()`);
+      await sleep(220);
+      assert.equal(await cfg.cdp.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Settlement must hide overlay`);
+      await cfg.cdp.evalJs(`document.getElementById('closeSettlementModalBtn')?.click()`);
+
+      // Reports off + no slide-left
+      await cfg.cdp.evalJs(`(() => { document.getElementById('navHistory')?.click(); document.getElementById('modalShiftReportViewer')?.showModal(); })()`);
+      await sleep(220);
+      assert.equal(await cfg.cdp.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Reports must hide overlay`);
+      assert.equal(await cfg.cdp.evalJs(`Boolean(document.getElementById('modalShiftReportViewer')?.dataset?.ltSlidDialog)`), false, `${cfg.jur}: Reports dialog must never slide left`);
+      await cfg.cdp.evalJs(`document.getElementById('modalShiftReportViewer')?.close()`);
+
+      // Inventory page off
+      await cfg.cdp.evalJs(`(() => { document.getElementById('navInventory')?.click(); document.getElementById('invFixCountModal')?.showModal(); })()`);
+      await sleep(220);
+      assert.equal(await cfg.cdp.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Inventory page must hide overlay`);
+      await cfg.cdp.evalJs(`document.getElementById('invFixCountModal')?.close()`);
+
+      // Settings page off
+      await cfg.cdp.evalJs(`(() => { document.getElementById('navSettings')?.click(); document.getElementById('settingsAddPersonModal')?.showModal(); })()`);
+      await sleep(220);
+      assert.equal(await cfg.cdp.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), false, `${cfg.jur}: Settings page must hide overlay`);
+      await cfg.cdp.evalJs(`document.getElementById('settingsAddPersonModal')?.close()`);
+
+      // Back to Dashboard -> overlay works
+      await cfg.cdp.evalJs(`(() => { document.getElementById('navSellCounter')?.click(); document.querySelector('[title="Load a new pack"]')?.click(); })()`);
+      await sleep(250);
+      assert.equal(await cfg.cdp.evalJs(`Boolean(document.getElementById('lastScanModalOverlay')?.matches(':popover-open'))`), true, `${cfg.jur}: Dashboard #viewSellCounter must still show #lastScanModalOverlay`);
+      await cfg.cdp.evalJs(`document.getElementById('closeActivationBtn')?.click()`);
+    }
+  });
+
+  await test('Rule 27 + Check 1 (GA & SC browsers across 1440x900, 1366x768, 1280x800, 1024x768): full wrap without ellipsis, persistent message until replaced, and uniform 180px box cards', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Dashboard message box full wrap & persistent display[\s\S]*LOCKED/, 'Rule 27 must be LOCKED in docs/OWNER_RULES.md');
+
+    const longMsgs = [
+      {
+        msg: 'Please confirm the tickets per pack (Yes / Use saved / Change) first.',
+        detail: 'Tickets per pack is required. Check the ticket count on the back of the pack.'
+      },
+      {
+        msg: 'Software active — Retailer Authorization is PENDING (ticket selling unlocks after verification).',
+        detail: 'Wrong barcode. Scan the barcode at the bottom of the ticket.'
+      }
+    ];
+
+    for (const cfg of [
+      { jur: 'GA', cdp: gaBrowser, makeScan: (slot, t) => `${slot.barcodePrefix || '1417'}-${slot.packNumber || '0123456'}-${String(t).padStart(3, '0')}` },
+      { jur: 'SC', cdp: scBrowser, makeScan: (slot, t) => `${slot.barcodePrefix || '1703'}-${slot.basePackNumber || slot.packNumber || '048373'}-${computeScCheckDigit(slot.basePackNumber || slot.packNumber || '048373')}-${String(t).padStart(3, '0')}` }
+    ]) {
+      for (const [w, h] of [[1440, 900], [1366, 768], [1280, 800], [1024, 768]]) {
+        await cfg.cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        for (const lm of longMsgs) {
+          const check = await cfg.cdp.evalJs(`(() => {
+            window.showSellCounterView?.();
+            window.state.shiftStatus = 'SCANNING_END_SHIFT';
+            const slots = (window.state.slots || []).filter(s => s.status === 'ACTIVE');
+            if (slots[0]) slots[0].needsActivation = true;
+            window.renderHeaderAndMetrics?.();
+            window.renderDispenserRack?.();
+            window.showGetReportPanelMessage?.(${JSON.stringify(lm.msg)}, 'warning', ${JSON.stringify(lm.detail)});
+            const card = document.getElementById('lastScanReadoutContainer');
+            const titleEl = document.getElementById('scanActionTitle');
+            const detailEl = document.getElementById('lastScanDisplay');
+            const tCs = titleEl ? getComputedStyle(titleEl) : null;
+            const dCs = detailEl ? getComputedStyle(detailEl) : null;
+            const cardRect = card?.getBoundingClientRect();
+            const boxes = Array.from(document.querySelectorAll('.box-card[data-box]')).slice(0, 3).map(el => {
+              const r = el.getBoundingClientRect();
+              const btn = el.querySelector('.btn-card-activate')?.getBoundingClientRect();
+              const badge = el.querySelector('.card-scan-badge')?.getBoundingClientRect();
+              const cnt = el.querySelector('.ticket-sold-count')?.getBoundingClientRect();
+              return {
+                box: el.getAttribute('data-box'),
+                h: el.offsetHeight,
+                hasActivate: Boolean(btn),
+                btnInside: btn ? (btn.left >= r.left && btn.right <= r.right + 1 && btn.bottom <= r.bottom + 1) : true,
+                cntInside: cnt ? (cnt.right <= r.right + 1) : true,
+                badgeInside: badge ? (badge.right <= r.right + 1) : true
+              };
+            });
+            if (slots[0]) slots[0].needsActivation = false;
+            return {
+              w: Math.round(cardRect?.width || 0),
+              titleClamp: tCs?.webkitLineClamp,
+              detailClamp: dCs?.webkitLineClamp,
+              titleOverflowH: (titleEl?.scrollHeight || 0) - (titleEl?.clientHeight || 0),
+              detailOverflowH: (detailEl?.scrollHeight || 0) - (detailEl?.clientHeight || 0),
+              titleOverflowW: (titleEl?.scrollWidth || 0) - (titleEl?.clientWidth || 0),
+              detailOverflowW: (detailEl?.scrollWidth || 0) - (detailEl?.clientWidth || 0),
+              titleText: titleEl?.textContent || '',
+              detailText: detailEl?.textContent || '',
+              boxes
+            };
+          })()`);
+          assert.equal(check.titleText, lm.msg, `${cfg.jur} ${w}x${h}: full title text present`);
+          assert.equal(check.detailText, lm.detail, `${cfg.jur} ${w}x${h}: full detail text present`);
+          assert.notEqual(check.titleClamp, '2', `${cfg.jur} ${w}x${h}: title must not clamp to 2 lines`);
+          assert.notEqual(check.detailClamp, '2', `${cfg.jur} ${w}x${h}: detail must not clamp to 2 lines`);
+          assert.ok(check.titleOverflowH <= 1 && check.titleOverflowW <= 1, `${cfg.jur} ${w}x${h}: title must not clip (${JSON.stringify(check)})`);
+          assert.ok(check.detailOverflowH <= 1 && check.detailOverflowW <= 1, `${cfg.jur} ${w}x${h}: detail must not clip (${JSON.stringify(check)})`);
+          assert.equal(check.w, w <= 1200 ? 250 : 320, `${cfg.jur} ${w}x${h}: card keeps exact fixed width`);
+          for (const bx of check.boxes) {
+            assert.equal(bx.h, 180, `${cfg.jur} ${w}x${h} box ${bx.box}: uniform 180px card height`);
+            assert.equal(bx.btnInside && bx.cntInside && bx.badgeInside, true, `${cfg.jur} ${w}x${h} box ${bx.box}: Activate/badge fit cleanly inside card`);
+          }
+        }
+      }
+
+      // Persistence > 6.2s (no auto-hide timer), replaced immediately by next scan
+      await cfg.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+      await cfg.cdp.evalJs(`(async () => {
+        window.state.shiftStatus = 'IN_PROGRESS';
+        window.saveState?.(window.state);
+        await window.syncPOSStateToDB?.(window.state, true);
+        window.renderHeaderAndMetrics?.();
+        window.displayUpperRightMessage?.('Software active — Retailer Authorization is PENDING (ticket selling unlocks after verification).', 'warning');
+      })()`);
+      await sleep(6200);
+      const stillVisible = await cfg.cdp.evalJs(`({
+        isAlert: document.getElementById('lastScanReadoutContainer')?.classList.contains('alert-yellow') || false,
+        title: document.getElementById('scanActionTitle')?.textContent || ''
+      })`);
+      assert.equal(stillVisible.isAlert, true, `${cfg.jur}: message must stay visible past 6s without auto-hide timer`);
+      assert.match(stillVisible.title, /Retailer Authorization is PENDING/, `${cfg.jur}: message text persists unchanged`);
+
+      await sleep(1100);
+      const actSlot = await cfg.cdp.evalJs(`(() => {
+        const s = (window.state.slots || []).find(x => x.status === 'ACTIVE');
+        return s ? { barcodePrefix: s.barcodePrefix, packNumber: s.packNumber, basePackNumber: s.basePackNumber, checkDigit: s.checkDigit, packSize: s.packSize, currentTicket: s.currentTicket } : null;
+      })()`);
+      assert.ok(actSlot, `${cfg.jur}: expected an active slot`);
+      const nextT = Math.min((actSlot.packSize || 30) - 1, Math.max(0, Number(actSlot.currentTicket ?? 0)) + 1);
+      const nextBc = cfg.makeScan(actSlot, nextT);
+      await cfg.cdp.evalJs(`window.processScannedBarcode(${JSON.stringify(nextBc)})`);
+      await sleep(250);
+      const afterNext = await cfg.cdp.evalJs(`({
+        isAlert: document.getElementById('lastScanReadoutContainer')?.classList.contains('alert-yellow') || false,
+        title: document.getElementById('scanActionTitle')?.textContent || ''
+      })`);
+      assert.equal(afterNext.isAlert, false, `${cfg.jur}: next scan immediately replaces prior message (got title=${JSON.stringify(afterNext.title)})`);
+      assert.equal(/Retailer Authorization is PENDING/.test(afterNext.title), false, `${cfg.jur}: prior pending message must be replaced`);
+      await cfg.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
+  });
+
+  await test('Fix A (Real Amigo GA & Anish SC store copies + mock Brevo email): 12x 0038562 counts once in SC & GA; real 2nd sell-out counts both', async () => {
+    // 1. Baseline real Amigo GA & Anish SC report totals remain intact
+    const amigoDay = getScreenDayReportData({ ...amigoBase, storeId: 'store_amigo_23dec', lotteryJurisdiction: 'GA' });
+    const anishDay = getScreenDayReportData({ ...anishBase, storeId: 'store_anish_23dec', lotteryJurisdiction: 'SC' });
+    assert.equal(Number.isFinite(amigoDay.totalInstantSales), true);
+    assert.equal(Number.isFinite(anishDay.totalInstantSales), true);
+
+    // 2. Anish SC copy with 12 duplicate GA 0038562 copies pushed at 12 DIFFERENT timestamps (>1s / minutes / hours apart) -> 1 row ($300.00 / 150 tickets) in Day Report + Shift Save + Email
+    const twelveCopies = Array.from({ length: 12 }, (_, idx) => ({
+      boxNumber: 12,
+      gameName: 'XTREME BUCKS',
+      barcodePrefix: '1828',
+      price: 2,
+      packSize: 150,
+      packNumber: '0038562',
+      basePackNumber: '0038562',
+      jurisdiction: idx % 3 === 0 ? 'SC' : 'GA',
+      startTicket: 0,
+      closeTicket: 150,
+      ticketsSold: 150,
+      salesAmount: 300,
+      isSoldOut: true,
+      soldAt: `10:${String(10 + idx * 4).padStart(2, '0')} AM`,
+      closedAt: new Date(Date.UTC(2026, 11, 23, 10, idx * 4, 15)).toISOString(),
+      timestamp: new Date(Date.UTC(2026, 11, 23, 10, idx * 4, 45)).toISOString(),
+      soldOutAtIso: new Date(Date.UTC(2026, 11, 23, 10, idx * 5, 0)).toISOString(),
+      activatedAtIso: new Date(Date.UTC(2026, 11, 23, 9, idx * 2, 0)).toISOString()
+    }));
+    const anishWith12 = {
+      ...anishBase,
+      storeId: 'store_anish_23dec',
+      storeName: 'ANISH STORE (Copy)',
+      lotteryJurisdiction: 'SC',
+      lotteryState: 'SC',
+      shiftStatus: 'SHIFT_ENDED',
+      shiftNumber: 77,
+      shiftId: 'sh_anish_fix_a_12x',
+      shiftStartedAt: new Date(Date.now() - 3600000).toISOString(),
+      shiftEndedAt: new Date().toISOString(),
+      slots: makeSlots(65),
+      soldOutThisShift: twelveCopies,
+      shiftHistory: [],
+      settingsReportEmails: ['anish-fixa@example.invalid']
+    };
+    const day12 = getScreenDayReportData(anishWith12);
+    const box12Entry = day12.boxes.find(r => Number(r.box) === 12);
+    assert.ok(box12Entry && !box12Entry.isMultiPack, 'Day Report must count 12 copies of 0038562 (different timestamps) as 1 single row');
+    assert.equal(day12.soldOutCount, 1);
+    assert.equal(day12.totalInstantSales, 300);
+    assert.equal(day12.totalTickets, 150);
+
+    const anishTok = await apiLogin('anish23', scPw);
+    const mailBefore12 = mockEmails.length;
+    const sync12 = await fetch(`${baseUrl}/api/sync-pos-state?storeId=store_anish_23dec`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${anishTok}`, 'x-store-id': 'store_anish_23dec' },
+      body: JSON.stringify({ storeId: 'store_anish_23dec', state: anishWith12 })
+    });
+    assert.equal(sync12.status, 200);
+    assert.equal(await waitFor(async () => mockEmails.slice(mailBefore12).some(m => String(m?.body?.subject || '').includes('ANISH STORE (Copy)')), 8000, 100), true, 'Expected SC Fix A email in mock Brevo');
+    const fixAMail = mockEmails.slice(mailBefore12).find(m => String(m?.body?.subject || '').includes('ANISH STORE (Copy)'));
+    const html12 = String(fixAMail?.body?.htmlContent || '');
+    assert.equal((html12.match(/XTREME BUCKS/g) || []).length, 1, 'Email row for 0038562 must appear exactly once');
+    assert.match(html12, /\$300\.00/, 'Email total must be $300.00 (counted once)');
+    const storedAfter12 = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=store_anish_23dec`, { headers: { Authorization: `Bearer ${anishTok}`, 'x-store-id': 'store_anish_23dec' } })).json();
+    assert.equal(storedAfter12.state.soldOutThisShift.length, 12, 'Stored data must remain untouched (12 records preserved on disk)');
+
+    // 3. Real second sell-out of the same book ALWAYS has a different startTicket (restored at new position) and counts BOTH in Day Report & Email (GA & SC)
+    const amigoTok = await apiLogin('amigo23', gaPw);
+    for (const scCfg of [
+      { sid: 'store_amigo_23dec', tok: amigoTok, name: 'AMIGO FOOD MART (Copy)', jur: 'GA', pack: '0997711', pref: '1828', email: 'amigo-re2@example.invalid' },
+      { sid: 'store_anish_23dec', tok: anishTok, name: 'ANISH STORE (Copy)', jur: 'SC', pack: '048373', pref: '1703', email: 'anish-re2@example.invalid' }
+    ]) {
+      const curSrv = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=${scCfg.sid}`, { headers: { Authorization: `Bearer ${scCfg.tok}`, 'x-store-id': scCfg.sid } })).json();
+      const prevRev = Number(curSrv?.state?.serverRevision || 1);
+      const nextShiftNo = Math.max(88, Number(curSrv?.state?.shiftNumber || 1) + 1);
+      const prevStartMs = Math.max(Date.now(), curSrv?.state?.shiftStartedAt ? new Date(curSrv.state.shiftStartedAt).getTime() + 1000 : Date.now());
+      const twoReal = [
+        { boxNumber: 14, gameName: 'DOUBLE SALE BOOK', barcodePrefix: scCfg.pref, price: 10, packSize: 30, packNumber: scCfg.pack, jurisdiction: scCfg.jur, startTicket: 0, closeTicket: 30, ticketsSold: 30, salesAmount: 300, isSoldOut: true, soldOutAtIso: new Date(prevStartMs + 1000).toISOString() },
+        { boxNumber: 14, gameName: 'DOUBLE SALE BOOK', barcodePrefix: scCfg.pref, price: 10, packSize: 30, packNumber: scCfg.pack, jurisdiction: scCfg.jur, startTicket: 5, closeTicket: 30, ticketsSold: 25, salesAmount: 250, isSoldOut: true, soldOutAtIso: new Date(prevStartMs + 4000).toISOString() }
+      ];
+      const dayTwo = getScreenDayReportData({ storeId: scCfg.sid, lotteryJurisdiction: scCfg.jur, totalBoxes: 65, slots: [], soldOutThisShift: twoReal, shiftHistory: [], shiftStatus: 'SHIFT_ENDED' });
+      const b14Rows = dayTwo.boxes.filter(r => Number(r.box) === 14);
+      assert.equal(b14Rows.length, 2, `${scCfg.jur}: real 2nd sell-out with different start keeps 2 rows in Day Report`);
+      assert.equal(dayTwo.soldOutCount, 2, `${scCfg.jur}: soldOutCount === 2`);
+      assert.equal(dayTwo.totalInstantSales, 550, `${scCfg.jur}: real 2nd sell-out counts $550 ($300 + $250)`);
+
+      const mb = mockEmails.length;
+      const sync2 = await fetch(`${baseUrl}/api/sync-pos-state?storeId=${scCfg.sid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${scCfg.tok}`, 'x-store-id': scCfg.sid },
+        body: JSON.stringify({
+          storeId: scCfg.sid,
+          expectedRevision: prevRev,
+          state: {
+            storeId: scCfg.sid, storeName: scCfg.name, lotteryJurisdiction: scCfg.jur, lotteryState: scCfg.jur,
+            shiftStatus: 'SHIFT_ENDED', shiftNumber: nextShiftNo, shiftId: `sh_2real_${scCfg.jur}_${Date.now()}`,
+            shiftStartedAt: new Date(prevStartMs).toISOString(), shiftEndedAt: new Date(prevStartMs + 5000).toISOString(),
+            serverRevision: prevRev,
+            slots: makeSlots(65), soldOutThisShift: twoReal,
+            shiftHistory: Array.isArray(curSrv?.state?.shiftHistory) ? curSrv.state.shiftHistory : [],
+            settingsReportEmails: [scCfg.email]
+          }
+        })
+      });
+      assert.equal(sync2.status, 200, `${scCfg.sid} sync2 failed: ${sync2.status}`);
+      assert.equal(await waitFor(async () => mockEmails.slice(mb).some(m => String(m?.body?.subject || '').includes(scCfg.name) && String(m?.body?.htmlContent || '').includes('DOUBLE SALE BOOK')), 8000, 100), true, `${scCfg.jur}: expected 2x email`);
+      const m2 = mockEmails.slice(mb).find(m => String(m?.body?.subject || '').includes(scCfg.name) && String(m?.body?.htmlContent || '').includes('DOUBLE SALE BOOK'));
+      assert.equal((String(m2.body.htmlContent).match(/DOUBLE SALE BOOK/g) || []).length, 2, `${scCfg.jur}: email renders both real sell-outs`);
+      assert.match(String(m2.body.htmlContent), /\$550\.00/, `${scCfg.jur}: email totals $550.00 across both sell-outs`);
+    }
+  });
+
+  await test('Fix C (GA & SC browsers): state.lastScannedBarcode stores real barcodes only (no banner prose)', async () => {
+    for (const cfg of [
+      { jur: 'GA', cdp: gaBrowser, makeScan: (s, t) => `${s.barcodePrefix || '1417'}-${s.packNumber || '0123456'}-${String(t).padStart(3, '0')}` },
+      { jur: 'SC', cdp: scBrowser, makeScan: (s, t) => `${s.barcodePrefix || '1703'}-${s.basePackNumber || s.packNumber || '048373'}-${computeScCheckDigit(s.basePackNumber || s.packNumber || '048373')}-${String(t).padStart(3, '0')}` }
+    ]) {
+      const checkClean = (val, label) => {
+        const s = String(val || '');
+        assert.ok(s.length >= 6, `${cfg.jur} ${label}: expected real barcode in lastScannedBarcode (got ${JSON.stringify(s)})`);
+        assert.equal(/Activated:|Verified:|Full Book Sale|Loaded:|The shift is still active|^\[.*\] Box #/.test(s), false, `${cfg.jur} ${label}: lastScannedBarcode must not hold banner text (got ${JSON.stringify(s)})`);
+      };
+      await cfg.cdp.evalJs(`(() => { window.state.shiftStatus = 'IN_PROGRESS'; window.renderHeaderAndMetrics?.(); })()`);
+      const sInfo = await cfg.cdp.evalJs(`(() => {
+        const s = (window.state.slots || []).find(x => x.status === 'ACTIVE');
+        return s ? { barcodePrefix: s.barcodePrefix, packNumber: s.packNumber, basePackNumber: s.basePackNumber, checkDigit: s.checkDigit, packSize: s.packSize, currentTicket: s.currentTicket } : null;
+      })()`);
+      assert.ok(sInfo, `${cfg.jur}: active slot required for Fix C`);
+      const t1 = Math.min((sInfo.packSize || 30) - 2, Math.max(0, Number(sInfo.currentTicket ?? 0)) + 1);
+      const t2 = Math.min((sInfo.packSize || 30) - 1, t1 + 1);
+      await sleep(1100);
+      await cfg.cdp.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.makeScan(sInfo, t1))})`);
+      await sleep(200);
+      checkClean(await cfg.cdp.evalJs(`window.state.lastScannedBarcode`), 'active scan');
+
+      await cfg.cdp.evalJs(`(() => { window.state.shiftStatus = 'SCANNING_END_SHIFT'; window.renderHeaderAndMetrics?.(); })()`);
+      await sleep(1100);
+      await cfg.cdp.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.makeScan(sInfo, t2))})`);
+      await sleep(200);
+      checkClean(await cfg.cdp.evalJs(`window.state.lastScannedBarcode`), 'end shift verify');
+
+      await cfg.cdp.evalJs(`(() => { window.state.shiftStatus = 'IN_PROGRESS'; window.renderHeaderAndMetrics?.(); })()`);
+    }
+  });
+
+  await test('Check 2 & Check 5: Admin read-only protection on real Amigo/Anish report corrections (403 -> 200 after typed unlock) + Admin store switch isolation', async () => {
+    for (const st of [
+      { sid: 'store_amigo_23dec', name: 'AMIGO FOOD MART (Copy)', jur: 'GA', pack: '0038562' },
+      { sid: 'store_anish_23dec', name: 'ANISH STORE (Copy)', jur: 'SC', pack: '048373' }
+    ]) {
+      const beforeRes = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=${st.sid}`, { headers: { Authorization: `Bearer ${adminTok}`, 'x-store-id': st.sid } })).json();
+      const baseCorrs = Array.isArray(beforeRes?.state?.dayReportCorrections) ? beforeRes.state.dayReportCorrections : [];
+      const newCorr = { id: `chk2_${st.sid}_${Date.now()}`, boxNumber: 2, packNumber: st.pack, field: 'close', newOpen: 0, newClose: 5, newSold: 5, reason: 'Check 2 locked test', correctedAt: new Date().toISOString() };
+
+      const blockedSync = await fetch(`${baseUrl}/api/sync-pos-state?storeId=${st.sid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminTok}`, 'x-store-id': st.sid },
+        body: JSON.stringify({ storeId: st.sid, state: { ...beforeRes.state, dayReportCorrections: [...baseCorrs, newCorr] } })
+      });
+      assert.equal(blockedSync.status, 403, `${st.sid}: Admin correction must be blocked 403 without typed unlock`);
+      assert.equal((await blockedSync.json()).code, 'READ_ONLY_CLIENT_STORE');
+
+      const blockedDay = await fetch(`${baseUrl}/api/save-day-report?storeId=${st.sid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminTok}`, 'x-store-id': st.sid },
+        body: JSON.stringify({ storeId: st.sid, dayReportCorrections: [...baseCorrs, newCorr], totalScratcherSales: 100, boxes: [] })
+      });
+      assert.equal(blockedDay.status, 403, `${st.sid}: Admin /api/save-day-report must be blocked 403 without typed unlock`);
+
+      const afterBlocked = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=${st.sid}`, { headers: { Authorization: `Bearer ${adminTok}`, 'x-store-id': st.sid } })).json();
+      assert.equal((afterBlocked?.state?.dayReportCorrections || []).length, baseCorrs.length, `${st.sid}: Blocked admin write left stored corrections unchanged`);
+
+      const unlockRes = await fetch(`${baseUrl}/api/admin/stores/${st.sid}/unlock-edit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({ confirmStoreName: st.name })
+      });
+      assert.equal(unlockRes.status, 200, `${st.sid}: Typed store-name unlock must succeed`);
+
+      const allowedSync = await fetch(`${baseUrl}/api/sync-pos-state?storeId=${st.sid}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminTok}`, 'x-store-id': st.sid },
+        body: JSON.stringify({ storeId: st.sid, state: { ...afterBlocked.state, dayReportCorrections: [...baseCorrs, newCorr] } })
+      });
+      assert.equal(allowedSync.status, 200, `${st.sid}: Admin write succeeds only after typed unlock`);
+
+      await fetch(`${baseUrl}/api/admin/stores/${st.sid}/lock-edit`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminTok}` }
+      });
+    }
+
+    // Check 5: Admin switching GA -> SC -> GA in POS keeps each store's own jurisdiction, storeName & packs strictly isolated
+    const admBrowser = await openBrowser(`${baseUrl}/signin`);
+    try {
+      await waitFor(() => admBrowser.evalJs(`Boolean(document.getElementById('signin-identifier'))`), 20000);
+      await admBrowser.evalJs(`(() => {
+        const s = (id, v) => { const el = document.getElementById(id); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
+        s('signin-identifier', 'admin');
+        s('signin-password', ${JSON.stringify(adminPw)});
+        document.getElementById('btn-signin-submit')?.click() || document.querySelector('form')?.requestSubmit();
+      })()`);
+      assert.equal(await waitFor(() => admBrowser.evalJs(`typeof window.switchStore === 'function'`), 20000), true, 'Admin signed in');
+
+      await admBrowser.evalJs(`window.switchStore('store_amigo_23dec')`);
+      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_amigo_23dec'`), 8000);
+      const gaView = await admBrowser.evalJs(`({ sid: window.state?.storeId, jur: window.state?.lotteryJurisdiction, packs: (window.state?.slots || []).filter(s => s.packNumber).map(s => ({ b: s.boxNumber, p: s.packNumber, j: s.jurisdiction })) })`);
+      assert.equal(gaView.sid, 'store_amigo_23dec');
+      assert.equal(gaView.jur, 'GA');
+
+      await admBrowser.evalJs(`window.switchStore('store_anish_23dec')`);
+      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_anish_23dec'`), 8000);
+      await sleep(250);
+      const scView = await admBrowser.evalJs(`({ sid: window.state?.storeId, jur: window.state?.lotteryJurisdiction, sidebar: document.getElementById('sidebarStoreName')?.textContent || '', packs: (window.state?.slots || []).filter(s => s.packNumber).map(s => ({ b: s.boxNumber, p: s.packNumber, j: s.jurisdiction })) })`);
+      assert.equal(scView.sid, 'store_anish_23dec');
+      assert.equal(scView.jur, 'SC');
+      assert.equal(/AMIGO/i.test(scView.sidebar), false, `Switching GA -> SC must never show Amigo in sidebar (got ${JSON.stringify(scView.sidebar)})`);
+      assert.equal(scView.packs.some(x => String(x.p).length === 7), false, 'Switching GA -> SC must never leak 7-digit GA slot packs into SC');
+
+      await admBrowser.evalJs(`window.switchStore('store_amigo_23dec')`);
+      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_amigo_23dec'`), 8000);
+      const gaAgain = await admBrowser.evalJs(`({ sid: window.state?.storeId, jur: window.state?.lotteryJurisdiction, scLeak: (window.state?.slots || []).some(s => s.jurisdiction === 'SC') })`);
+      assert.equal(gaAgain.sid, 'store_amigo_23dec');
+      assert.equal(gaAgain.jur, 'GA');
+      assert.equal(gaAgain.scLeak, false, 'Switching SC -> GA must never leak SC packs into GA');
+    } finally {
+      try { admBrowser.ws?.close(); } catch {}
+      try { admBrowser.chrome?.kill('SIGKILL'); } catch {}
+      try { fs.rmSync(admBrowser.prof, { recursive: true, force: true }); } catch {}
+    }
+  });
+
+  await test('Rule 28 (GA & SC browsers): GA pack always shows 7 digits while SC 6-digit display stays unchanged', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /GA pack always shows 7 digits[\s\S]*LOCKED/, 'Rule 28 must be locked in docs/OWNER_RULES.md');
+
+    // GA New Ticket window (dashed & continuous 14-digit) + Choose Box window
+    await gaBrowser.evalJs(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.state.shiftStatus = 'IN_PROGRESS'; window.renderHeaderAndMetrics?.(); })()`);
+    await sleep(1100);
+    await gaBrowser.evalJs(`window.processScannedBarcode('1910-0016625-007(142)')`);
+    await sleep(250);
+    const gaDash = await gaBrowser.evalJs(`({
+      open: Boolean(document.getElementById('setTicketDetailsModal')?.open),
+      packMeta: document.getElementById('setTicketMetaPackNum')?.textContent?.trim(),
+      barcodeDisp: document.getElementById('setTicketBarcodeDisplay')?.textContent?.trim()
+    })`);
+    assert.equal(gaDash.open, true, 'GA Rule 28: New Ticket modal opens');
+    assert.equal(gaDash.packMeta, '0016625', 'GA #setTicketMetaPackNum shows all 7 digits');
+    assert.equal(gaDash.barcodeDisp, '1910-0016625-007 (142)', 'GA #setTicketBarcodeDisplay shows 7-digit pack without dash split');
+    await gaBrowser.evalJs(`document.getElementById('btnTicketDetailsNext')?.click()`);
+    await sleep(250);
+
+    // Rescan in-stock pack -> Choose Box window (#setBoxModal)
+    await sleep(1100);
+    await gaBrowser.evalJs(`window.processScannedBarcode('19100016625007')`);
+    await sleep(250);
+    const gaBox = await gaBrowser.evalJs(`({
+      open: Boolean(document.getElementById('setBoxModal')?.open),
+      packDisp: document.getElementById('step2PackDisplay')?.textContent?.trim(),
+      barcodeDisp: document.getElementById('step2BarcodeDisplay')?.textContent?.trim(),
+      savedPack: window.state.inStockInventory?.find(p => String(p.packNumber || '').endsWith('16625'))?.packNumber
+    })`);
+    assert.equal(gaBox.open, true, 'GA Rule 28: Choose Box modal opens');
+    assert.equal(gaBox.packDisp, 'Game 1910 · Pack 0016625', 'GA #step2PackDisplay shows all 7 digits');
+    assert.match(gaBox.barcodeDisp, /^Barcode #1910-0016625-007 /, 'GA #step2BarcodeDisplay shows 7-digit pack without dash split');
+    assert.equal(gaBox.savedPack, '0016625', 'GA saved packNumber remains 7 digits');
+    await gaBrowser.evalJs(`document.querySelectorAll('dialog[open]').forEach(d => d.close())`);
+
+    // SC New Ticket window + Choose Box window remain 6-digit + separate check digit
+    const scChk = computeScCheckDigit('048379');
+    await scBrowser.evalJs(`(() => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); window.state.shiftStatus = 'IN_PROGRESS'; window.renderHeaderAndMetrics?.(); })()`);
+    await sleep(1100);
+    await scBrowser.evalJs(`window.processScannedBarcode(${JSON.stringify(`1703-048379-${scChk}-007 (022)`)})`);
+    await sleep(250);
+    const scDetails = await scBrowser.evalJs(`({
+      open: Boolean(document.getElementById('setTicketDetailsModal')?.open),
+      packMeta: document.getElementById('setTicketMetaPackNum')?.textContent?.trim(),
+      barcodeDisp: document.getElementById('setTicketBarcodeDisplay')?.textContent?.trim()
+    })`);
+    assert.equal(scDetails.open, true, 'SC Rule 28: New Ticket modal opens');
+    assert.equal(scDetails.packMeta, `048379 (Check: ${scChk})`, 'SC #setTicketMetaPackNum keeps 6 digits + Check');
+    assert.equal(scDetails.barcodeDisp, `1703-048379-${scChk}-007 (022)`, 'SC #setTicketBarcodeDisplay unchanged');
+    await scBrowser.evalJs(`document.getElementById('btnTicketDetailsNext')?.click()`);
+    await sleep(250);
+
+    await sleep(1100);
+    await scBrowser.evalJs(`window.processScannedBarcode(${JSON.stringify(`1703-048379-${scChk}-007 (022)`)})`);
+    await sleep(250);
+    const scBox = await scBrowser.evalJs(`({
+      open: Boolean(document.getElementById('setBoxModal')?.open),
+      packDisp: document.getElementById('step2PackDisplay')?.textContent?.trim(),
+      barcodeDisp: document.getElementById('step2BarcodeDisplay')?.textContent?.trim()
+    })`);
+    assert.equal(scBox.open, true, 'SC Rule 28: Choose Box modal opens');
+    assert.equal(scBox.packDisp, 'Game 1703 · Pack 048379', 'SC #step2PackDisplay keeps 6 digits');
+    assert.equal(scBox.barcodeDisp, `Barcode #1703-048379-${scChk}-007 (022)`, 'SC #step2BarcodeDisplay unchanged');
+    await scBrowser.evalJs(`document.querySelectorAll('dialog[open]').forEach(d => d.close())`);
+  });
+
+  await test('Rule 29 & 30 (unit): docs locked, unscanned End Shift boxes count 0 everywhere & reconcileConflictingStates never invents ticketsSold', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /R1 — Only real sales count[\s\S]*LOCKED/, 'Rule 29 (R1) must be locked in docs/OWNER_RULES.md');
+    assert.match(ownerRulesMd, /R2 — A box not scanned at End Shift counts 0[\s\S]*LOCKED/, 'Rule 30 (R2) must be locked in docs/OWNER_RULES.md');
+
+    for (const jur of ['GA', 'SC']) {
+      const unscannedActive = makeSlot(1, { status: 'ACTIVE', jurisdiction: jur, price: 2, packSize: 150, packNumber: jur === 'GA' ? '0011011' : '020101', startTicket: 0, currentTicket: 12, ticketsSold: 12, scannedInEndShift: false });
+      const scannedActive = makeSlot(10, { status: 'ACTIVE', jurisdiction: jur, price: 2, packSize: 150, packNumber: jur === 'GA' ? '0016625' : '048371', startTicket: 0, currentTicket: 47, ticketsSold: 47, scannedInEndShift: true });
+      const soldOutHist = makeSlot(11, { status: 'SOLD_OUT', isSoldOut: true, jurisdiction: jur, price: 2, packSize: 150, packNumber: jur === 'GA' ? '0016624' : '048372', startTicket: 11, closeTicket: 150, ticketsSold: 139, scannedInEndShift: false });
+
+      assert.equal(computeReportBoxSoldCount(unscannedActive, { jurisdiction: jur }), 0, `${jur}: unscanned active must return 0 even when stale ticketsSold=12`);
+      assert.equal(computeReportBoxSoldCount(scannedActive, { jurisdiction: jur }), 47, `${jur}: scanned active counts 47`);
+      assert.equal(computeReportBoxSoldCount(soldOutHist, { jurisdiction: jur }), 139, `${jur}: sold-out record with scannedInEndShift=false keeps 139`);
+
+      const closedState = {
+        storeId: `s_r29_${jur}`, lotteryJurisdiction: jur, totalBoxes: 15, shiftStatus: 'SHIFT_ENDED', shiftNumber: 1,
+        shiftId: `sh_r29_${jur}`, shiftStartedAt: nowIso, shiftEndedAt: nowIso,
+        slots: makeSlots(15, { 1: unscannedActive, 10: scannedActive, 11: soldOutHist }),
+        soldOutThisShift: [soldOutHist], shiftHistory: [], dayReportCorrections: []
+      };
+      const histRes = getHistoryScreenData(closedState);
+      const histRec = histRes.shifts[0];
+      assert.equal(histRec.tickets, 186, `${jur}: closed shift record tickets = 47 + 139`);
+      assert.equal(histRec.sales, 372, `${jur}: closed shift record sales = $94 + $278`);
+      const dr = getScreenDayReportData(closedState, { showEmptyBoxes: false });
+      assert.equal(dr.totalTickets, 186, `${jur}: day report tickets = 186`);
+      assert.equal(dr.totalSales, 372, `${jur}: day report sales = 372`);
+
+      const locInProg = {
+        storeId: `s_r29_${jur}`, lotteryJurisdiction: jur, shiftStatus: 'IN_PROGRESS', shiftNumber: 1, shiftId: `sh_r29_${jur}`, shiftStartedAt: nowIso,
+        slots: makeSlots(15, { 1: { ...unscannedActive, ticketsSold: 12 }, 10: { ...scannedActive, currentTicket: 10, ticketsSold: 10, scannedInEndShift: false } })
+      };
+      const srvClosed = {
+        storeId: `s_r29_${jur}`, lotteryJurisdiction: jur, shiftStatus: 'SHIFT_ENDED', shiftNumber: 1, shiftId: `sh_r29_${jur}`, shiftStartedAt: nowIso,
+        slots: makeSlots(15, { 1: { ...unscannedActive, ticketsSold: 0, scannedInEndShift: false }, 10: scannedActive })
+      };
+      const reconciled = reconcileConflictingStates(srvClosed, locInProg);
+      const rBox1 = reconciled.slots.find(s => Number(s.boxNumber) === 1);
+      assert.equal(rBox1.ticketsSold, 0, `${jur}: reconcileConflictingStates must keep unscanned box ticketsSold=0 across End Shift / closed`);
+    }
+  });
+
+  await test('Rule 29 & 30 (GA & SC E2E): proofs a-e (unscanned 0 across all views & conflict, Out There, unscanned Sold Out, correction, next-shift cumulative)', async () => {
+    for (const cfg of [
+      {
+        jur: 'GA', sid: 'store_r29_ga', user: 'r29ga', pw: gaPw,
+        midScanB2: '1417-0011011-012', endScanB1: '1910-0016625-047', nextShiftScanBox1: '1417-0011011-015',
+        expectedShift1Tickets: 186, expectedShift1Sales: 372, expectedShift1Str: '$372.00',
+        outThereBox: 9, unscannedSoldOutBox: 7, unscannedSoldOutPrice: 30, unscannedSoldOutSize: 10
+      },
+      {
+        jur: 'SC', sid: 'store_r29_sc', user: 'r29sc', pw: scPw,
+        midScanB2: `1646-020101-${computeScCheckDigit('020101')}-010`, endScanB1: `1703-048371-${computeScCheckDigit('048371')}-005`, nextShiftScanBox1: `1646-020101-${computeScCheckDigit('020101')}-015`,
+        expectedShift1Tickets: 5, expectedShift1Sales: 50, expectedShift1Str: '$50.00',
+        outThereBox: 9, unscannedSoldOutBox: 6, unscannedSoldOutPrice: 1, unscannedSoldOutSize: 300
+      }
+    ]) {
+      const b1 = await openBrowser(`${baseUrl}/signin`);
+      const b2 = await openBrowser(`${baseUrl}/signin`);
+      try {
+        await signInBrowser(b1, cfg.user, cfg.pw, cfg.sid);
+        await signInBrowser(b2, cfg.user, cfg.pw, cfg.sid);
+
+        // Enter End Shift on Device 1 & scan only Box 10
+        await b1.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await sleep(250);
+        await b1.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.endScanB1)})`);
+        await sleep(350);
+
+        // Mark Box 9 "Out There" via real UI box card click -> #btnEsrDeclareOutThere (Proof c: stays 0, stays open)
+        await b1.evalJs(`(() => {
+          const numEl = Array.from(document.querySelectorAll('.box-main-number')).find(el => el.textContent.trim() === String(${cfg.outThereBox}));
+          numEl?.click();
+        })()`);
+        assert.equal(await waitFor(() => b1.evalJs(`Boolean(document.getElementById('endShiftTicketReviewModal')?.open)`), 5000), true, `${cfg.jur} Proof c: Out There modal opens`);
+        await b1.evalJs(`document.getElementById('btnEsrDeclareOutThere')?.click()`);
+        await sleep(250);
+        const box9OutThere = await b1.evalJs(`(() => { const s = window.state.slots.find(x => Number(x.boxNumber) === ${cfg.outThereBox}); return { declared: Boolean(s?.declaredOutThere), ticketsSold: s?.ticketsSold, status: s?.status }; })()`);
+        assert.equal(box9OutThere.declared, true, `${cfg.jur} Proof c: Box 9 marked Out There`);
+        assert.equal(box9OutThere.status, 'ACTIVE', `${cfg.jur} Proof c: Box 9 stays ACTIVE`);
+
+        // Close Shift #1
+        await b1.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        assert.equal(await waitFor(() => b1.evalJs(`Boolean(document.getElementById('endShiftConfirmModal')?.open)`), 8000), true, `${cfg.jur} Proof a: End Shift confirm modal opens`);
+        await b1.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
+        assert.equal(await waitFor(() => b1.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED'`), 10000), true);
+        await sleep(1600);
+
+        // Trigger stale IN_PROGRESS Device 2 scan & conflict resolution AFTER Shift #1 closed
+        await b2.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.midScanB2)})`);
+        await sleep(2600);
+
+        // Reload Device 1 & check ALL screens match exact expectedShift1Sales
+        await b1.send('Page.reload', { ignoreCache: true });
+        assert.equal(await waitFor(() => b1.evalJs(`window.state?.storeId === ${JSON.stringify(cfg.sid)} && typeof window.getScreenDayReportData === 'function'`), 20000), true);
+        await sleep(500);
+
+        const checks = await b1.evalJs(`(() => {
+          const grHeader = document.getElementById('repDocTotalAmount')?.textContent?.trim();
+          const grSub = document.getElementById('repDocSubtotal')?.textContent?.trim();
+          const grGrand = document.getElementById('repDocGrandSales')?.textContent?.trim();
+          const grDrop = document.getElementById('repDocTotalDrop')?.textContent?.trim();
+          document.getElementById('navHistory')?.click();
+          const histSales = document.querySelector('#histTableBody tr .rpt-td-sales')?.textContent?.trim();
+          const histTickets = document.querySelector('#histTableBody tr .rpt-td-tickets')?.textContent?.trim();
+          document.querySelector('#histTableBody tr .btn-rpt-view')?.click();
+          const mvHeader = document.getElementById('modalRepDocTotalAmount')?.textContent?.trim();
+          const mvSub = document.getElementById('modalRepDocSubtotal')?.textContent?.trim();
+          document.getElementById('modalShiftReportViewer')?.close?.();
+          const dr = window.getScreenDayReportData(window.state, { showEmptyBoxes: false });
+          document.getElementById('tabSettlement')?.click();
+          const stTickets = document.getElementById('stTicketsSold')?.textContent?.trim();
+          const stSales = document.getElementById('stTicketSales')?.textContent?.trim();
+          document.getElementById('closeSettlementModalBtn')?.click();
+          return { grHeader, grSub, grGrand, grDrop, histSales, histTickets, mvHeader, mvSub, drTickets: dr.totalTickets, drSales: dr.totalSales, stTickets, stSales };
+        })()`);
+        assert.equal(checks.grHeader, `Total ${cfg.expectedShift1Str}`, `${cfg.jur} Proof a: Get Report header`);
+        assert.equal(checks.grSub, cfg.expectedShift1Str, `${cfg.jur} Proof a: Get Report subtotal`);
+        assert.equal(checks.grGrand, cfg.expectedShift1Str, `${cfg.jur} Proof a: Get Report grandSales`);
+        assert.equal(checks.grDrop, cfg.expectedShift1Str, `${cfg.jur} Proof a: Get Report totalDrop`);
+        assert.equal(checks.histSales, cfg.expectedShift1Str, `${cfg.jur} Proof a: Reports row`);
+        assert.equal(checks.histTickets, String(cfg.expectedShift1Tickets), `${cfg.jur} Proof a: Reports row tickets`);
+        assert.equal(checks.mvHeader, `Total ${cfg.expectedShift1Str}`, `${cfg.jur} Proof a: Reports > View header`);
+        assert.equal(checks.mvSub, cfg.expectedShift1Str, `${cfg.jur} Proof a: Reports > View summary`);
+        assert.equal(checks.drSales, cfg.expectedShift1Sales, `${cfg.jur} Proof a: Day Report sales`);
+        assert.equal(checks.stSales, cfg.expectedShift1Str, `${cfg.jur} Proof a: Settlement sales`);
+
+        // Proof e: Manual correction on closed Shift #1 changes report total
+        const curState = await b1.evalJs(`window.state`);
+        const corrState = JSON.parse(JSON.stringify(curState));
+        const b1Slot = corrState.slots.find(s => Number(s.boxNumber) === 1);
+        b1Slot.scannedInEndShift = true;
+        corrState.dayReportCorrections = [{
+          id: `corr_r29_${cfg.jur}`,
+          targetDate: new Date().toLocaleDateString('en-CA'),
+          shiftNumber: 1,
+          boxNumber: 1,
+          packNumber: b1Slot.packNumber,
+          origOpen: 0,
+          origClose: b1Slot.currentTicket,
+          origSold: 0,
+          origAmount: 0,
+          newOpen: 0,
+          newClose: 5,
+          newSold: 5,
+          newAmount: 5 * b1Slot.price,
+          reason: 'Owner manual correction test'
+        }];
+        const drAfterCorr = getScreenDayReportData(corrState, { showEmptyBoxes: false });
+        assert.equal(drAfterCorr.totalSales, cfg.expectedShift1Sales + 5, `${cfg.jur} Proof e: manual correction works (+5)`);
+
+        // Proof b & d: Start Shift #2 -> Box 1 stays at opening 000; scan Box 1 at 015 -> counts all 15 tickets once; mark unscannedSoldOutBox Sold Out in End Shift modal
+        await b1.evalJs(`document.getElementById('navSellCounter')?.click()`);
+        await sleep(200);
+        await b1.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await sleep(300);
+        await b1.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        await sleep(250);
+        await b1.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.nextShiftScanBox1)})`);
+        await sleep(300);
+        const box1InShift2 = await b1.evalJs(`(() => { const s = window.state.slots.find(x => Number(x.boxNumber) === 1); return { start: s.startTicket, cur: s.currentTicket, scanned: s.scannedInEndShift }; })()`);
+        assert.equal(box1InShift2.start, 0, `${cfg.jur} Proof b: Box 1 opening stays 000 in Shift #2`);
+        assert.equal(box1InShift2.cur, 15, `${cfg.jur} Proof b: Box 1 closes at 015 in Shift #2`);
+        await b1.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
+        assert.equal(await waitFor(() => b1.evalJs(`Boolean(document.getElementById('endShiftConfirmModal')?.open)`), 8000), true, `${cfg.jur} Proof b/d: End Shift confirm modal opens`);
+        // Proof d: select unscannedSoldOutBox in End Shift modal's unscanned panel before Confirm
+        await b1.evalJs(`(() => {
+          const cb = document.querySelector('#unscannedConfirmList .unscanned-select-cb[data-box="${cfg.unscannedSoldOutBox}"]');
+          if (cb) { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); }
+        })()`);
+        await sleep(150);
+        await b1.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
+        assert.equal(await waitFor(() => b1.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED' && window.state?.shiftNumber === 2`), 10000), true);
+        await sleep(300);
+        const shift2Checks = await b1.evalJs(`(() => {
+          const s1 = window.state.slots.find(x => Number(x.boxNumber) === 1);
+          const soTarget = (window.state.soldOutThisShift || []).find(x => Number(x.boxNumber) === ${cfg.unscannedSoldOutBox});
+          return {
+            box1Sold: s1 ? s1.ticketsSold : -1,
+            unscannedSoldOutCount: soTarget ? soTarget.ticketsSold : -1,
+            unscannedSoldOutAmt: soTarget ? soTarget.salesAmount : -1
+          };
+        })()`);
+        assert.equal(shift2Checks.box1Sold, 15, `${cfg.jur} Proof b: Shift #2 counts exact 15 tickets (000->015) once, never lost`);
+        assert.equal(shift2Checks.unscannedSoldOutCount, cfg.unscannedSoldOutSize, `${cfg.jur} Proof d: unscanned Sold Out box counted remaining ${cfg.unscannedSoldOutSize} tickets`);
+        assert.equal(shift2Checks.unscannedSoldOutAmt, cfg.unscannedSoldOutSize * cfg.unscannedSoldOutPrice, `${cfg.jur} Proof d: unscanned Sold Out amount matches`);
+      } finally {
+        for (const br of [b1, b2]) {
+          try { br.ws?.close(); } catch {}
+          try { br.chrome?.kill('SIGKILL'); } catch {}
+          try { fs.rmSync(br.prof, { recursive: true, force: true }); } catch {}
+        }
       }
     }
   });
