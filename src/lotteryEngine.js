@@ -409,7 +409,7 @@ export function isSameSoldOutPackForBoxReport(
 
 /**
  * Deduplicates sold-out/return snapshot entries across multiple shift snapshots so a pack
- * is never double-counted while preserving genuine multi-pack replacements or re-activations.
+ * is never double-counted while preserving genuine multi-pack replacements in the same box.
  */
 export function deduplicateSoldOutRecords(
   records = [],
@@ -440,7 +440,9 @@ export function deduplicateSoldOutRecords(
       const cA = Number(existing.closeTicket ?? existing.currentTicket ?? 0);
       const sB = Number(raw.startTicket ?? 0);
       const cB = Number(raw.closeTicket ?? raw.currentTicket ?? 0);
-      return sA === sB && cA === cB;
+      if (sA === sB && cA === cB) return true;
+      // Sold out, put back, sold out again: one book, counted once
+      return isTrueSoldOutRecord(existing) && isTrueSoldOutRecord(raw) && cA === cB;
     });
 
     if (matchIdx === -1) {

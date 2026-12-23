@@ -123,7 +123,7 @@ async function waitForHttp(url, timeoutMs = 15000) {
   assert.equal(dayData12.totalInstantSales, 300, 'Day report counts $300 once for 12x 0038562');
   assert.equal(dayData12.totalTickets, 150, 'Day report counts 150 tickets once for 12x 0038562');
 
-  // Fix A (1c): REAL second sell-out of same book ALWAYS has a different startTicket (restored at new position) and counts BOTH (GA & SC)
+  // Fix A (1c): same book sold out again after it was put back (different startTicket) counts ONCE: a book never sells more than it holds (owner decision, 23 Dec 2026) (GA & SC)
   for (const jur of ['GA', 'SC']) {
     const packNum = jur === 'GA' ? '0038562' : '048373';
     const prefix = jur === 'GA' ? '1828' : '1703';
@@ -131,9 +131,9 @@ async function waitForHttp(url, timeoutMs = 15000) {
       { boxNumber: 12, gameName: 'Test Book', barcodePrefix: prefix, price: 2, packSize: 150, packNumber: packNum, jurisdiction: jur, startTicket: 0, closeTicket: 150, ticketsSold: 150, salesAmount: 300, isSoldOut: true, soldOutAtIso: '2026-12-23T11:00:00.000Z' },
       { boxNumber: 12, gameName: 'Test Book', barcodePrefix: prefix, price: 2, packSize: 150, packNumber: packNum, jurisdiction: jur, startTicket: 5, closeTicket: 150, ticketsSold: 145, salesAmount: 290, isSoldOut: true, soldOutAtIso: '2026-12-23T14:00:00.000Z' }
     ], { includeReturns: true, jurisdiction: jur });
-    assert.equal(diffStart.length, 2, `${jur}: real second sell-out with different startTicket counts BOTH`);
+    assert.deepEqual(diffStart.map(o => [o.startTicket, o.ticketsSold, o.salesAmount]), [[0, 150, 300]], `${jur}: book sold out again after put-back counts once`);
   }
-  console.log('  PASS: 1. Unit checks collapse 12x 0038562 across different timestamps & keep real 2nd sell-outs w/ different start (GA & SC)');
+  console.log('  PASS: 1. Unit checks collapse 12x 0038562 across different timestamps & count a book sold out again once (GA & SC)');
 }
 
 // 2. Chrome Browser E2E Verification across Step 1 Popup, Get Report Preview, Day Report, Reports & View Modal (own server, free port, temp DATA_DIR, real /signin)

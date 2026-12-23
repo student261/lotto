@@ -2449,7 +2449,7 @@ try {
     }
   });
 
-  await test('Fix A (Real Amigo GA & Anish SC store copies + mock Brevo email): 12x 0038562 counts once in SC & GA; real 2nd sell-out counts both', async () => {
+  await test('Fix A (Real Amigo GA & Anish SC store copies + mock Brevo email): 12x 0038562 counts once in SC & GA; book sold out again after put-back counts once', async () => {
     // 1. Baseline real Amigo GA & Anish SC report totals remain intact
     const amigoDay = getScreenDayReportData({ ...amigoBase, storeId: 'store_amigo_23dec', lotteryJurisdiction: 'GA' });
     const anishDay = getScreenDayReportData({ ...anishBase, storeId: 'store_anish_23dec', lotteryJurisdiction: 'SC' });
@@ -2516,7 +2516,7 @@ try {
     const storedAfter12 = await (await fetch(`${baseUrl}/api/load-pos-state?storeId=store_anish_23dec`, { headers: { Authorization: `Bearer ${anishTok}`, 'x-store-id': 'store_anish_23dec' } })).json();
     assert.equal(storedAfter12.state.soldOutThisShift.length, 12, 'Stored data must remain untouched (12 records preserved on disk)');
 
-    // 3. Real second sell-out of the same book ALWAYS has a different startTicket (restored at new position) and counts BOTH in Day Report & Email (GA & SC)
+    // 3. Same book sold out again after it was put back (different startTicket) counts ONCE in Day Report & Email: never more than the book holds (owner decision, 23 Dec 2026) (GA & SC)
     const amigoTok = await apiLogin('amigo23', gaPw);
     for (const scCfg of [
       { sid: 'store_amigo_23dec', tok: amigoTok, name: 'AMIGO FOOD MART (Copy)', jur: 'GA', pack: '0997711', pref: '1828', email: 'amigo-re2@example.invalid' },
@@ -2532,9 +2532,9 @@ try {
       ];
       const dayTwo = getScreenDayReportData({ storeId: scCfg.sid, lotteryJurisdiction: scCfg.jur, totalBoxes: 65, slots: [], soldOutThisShift: twoReal, shiftHistory: [], shiftStatus: 'SHIFT_ENDED' });
       const b14Rows = dayTwo.boxes.filter(r => Number(r.box) === 14);
-      assert.equal(b14Rows.length, 2, `${scCfg.jur}: real 2nd sell-out with different start keeps 2 rows in Day Report`);
-      assert.equal(dayTwo.soldOutCount, 2, `${scCfg.jur}: soldOutCount === 2`);
-      assert.equal(dayTwo.totalInstantSales, 550, `${scCfg.jur}: real 2nd sell-out counts $550 ($300 + $250)`);
+      assert.equal(b14Rows.length, 1, `${scCfg.jur}: book sold out again shows 1 row in Day Report`);
+      assert.equal(dayTwo.soldOutCount, 1, `${scCfg.jur}: soldOutCount === 1`);
+      assert.equal(dayTwo.totalInstantSales, 300, `${scCfg.jur}: book sold out again counts $300 once`);
 
       const mb = mockEmails.length;
       const sync2 = await fetch(`${baseUrl}/api/sync-pos-state?storeId=${scCfg.sid}`, {
@@ -2557,8 +2557,8 @@ try {
       assert.equal(sync2.status, 200, `${scCfg.sid} sync2 failed: ${sync2.status}`);
       assert.equal(await waitFor(async () => mockEmails.slice(mb).some(m => String(m?.body?.subject || '').includes(scCfg.name) && String(m?.body?.htmlContent || '').includes('DOUBLE SALE BOOK')), 8000, 100), true, `${scCfg.jur}: expected 2x email`);
       const m2 = mockEmails.slice(mb).find(m => String(m?.body?.subject || '').includes(scCfg.name) && String(m?.body?.htmlContent || '').includes('DOUBLE SALE BOOK'));
-      assert.equal((String(m2.body.htmlContent).match(/DOUBLE SALE BOOK/g) || []).length, 2, `${scCfg.jur}: email renders both real sell-outs`);
-      assert.match(String(m2.body.htmlContent), /\$550\.00/, `${scCfg.jur}: email totals $550.00 across both sell-outs`);
+      assert.equal((String(m2.body.htmlContent).match(/DOUBLE SALE BOOK/g) || []).length, 1, `${scCfg.jur}: email shows the book once`);
+      assert.match(String(m2.body.htmlContent), /\$300\.00/, `${scCfg.jur}: email totals $300.00 once`);
     }
   });
 
