@@ -3287,6 +3287,12 @@ export function computeBoxSubtotals(rows = []) {
   return { boxSubtotals, totalTickets, totalAmount, dayTotal };
 }
 
+// Closes the server removed (state.removedShiftEnds, by end time) must not come back from another copy
+export function dropRemovedShifts(history, ...states) {
+  const removed = new Set(states.flatMap(s => (Array.isArray(s?.removedShiftEnds) ? s.removedShiftEnds : [])));
+  return removed.size ? history.filter(sh => !removed.has(sh?.endedAt)) : history;
+}
+
 export function mergePreservedClientFields(localState = {}, serverState = {}) {
   const merged = { ...serverState };
   // Union of shift history across local and server
@@ -3298,7 +3304,7 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
   for (const sh of (Array.isArray(serverState?.shiftHistory) ? serverState.shiftHistory : [])) {
     if (sh) histMap.set(keyOf(sh), sh);
   }
-  merged.shiftHistory = Array.from(histMap.values()).sort((a, b) => new Date(a?.endedAt || a?.startedAt || 0) - new Date(b?.endedAt || b?.startedAt || 0));
+  merged.shiftHistory = dropRemovedShifts(Array.from(histMap.values()).sort((a, b) => new Date(a?.endedAt || a?.startedAt || 0) - new Date(b?.endedAt || b?.startedAt || 0)), localState, serverState);
 
   // Preserve same-shift soldOutThisShift entries across reloads (never compare by shiftNumber).
   const sameShiftWindow = compareShiftRecency(localState, serverState) === 0;

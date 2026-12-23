@@ -2,7 +2,7 @@
 import './style.css';
 import './design-system.css';
 import './responsive.css';
-import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, reconcileConflictingStates, generateShiftId, compareShiftRecency, getShiftRemovedCount, isEntryInShiftWindow, isTrulySoldOutRecord, collectPriorClosedPackState, findShiftIntegrityViolations, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, recordInventoryMutation, recordInventoryAudit, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber } from './data.js';
+import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, dropRemovedShifts, reconcileConflictingStates, generateShiftId, compareShiftRecency, getShiftRemovedCount, isEntryInShiftWindow, isTrulySoldOutRecord, collectPriorClosedPackState, findShiftIntegrityViolations, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, recordInventoryMutation, recordInventoryAudit, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber } from './data.js';
 import { sfx, voice } from './audio.js';
 import { setupDayReportHandlers, openDayReportModal, printDayReport, populateDayReportDOM } from './dayReportRenderer.js';
 import { getDayReportData, getScreenDayReportData, canUserCorrectReports, applyManualReportCorrection, applyCorrectionsToShiftRows, getCorrectionsForDate } from './dayReportData.js';
@@ -301,77 +301,24 @@ function sanitizeStatePacks(appState) {
     return inSafe || inRemoved;
   };
 
-  // Auto-heal: Ensure shiftHistory records preserve sold-out packs ONLY when an ACTIVE roll was replaced by another active/sold-out pack
-  // (Never fabricate sold-out sales for already SOLD_OUT packs, Set Count Zero / EMPTY slots, or returned/removed packs.)
-  if (Array.isArray(appState.shiftHistory)) {
-    for (let i = 0; i < appState.shiftHistory.length; i++) {
-      const h = appState.shiftHistory[i];
-      // Compare with the previous chronological shift (index i + 1, since unshifted newest-first)
-      const prevH = appState.shiftHistory[i + 1];
-      if (prevH && Array.isArray(prevH.slotsSnapshot) && Array.isArray(h.slotsSnapshot)) {
-        if (!h.soldOutSnapshot) h.soldOutSnapshot = [];
-        h.slotsSnapshot.forEach(s => {
-          if (!s || !s.boxNumber) return;
-          if (s.status !== 'ACTIVE' && s.status !== 'SOLD_OUT') return;
-          const prevS = prevH.slotsSnapshot.find(p => p && p.boxNumber === s.boxNumber);
-          if (!prevS || prevS.status !== 'ACTIVE' || prevS.isSoldOut || prevS.carriedOverSoldOut || !prevS.packNumber || !prevS.currentTicket) return;
-          if (isPackReturnedOrRemoved(prevS)) return;
-
-          const std = getStandardPackDetails(prevS.price || 1);
-          const packSize = prevS.packSize || std.packSize;
-
-          if (prevS.currentTicket > 0 && prevS.currentTicket < packSize) {
-            const isDifferentPack = !isSamePhysicalPackInStore(s, prevS, s.jurisdiction || prevS.jurisdiction || appState.lotteryJurisdiction);
-            const alreadyInSoldOut = h.soldOutSnapshot.some(so => so.boxNumber === s.boxNumber && isSamePhysicalPackInStore(so, prevS, prevS.jurisdiction || appState.lotteryJurisdiction));
-
-            if (isDifferentPack && !alreadyInSoldOut) {
-              const ticketsSold = calculateSlotSoldTickets({
-                ...prevS,
-                startTicket: prevS.currentTicket,
-                currentTicket: packSize,
-                packSize,
-                status: 'SOLD_OUT',
-                isSoldOut: true
-              });
-              if (ticketsSold > 0) {
-                const salesAmount = ticketsSold * (prevS.price || 1);
-                h.soldOutSnapshot.push({
-                  boxNumber: s.boxNumber,
-                  gameName: prevS.gameName || 'Scratch-Off Game',
-                  gameId: prevS.gameId || null,
-                  barcodePrefix: prevS.barcodePrefix || '',
-                  jurisdiction: prevS.jurisdiction || appState.lotteryJurisdiction || null,
-                  ...(isCountUpOnly(prevS, appState) ? { isCountdown: false } : (typeof prevS.isCountdown === 'boolean' ? { isCountdown: prevS.isCountdown } : {})),
-                  price: prevS.price || 1,
-                  packNumber: prevS.packNumber,
-                  basePackNumber: prevS.basePackNumber || formatDisplayPackNumber(prevS.packNumber),
-                  packCombined: prevS.packCombined || prevS.packNumber,
-                  checkDigit: prevS.checkDigit || null,
-                  packSize: packSize,
-                  startTicket: prevS.currentTicket,
-                  closeTicket: packSize,
-                  ticketsSold: ticketsSold,
-                  salesAmount: salesAmount,
-                  isSoldOut: true,
-                  soldAt: 'Shift #' + h.shiftNumber
-                });
-                h.totalTicketsSold = (h.totalTicketsSold || 0) + ticketsSold;
-                h.totalSalesRevenue = (h.totalSalesRevenue || 0) + salesAmount;
-                changed = true;
-              }
-            }
-          }
-        });
-      }
-    }
-  }
-
   // Auto-heal current shift state ONLY if an ACTIVE pack from last shift was directly replaced by a different active/sold-out pack
   // (Never fabricate sold-out records from already SOLD_OUT packs, EMPTY boxes, or returned/removed packs.)
   if (Array.isArray(appState.shiftHistory) && appState.shiftHistory.length > 0 && Array.isArray(appState.slots)) {
-    const lastH = appState.shiftHistory[0];
-    if (Array.isArray(lastH.slotsSnapshot)) {
+    // History can be in any order (a server merge sorts it oldest-first), so pick the newest close by date
+    const closedAt = h => new Date(h?.endedAt || h?.startedAt || 0).getTime();
+    const lastH = appState.shiftHistory.reduce((a, b) => (closedAt(b) > closedAt(a) ? b : a));
+    const isSameBook = (a, b, jur) => String(a.packNumber) === String(b.packNumber) || isSamePhysicalPackInStore(a, b, jur);
+    if (Array.isArray(lastH?.slotsSnapshot)) {
       if (!Array.isArray(appState.soldOutThisShift)) appState.soldOutThisShift = [];
+      // Drop books this step added by mistake: an 'Opening' book must have been open in that box at the last close
+      if (appState.shiftStatus !== 'SHIFT_ENDED') {
+        const kept = appState.soldOutThisShift.filter(so => so?.soldAt !== 'Opening' || lastH.slotsSnapshot.some(p =>
+          p && p.boxNumber === so.boxNumber && p.status === 'ACTIVE' && isSameBook(p, so, so.jurisdiction || appState.lotteryJurisdiction)));
+        if (kept.length !== appState.soldOutThisShift.length) {
+          appState.soldOutThisShift = kept;
+          changed = true;
+        }
+      }
       appState.slots.forEach(s => {
         if (!s || !s.boxNumber) return;
         if (s.status !== 'ACTIVE' && s.status !== 'SOLD_OUT') return;
@@ -381,8 +328,8 @@ function sanitizeStatePacks(appState) {
         const std = getStandardPackDetails(prevS.price || 1);
         const packSize = prevS.packSize || std.packSize;
         if (prevS.currentTicket > 0 && prevS.currentTicket < packSize) {
-          const isDifferentPack = !isSamePhysicalPackInStore(s, prevS, s.jurisdiction || prevS.jurisdiction || appState.lotteryJurisdiction);
-          const alreadyInSoldOut = appState.soldOutThisShift.some(so => so.boxNumber === s.boxNumber && isSamePhysicalPackInStore(so, prevS, prevS.jurisdiction || appState.lotteryJurisdiction));
+          const isDifferentPack = !isSameBook(s, prevS, s.jurisdiction || prevS.jurisdiction || appState.lotteryJurisdiction);
+          const alreadyInSoldOut = appState.soldOutThisShift.some(so => so.boxNumber === s.boxNumber && isSameBook(so, prevS, prevS.jurisdiction || appState.lotteryJurisdiction));
           if (isDifferentPack && !alreadyInSoldOut) {
             const ticketsSold = calculateSlotSoldTickets({
               ...prevS,
@@ -4024,7 +3971,7 @@ function initPOS() {
       }
       Object.assign(state, reconciled);
     } else {
-      const preservedHistory = mergeUniqueShiftHistory(state.shiftHistory, serverState.shiftHistory);
+      const preservedHistory = dropRemovedShifts(mergeUniqueShiftHistory(state.shiftHistory, serverState.shiftHistory), serverState);
       const mergedState = mergePreservedClientFields(state, serverState);
       Object.assign(state, mergedState);
       state.shiftHistory = preservedHistory;
@@ -4129,7 +4076,7 @@ function initPOS() {
       const sidMatch = serverState?.storeId ? serverState.storeId === activeSid : true;
       if (!sidMatch) return;
       if (!shouldUseServerState(serverState, state)) return;
-      const preservedHistory = mergeUniqueShiftHistory(state.shiftHistory, serverState.shiftHistory);
+      const preservedHistory = dropRemovedShifts(mergeUniqueShiftHistory(state.shiftHistory, serverState.shiftHistory), serverState);
       const mergedState = mergePreservedClientFields(state, serverState);
       Object.assign(state, mergedState);
       state.shiftHistory = preservedHistory;

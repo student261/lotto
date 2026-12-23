@@ -24,7 +24,8 @@ import {
   compareShiftRecency,
   isEntryInShiftWindow,
   collectPriorClosedPackState,
-  findShiftIntegrityViolations
+  findShiftIntegrityViolations,
+  dropRemovedShifts
 } from './src/data.js';
 import { getCorrectionsForDate } from './src/dayReportData.js';
 import { sendMail, isMailConfigured, getMailConfigStatus, normalizeRecipients, MAX_REPORT_RECIPIENTS } from './src/server/mailer.js';
@@ -1675,6 +1676,10 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
     return res.status(400).json({ success: false, code: 'STORE_REQUIRED', message: 'Store ID is required.' });
   }
   const existingPos = await loadExistingPosState(targetStoreId, getPosStateFilePath(targetStoreId));
+  // A close removed on the server is not saved again from a device that still has it
+  if (h.endedAt && existingPos?.removedShiftEnds?.includes(h.endedAt)) {
+    return res.json({ success: true, persistedToDb: true, duplicate: true, message: 'Shift was removed from the server.' });
+  }
   const corrCheck = validateIncomingReportCorrections(req, existingPos, h);
   if (!corrCheck.ok) {
     return res.status(corrCheck.status).json({ success: false, code: corrCheck.code, message: corrCheck.message });
@@ -2756,7 +2761,8 @@ const ALLOWED_REMOVAL_MUTATIONS = new Set([
 function mergePreservedPosState(existingObj, incomingObj) {
   if (!existingObj || !incomingObj || incomingObj.__explicitWipe || incomingObj.dataCleared) return incomingObj;
   if (Array.isArray(existingObj.shiftHistory) && existingObj.shiftHistory.length > 0) {
-    incomingObj.shiftHistory = mergePreservedShiftHistory(existingObj.shiftHistory, incomingObj.shiftHistory);
+    incomingObj.shiftHistory = dropRemovedShifts(mergePreservedShiftHistory(existingObj.shiftHistory, incomingObj.shiftHistory), existingObj);
+    if (existingObj.removedShiftEnds) incomingObj.removedShiftEnds = existingObj.removedShiftEnds;
   }
   // Preserve append-only audit trail across syncs
   if (Array.isArray(existingObj.auditTrail) || Array.isArray(incomingObj.auditTrail)) {
