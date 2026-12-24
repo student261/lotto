@@ -2561,7 +2561,7 @@ function readPosStateDiskFile(targetFile) {
   }
 }
 
-async function loadExistingPosState(storeId, targetFile, dbConn = null) {
+async function loadExistingPosState(storeId, targetFile, dbConn = null, { beforeWrite = false } = {}) {
   let dbState = null;
   let diskState = null;
   let diskCorrupt = false;
@@ -2579,6 +2579,8 @@ async function loadExistingPosState(storeId, targetFile, dbConn = null) {
       }
     } catch (err) {
       if (isFatalDbConnectionError(err)) markDatabaseOffline(err);
+      // A failed read is not an empty store: never save over data that could not be read
+      if (beforeWrite && !(err instanceof SyntaxError)) throw Object.assign(new Error(err.message), { code: 'DB_OFFLINE', statusCode: 503 });
     }
   }
   const diskRes = readPosStateDiskFile(targetFile);
@@ -3129,7 +3131,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
 
         // Safety guard against uninitialized/stale clients wiping active or historical store data,
         // while locking the MySQL row inside a transaction so concurrent devices cannot overwrite each other.
-        const existingObj = await loadExistingPosState(storeId, targetFile, txOpen ? conn : null);
+        const existingObj = await loadExistingPosState(storeId, targetFile, txOpen ? conn : null, { beforeWrite: true });
         const corrValidation = validateIncomingReportCorrections(req, existingObj, stateObj);
         if (!corrValidation.ok) {
           if (txOpen) { await conn.rollback(); txOpen = false; }
@@ -3172,7 +3174,10 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
             });
             return;
           }
-          if (incomingActive === 0 && !incomingHasCommittedState && existingHasCommittedState && !stateObj.__explicitWipe && !stateObj.dataCleared) {
+          // A store with 0 boxes that has loaded the current data may start its shift
+          const startsShiftOnEmptyStore = stateObj.shiftStatus === 'IN_PROGRESS' && Boolean(stateObj.shiftStartedAt) &&
+            baseRevision >= (Number(existingObj.serverRevision) || 1) && !(existingObj.slots || []).some(s => s && s.packNumber);
+          if (incomingActive === 0 && !incomingHasCommittedState && existingHasCommittedState && !startsShiftOnEmptyStore && !stateObj.__explicitWipe && !stateObj.dataCleared) {
             if (txOpen) { await conn.rollback(); txOpen = false; }
             res.json({ success: true, ignored: true, persistedToDb: false, storeId, serverRevision: Number(existingObj.serverRevision) || 1, message: 'Existing store POS state preserved (client uninitialized).' });
             return;
@@ -3228,7 +3233,9 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
           // Reject a copy older than what another device/tab already saved
           const existingRevision = Number(existingObj.serverRevision) || 1;
           const sameDevice = baseRevision > 0 && raw.deviceId && raw.deviceId === existingObj.lastWriterDeviceId && !existingWasCleared;
-          if (baseRevision < existingRevision && !sameDevice) {
+          // An older copy never reopens a shift that is already closed, also not from the same device
+          const reopensClosedShift = existingObj.shiftStatus === 'SHIFT_ENDED' && stateObj.shiftStatus !== 'SHIFT_ENDED' && compareShiftRecency(stateObj, existingObj) === 0;
+          if (baseRevision < existingRevision && (!sameDevice || reopensClosedShift)) {
             if (txOpen) { await conn.rollback(); txOpen = false; }
             res.status(409).json({ success: false, code: 'STALE_STATE', storeId, serverRevision: existingRevision, message: 'Newer data was saved from another device. Reload to continue.' });
             return;
@@ -3399,6 +3406,9 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
   } catch (err) {
     if (err?.code === 'CORRUPT_STATE_FILE') {
       return res.status(500).json({ success: false, code: 'CORRUPT_STATE_FILE', error: err.message, message: err.message });
+    }
+    if (err?.code === 'DB_OFFLINE') {
+      return res.status(503).json({ success: false, persistedToDb: false, code: 'DB_OFFLINE', message: 'Database offline — changes were not persisted to MySQL.' });
     }
     console.error('Error synchronizing POS state:', err);
     res.status(500).json({ success: false, error: err.message });

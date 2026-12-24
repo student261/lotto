@@ -3,7 +3,22 @@
 // Communicates with local Node.js Express backend (server.js)
 // =============================================================
 
+import { buildSyncBase } from './syncBase.js';
+
 let isConnected = false;
+// Stores the server has answered for since this page opened (store id -> time of the last answer)
+const serverAnsweredAt = new Map();
+
+export function msSinceServerAnswered(storeId) {
+  return serverAnsweredAt.has(storeId) ? Date.now() - serverAnsweredAt.get(storeId) : Infinity;
+}
+
+// A blank copy this browser made up because the store has not loaded yet. It is not store data.
+export function isBlankUnloadedState(state) {
+  return Boolean(state) && !(Number(state.serverRevision) > 0) && !state.shiftStartedAt &&
+    !(state.slots || []).some(s => s && s.packNumber) &&
+    !['shiftHistory', 'inStockInventory', 'inventory', 'partialTakeOuts', 'soldOutThisShift', 'customGames', 'pendingTickets'].some(k => (state[k] || []).length > 0);
+}
 let dbInfo = { database: 'lotto_pos', host: 'localhost', port: 3306 };
 let statusListeners = [];
 
@@ -135,6 +150,78 @@ function readJsonList(key) {
   }
 }
 
+const STORE_COPY_PREFIX = 'lotto_track_pos_data_v3_';
+
+function isStorageFullError(err) {
+  return err?.name === 'QuotaExceededError' || err?.name === 'NS_ERROR_DOM_QUOTA_REACHED' || /quota/i.test(String(err?.message || ''));
+}
+
+// Spare copies of replaced old data, then copies of other stores that are already saved on the server
+function removeSpareCopies(keepKey = null) {
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter(Boolean);
+  const spare = keys.filter(k => k.startsWith('lotto_stale_archive_') || k.startsWith('lotto_pre_reset_backup_'));
+  if (spare.length === 0 && keepKey) {
+    for (const k of keys) {
+      if (!k.startsWith(STORE_COPY_PREFIX) || k === keepKey) continue;
+      try {
+        const copy = JSON.parse(localStorage.getItem(k));
+        if (copy && !copy.pendingServerSync && Number(copy.serverRevision) > 0) spare.push(k);
+      } catch (_) { }
+    }
+  }
+  spare.forEach(k => localStorage.removeItem(k));
+  return spare.length;
+}
+
+// Closed shifts the server already has are left out of the browser copy. Revision 0 makes the next load bring them all back.
+function withoutOldShifts(state, keep) {
+  const closedMs = (h) => Date.parse(h?.endedAt || h?.startedAt || '') || 0;
+  const history = Array.isArray(state?.shiftHistory) ? state.shiftHistory : [];
+  const savedUntil = Number(state?.__syncBase?.lastClose) || 0;
+  if (!savedUntil || history.length <= keep) return null;
+  const newest = new Set([...history].sort((a, b) => closedMs(b) - closedMs(a)).slice(0, keep));
+  return { ...state, serverRevision: 0, shiftHistory: history.filter(h => newest.has(h) || closedMs(h) > savedUntil) };
+}
+
+/** Save this store's copy in the browser. When the browser storage is full, old copies make room first. Throws only when nothing helps. */
+export function writeStoreCopy(key, state) {
+  const text = JSON.stringify(state);
+  try {
+    localStorage.setItem(key, text);
+    return;
+  } catch (err) {
+    if (!isStorageFullError(err)) throw err;
+    while (removeSpareCopies(key) > 0) {
+      try { localStorage.setItem(key, text); return; } catch (_) { }
+    }
+    for (const keep of [30, 10, 3, 0]) {
+      const smaller = withoutOldShifts(state, keep);
+      if (!smaller) continue;
+      try { localStorage.setItem(key, JSON.stringify(smaller)); return; } catch (_) { }
+    }
+    throw err;
+  }
+}
+
+/** Sign-in and small saves need a little free space too. */
+export function ensureStorageRoom() {
+  const probe = 'lotto_storage_probe';
+  const hasRoom = () => {
+    try { localStorage.setItem(probe, 'x'.repeat(20000)); return true; } catch (_) { return false; } finally { try { localStorage.removeItem(probe); } catch (_) { } }
+  };
+  try {
+    if (typeof localStorage === 'undefined' || hasRoom()) return;
+    removeSpareCopies();
+    for (const keep of [30, 10, 3, 0]) {
+      if (hasRoom()) return;
+      for (const key of Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter(k => k?.startsWith(STORE_COPY_PREFIX))) {
+        const smaller = withoutOldShifts(JSON.parse(localStorage.getItem(key) || 'null'), keep);
+        if (smaller) localStorage.setItem(key, JSON.stringify(smaller));
+      }
+    }
+  } catch (_) { }
+}
+
 function writeJsonList(key, items, maxLen = null) {
   try {
     if (typeof localStorage === 'undefined') return true;
@@ -153,7 +240,14 @@ function writeJsonList(key, items, maxLen = null) {
           error: `Sync queue ${key} exceeded ${maxLen} entries; oldest ${items.length - toStore.length} archived out.`
         });
       }
-      localStorage.setItem(key, JSON.stringify(toStore));
+      const text = JSON.stringify(toStore);
+      try {
+        localStorage.setItem(key, text);
+      } catch (fullErr) {
+        if (!isStorageFullError(fullErr)) throw fullErr;
+        ensureStorageRoom();
+        localStorage.setItem(key, text);
+      }
     }
     return true;
   } catch (err) {
@@ -419,6 +513,8 @@ export async function sendReportEmailViaServer(payload = {}) {
   }
 }
 
+let pageDeviceId = null;
+
 // Identifies this browser tab so two tabs on one PC never bypass 409 STALE_STATE conflict checks
 export function getDeviceId() {
   const storage = (typeof sessionStorage !== 'undefined')
@@ -427,8 +523,10 @@ export function getDeviceId() {
   if (!storage) return 'node';
   const key = 'lotto_tab_device_id';
   let id = storage.getItem(key);
-  if (!id) {
-    id = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2);
+  // A copied browser tab copies this id too, so every opened page takes its own
+  if (!id || id !== pageDeviceId) {
+    id = pageDeviceId || ((typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
+    pageDeviceId = id;
     storage.setItem(key, id);
   }
   return id;
@@ -442,7 +540,7 @@ let syncDebounceTimer = null;
 function persistSyncFlagsToLocal(state, storeId) {
   try {
     if (typeof localStorage === 'undefined' || !state || !storeId) return true;
-    localStorage.setItem(`lotto_track_pos_data_v3_${storeId}`, JSON.stringify(state));
+    writeStoreCopy(`${STORE_COPY_PREFIX}${storeId}`, state);
     return true;
   } catch (err) {
     console.error(`Failed saving sync flags locally for ${storeId}:`, err?.message || err);
@@ -456,7 +554,7 @@ function persistSyncFlagsToLocal(state, storeId) {
   }
 }
 
-export async function syncPOSStateToDB(state, immediate = false) {
+export async function syncPOSStateToDB(state, immediate = false, { timeoutMs = null } = {}) {
   if (!state) return { ok: false, offline: false, persistedToDb: false, status: 400, error: 'Missing state' };
   if (typeof window !== 'undefined' && typeof window.__isAdminReadOnlyClientStore === 'function' && window.__isAdminReadOnlyClientStore(state.storeId)) {
     return { ok: false, offline: false, persistedToDb: false, readOnly: true, status: 403, error: 'REAL CLIENT STORE: view only. Enable editing to make changes.' };
@@ -466,6 +564,10 @@ export async function syncPOSStateToDB(state, immediate = false) {
   const storeId = state.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
 
   const doSync = async () => {
+    if (isBlankUnloadedState(state) && msSinceServerAnswered(storeId) === Infinity) {
+      emitSyncStatus({ status: 'pending', storeId, error: 'Waiting to synchronize changes...' });
+      return { ok: false, offline: true, persistedToDb: false, error: 'Store not loaded yet' };
+    }
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         state.pendingServerSync = true;
@@ -474,14 +576,15 @@ export async function syncPOSStateToDB(state, immediate = false) {
         return { ok: false, offline: true, persistedToDb: false, error: 'Browser offline' };
       }
       const headers = getAuthHeaders({ 'x-store-id': storeId });
-      const body = JSON.stringify({ storeId, state, deviceId: getDeviceId() });
+      const body = JSON.stringify({ storeId, state: { ...state, __syncBase: undefined }, deviceId: getDeviceId() });
       const res = await fetch(`/api/sync-pos-state?storeId=${encodeURIComponent(storeId)}`, {
         method: 'POST',
         headers,
         body,
         // Browsers reject keepalive requests over 64 KB outright; a full rack is bigger, so send those normally
         keepalive: body.length < 60000,
-        signal: AbortSignal.timeout(15000)
+        // A store with many closed shifts is a big save: give a slow line time to send it
+        signal: AbortSignal.timeout(timeoutMs || Math.min(120000, Math.max(15000, Math.round(body.length / 20))))
       });
       if (res.status === 403) {
         state.pendingServerSync = true;
@@ -548,7 +651,10 @@ export async function syncPOSStateToDB(state, immediate = false) {
         return { ok: false, offline: true, persistedToDb: false, status: res.status, error: okData.message || 'Database offline' };
       }
       if (okData?.serverRevision) state.serverRevision = okData.serverRevision;
-      if (state.pendingServerSync) delete state.pendingServerSync;
+      const sentState = JSON.parse(body).state;
+      state.__syncBase = buildSyncBase(sentState);
+      // Something was changed while this save was on its way: it still has to be sent
+      if (state.pendingServerSync && state.lastSavedAt === sentState.lastSavedAt) delete state.pendingServerSync;
       persistSyncFlagsToLocal(state, storeId);
       emitSyncStatus({ status: 'synced', storeId, serverRevision: okData?.serverRevision });
       return { ok: true, offline: false, persistedToDb: true, status: res.status, serverRevision: okData?.serverRevision };
@@ -797,11 +903,11 @@ export async function configureTicketOnDB(configData) {
   return sendInventoryOpToServer('configure_ticket', configData, { isRetry: false });
 }
 
-export async function loadPOSStateFromDB(targetStoreId = null) {
+export async function loadPOSStateFromDB(targetStoreId = null, { timeoutMs = null } = {}) {
   const storeId = targetStoreId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
   try {
     const headers = getAuthHeaders({ 'x-store-id': storeId });
-    const res = await fetch(`/api/load-pos-state?storeId=${encodeURIComponent(storeId)}`, { headers, signal: AbortSignal.timeout(4000) });
+    const res = await fetch(`/api/load-pos-state?storeId=${encodeURIComponent(storeId)}`, { headers, signal: AbortSignal.timeout(timeoutMs || (serverAnsweredAt.has(storeId) ? 4000 : 20000)) });
     if (res.status === 403) {
       await handleStoreAccessForbidden(res);
       const errData = await res.clone().json().catch(() => null);
@@ -817,9 +923,14 @@ export async function loadPOSStateFromDB(targetStoreId = null) {
       if (data && data.success && data.state) {
         // Strict guard: ensure data belongs to the requested store
         if (!data.storeId || data.storeId === storeId) {
+          serverAnsweredAt.set(storeId, Date.now());
+          // The "not sent yet" mark belongs to the device that saved, not to every device that loads this copy
+          delete data.state.pendingServerSync;
+          if (Array.isArray(data.state.slots)) data.state.__syncBase = buildSyncBase(data.state);
           return data.state;
         }
       }
+      if (data && data.success === false && data.storeId === storeId) serverAnsweredAt.set(storeId, Date.now());
       return null;
     }
     const errData = await res.clone().json().catch(() => null);

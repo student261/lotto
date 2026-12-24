@@ -2,7 +2,7 @@
 import './style.css';
 import './design-system.css';
 import './responsive.css';
-import { loadState, saveState, shouldUseServerState, mergePreservedClientFields, dropRemovedShifts, reconcileConflictingStates, generateShiftId, compareShiftRecency, getShiftRemovedCount, isEntryInShiftWindow, isTrulySoldOutRecord, collectPriorClosedPackState, findShiftIntegrityViolations, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, recordInventoryMutation, recordInventoryAudit, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber } from './data.js';
+import { loadState, saveState, booksOnlyOnThisDevice, shouldUseServerState, mergePreservedClientFields, dropRemovedShifts, reconcileConflictingStates, generateShiftId, compareShiftRecency, getShiftRemovedCount, isEntryInShiftWindow, isTrulySoldOutRecord, collectPriorClosedPackState, findShiftIntegrityViolations, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, recordInventoryMutation, recordInventoryAudit, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber } from './data.js';
 import { sfx, voice } from './audio.js';
 import { setupDayReportHandlers, openDayReportModal, printDayReport, populateDayReportDOM } from './dayReportRenderer.js';
 import { getDayReportData, getScreenDayReportData, canUserCorrectReports, applyManualReportCorrection, applyCorrectionsToShiftRows, getCorrectionsForDate } from './dayReportData.js';
@@ -10,7 +10,7 @@ import { getInventoryScreenData, REFERENCE_IN_STOCK_PACKS } from './inventoryDat
 import { getHistoryScreenData, getDailyReportData } from './historyData.js';
 import { getSettingsGamesList, REFERENCE_MODERN_SETTINGS_GAMES } from './gamesData.js';
 import { getSettingsPeopleList, getSettingsRolesPeopleList, REFERENCE_MODERN_SETTINGS_PEOPLE, findUserByCredentials, lookupUserAssignedStore, getAllAuthUsers, getRegisteredUsers, saveRegisteredUsers, isCurrentAdmin, verifyAdminCredentials } from './clerksData.js';
-import { initDatabaseSync, checkMySQLStatus, getAuthHeaders, saveShiftReportToDB, syncHistoricalShiftsToDB, flushPendingOfflineQueues, logTicketScanToDB, loadPOSStateFromDB, syncPOSStateToDB, savePendingTicketToDB, configureTicketOnDB, getPendingOfflineCounts, retryFailedSyncItems, fetchReportEmailStatuses, sendReportEmailViaServer } from './dbSync.js';
+import { initDatabaseSync, ensureStorageRoom, checkMySQLStatus, getAuthHeaders, saveShiftReportToDB, syncHistoricalShiftsToDB, flushPendingOfflineQueues, logTicketScanToDB, loadPOSStateFromDB, msSinceServerAnswered, isBlankUnloadedState, syncPOSStateToDB, savePendingTicketToDB, configureTicketOnDB, getPendingOfflineCounts, retryFailedSyncItems, fetchReportEmailStatuses, sendReportEmailViaServer } from './dbSync.js';
 import { openDaySettlementModal, openPastDaysModal } from './settlementHistoryModals.js';
 import { initAdminDashboardScreen, initManageTicketsScreen } from './adminUiHandlers.js';
 import { checkStoreCanSell, getLocalAdminState, saveLocalAdminState, fetchStoreEditLockStatus, unlockAdminStoreEdit, lockAdminStoreEdit } from './adminStoreSync.js';
@@ -54,6 +54,7 @@ if (typeof window !== 'undefined') {
 }
 console.info(`[LottoTrack Pro] Build ID: ${BUILD_ID}`);
 
+ensureStorageRoom();
 let state = loadState();
 Object.defineProperty(window, 'state', {
   get: () => state,
@@ -298,7 +299,9 @@ function sanitizeStatePacks(appState) {
     const recJur = rec.jurisdiction || appState.lotteryJurisdiction;
     const inSafe = (appState.inStockInventory || []).some(p => p && p.packNumber && isSamePhysicalPackInStore(p, rec, recJur));
     const inRemoved = (appState.partialTakeOuts || []).some(p => p && p.packNumber && isSamePhysicalPackInStore(p, rec, recJur));
-    return inSafe || inRemoved;
+    // A book moved or swapped to another box is still being sold there
+    const inOtherBox = appState.slots.some(p => p && p.packNumber && p.status !== 'EMPTY' && Number(p.boxNumber) !== Number(rec.boxNumber) && isSamePhysicalPackInStore(p, rec, recJur));
+    return inSafe || inRemoved || inOtherBox;
   };
 
   // Auto-heal current shift state ONLY if an ACTIVE pack from last shift was directly replaced by a different active/sold-out pack
@@ -313,7 +316,7 @@ function sanitizeStatePacks(appState) {
       // Drop books this step added by mistake: an 'Opening' book must have been open in that box at the last close
       if (appState.shiftStatus !== 'SHIFT_ENDED') {
         const kept = appState.soldOutThisShift.filter(so => so?.soldAt !== 'Opening' || lastH.slotsSnapshot.some(p =>
-          p && p.boxNumber === so.boxNumber && p.status === 'ACTIVE' && isSameBook(p, so, so.jurisdiction || appState.lotteryJurisdiction)));
+          p && p.boxNumber === so.boxNumber && p.status === 'ACTIVE' && isSameBook(p, so, so.jurisdiction || appState.lotteryJurisdiction)) && !isPackReturnedOrRemoved(so));
         if (kept.length !== appState.soldOutThisShift.length) {
           appState.soldOutThisShift = kept;
           changed = true;
@@ -401,7 +404,8 @@ function sanitizeStatePacks(appState) {
     });
   }
 
-  if (changed) saveState(appState);
+  // Automatic clean-up is not a user change: it is kept here and goes to the server with the next real change
+  if (changed) saveState(appState, null, { skipSync: !appState.pendingServerSync });
 }
 sanitizeStatePacks(state);
 
@@ -2884,7 +2888,7 @@ function sanitizeAndMigrateSlots() {
   }
 
   if (modified) {
-    saveState(state);
+    saveState(state, null, { skipSync: !state.pendingServerSync });
   }
 }
 
@@ -4035,11 +4039,16 @@ function initPOS() {
       // Layer 2: local copy is from an older shift than the server — replace outright, archive old copy, never merge boxes.
       const archEntry = archiveStaleLocalCopy(sid, state, 'Local copy was from an older shift than server');
       const nextAudit = [archEntry, ...(Array.isArray(serverState.auditTrail) ? serverState.auditTrail : [])].slice(0, 500);
+      const newBooks = booksOnlyOnThisDevice(state, serverState);
       Object.keys(state).forEach(k => delete state[k]);
       Object.assign(state, JSON.parse(JSON.stringify(serverState)));
       state.auditTrail = nextAudit;
       state.serverRevision = Number(serverState.serverRevision) || 1;
       delete state.pendingServerSync;
+      if (newBooks.length > 0) {
+        state.inStockInventory = [...(state.inStockInventory || []), ...newBooks];
+        void syncPOSStateToDB(state);
+      }
       if (typeof showToast === 'function') {
         showToast('Old data replaced. Latest store data loaded.', 'warning');
       }
@@ -4087,6 +4096,8 @@ function initPOS() {
     if (typeof populateSettingsInputs === 'function') populateSettingsInputs();
     return true;
   }
+
+  window.__applyLoadedServerState = applyLoadedServerState;
 
   // Multi-device synchronization: fetch latest active state from backend server when authenticated
   if (hasSyncSession()) {
@@ -4146,9 +4157,13 @@ function initPOS() {
     if (signInView && signInView.style.display === 'flex') return;
 
     const activeSid = getCurrentStoreId();
-    if (!activeSid || state.shiftStatus === 'SCANNING_END_SHIFT' || state.isUpdatingInventory) return;
+    if (!activeSid || state.isUpdatingInventory) return;
+    // During End Shift nothing is loaded over the scans, except when another device already closed this shift and nothing here is unsent
+    const isScanningHere = () => state.shiftStatus === 'SCANNING_END_SHIFT' && (state.pendingServerSync || _isGeneratingEndShiftReport);
+    if (isScanningHere()) return;
     loadPOSStateFromDB(activeSid).then(serverState => {
-      if (state.shiftStatus === 'SCANNING_END_SHIFT') return;
+      if (isScanningHere()) return;
+      if (state.shiftStatus === 'SCANNING_END_SHIFT' && !(serverState?.shiftStatus === 'SHIFT_ENDED' && compareShiftRecency(state, serverState) === 0) && !(serverState && compareShiftRecency(state, serverState) < 0)) return;
       if (serverState && compareShiftRecency(state, serverState) < 0) {
         applyLoadedServerState(serverState, activeSid);
         return;
@@ -4195,6 +4210,7 @@ function initPOS() {
     if (!activeSid) return;
     const serverState = await loadPOSStateFromDB(activeSid).catch(() => null);
     if (!serverState || !Array.isArray(serverState.slots)) return;
+    const newBooks = booksOnlyOnThisDevice({ ...state, pendingServerSync: true }, serverState);
     const archEntry = archiveStaleLocalCopy(activeSid, state, 'Server rejected stale shift (409 STALE_SHIFT)');
     const nextAudit = [archEntry, ...(Array.isArray(serverState.auditTrail) ? serverState.auditTrail : [])].slice(0, 500);
     Object.keys(state).forEach(k => delete state[k]);
@@ -4203,9 +4219,10 @@ function initPOS() {
     state.storeId = activeSid;
     state.serverRevision = Number(serverState.serverRevision) || 1;
     delete state.pendingServerSync;
+    if (newBooks.length > 0) state.inStockInventory = [...(state.inStockInventory || []), ...newBooks];
     window.state = state;
     window.__state = state;
-    saveState(state, activeSid, { skipSync: true });
+    saveState(state, activeSid, { skipSync: newBooks.length === 0 });
     if (typeof updateStoreBrandDisplay === 'function') updateStoreBrandDisplay();
     renderHeaderAndMetrics();
     renderDispenserRack();
@@ -5266,7 +5283,7 @@ function renderSlotsRibbon() {
   const configuredBoxes = boxCounts.totalBoxes;
   if (state.totalSlots !== configuredBoxes || !Array.isArray(state.slots) || state.slots.length < configuredBoxes) {
     sanitizeAndMigrateSlots();
-    saveState(state);
+    saveState(state, null, { skipSync: !state.pendingServerSync });
   }
 
   slotsRibbon.innerHTML = '';
@@ -8216,10 +8233,11 @@ function tryHandleRawActiveBoxWrongTicket(parsedTicket, rawBarcode, epoch = null
   if (!parsedTicket?.isValid && /out of roll range/i.test(parsedTicket?.error || '')) {
     const m = norm.match(/^(\d{4})[-_/\s.:]+(\d{5,7})[-_/\s.:]+(\d)[-_/\s.:]+(\d{1,3})/);
     if (m) {
-      const [, gameNum, packDigits, , tktDigits] = m;
+      const [, gameNum, packDigits, checkDigits, tktDigits] = m;
       const slot = (state.slots || []).find(s =>
         isBoxActive(s) &&
         slotMatchesGameNumber(s, gameNum) &&
+        (packDigits.length !== 6 || !/^\d{7}$/.test(String(s.packNumber || '')) || String(s.packNumber).slice(6) === checkDigits) &&
         String(s.packNumber || '').replace(/\D/g, '').startsWith(packDigits.slice(0, 6))
       );
       if (slot) {
@@ -8492,6 +8510,8 @@ function setupFixTicketPositionKeypad() {
   };
   fixTicketPositionModal?.addEventListener('cancel', () => {
     pendingFixPositionEndShiftSlot = null;
+    pendingSoldOutRecovery = null;
+    pendingRestorePack = null;
   });
   closeFixTicketPosBtn?.addEventListener('click', handleCancelFix);
   btnCancelFixTicketPos?.addEventListener('click', handleCancelFix);
@@ -9497,11 +9517,14 @@ function quickSellTicket(slot, barcodeScanned = null, skipIncrement = false, exp
 }
 
 function recordUndoAction(action) {
+  action.undoShiftStart = state.shiftStartedAt || null;
   undoHistory.push(action);
   if (undoHistory.length > 50) undoHistory.shift();
 }
 
 function handleUndoAction() {
+  // Undo never reaches back into a shift that is already closed
+  undoHistory = undoHistory.filter(a => a.undoShiftStart === (state.shiftStartedAt || null));
   if (undoHistory.length === 0) {
     sfx.alert();
     showToast('Nothing to undo.', 'info');
@@ -10682,6 +10705,28 @@ function rollbackEndShiftClose(snapshot, errMsg = 'Could not save shift close. C
 }
 
 async function finalizeEndShiftServerSync(snapshot, { renderOnFinish = false, commitPayload = null } = {}) {
+  // Another device saved first: join its changes into this close and send again, so the cashier is never blocked
+  const beforeJoin = { __syncBase: state.__syncBase, serverRevision: state.serverRevision };
+  const joinAndRetry = async (firstRes) => {
+    let res = firstRes;
+    for (let attempt = 0; attempt < 5 && res && !res.ok && !res.offline && (res.code === undefined && res.conflict); attempt++) {
+      const sid = state.storeId || getCurrentStoreId();
+      const serverState = await loadPOSStateFromDB(sid).catch(() => null);
+      if (getCurrentStoreId() !== sid) break;
+      if (!serverState || !Array.isArray(serverState.slots)) return { ok: false, offline: true };
+      const mine = { ...JSON.parse(JSON.stringify(commitPayload || state)), shiftStatus: 'SHIFT_ENDED', __syncBase: state.__syncBase };
+      if (compareShiftRecency(mine, serverState) < 0) break;
+      const joined = reconcileConflictingStates(mine, serverState);
+      if (joined.shiftStatus !== 'SHIFT_ENDED') break;
+      joined.storeId = sid;
+      commitPayload = joined;
+      Object.assign(state, JSON.parse(JSON.stringify(joined)), { shiftStatus: snapshot?.shiftStatus || state.shiftStatus });
+      window.state = state;
+      window.__state = state;
+      res = await syncPOSStateToDB(commitPayload, true, { timeoutMs: 15000 });
+    }
+    return res;
+  };
   const applyLocalAndFinish = (isPendingSync) => {
     if (state.dataCleared) state.dataCleared = false;
     state.shiftStatus = 'SHIFT_ENDED';
@@ -10693,7 +10738,8 @@ async function finalizeEndShiftServerSync(snapshot, { renderOnFinish = false, co
       delete state.pendingServerSync;
     }
     const saved = saveState(state, null, { skipSync: true });
-    if (!saved) {
+    // When the server has the closed shift it is closed, also when this browser has no storage left
+    if (!saved && isPendingSync) {
       rollbackEndShiftClose(snapshot, 'Failed to save shift close to browser storage. Changes were rolled back.');
       return false;
     }
@@ -10702,10 +10748,11 @@ async function finalizeEndShiftServerSync(snapshot, { renderOnFinish = false, co
   };
 
   try {
-    const syncRes = await syncPOSStateToDB(commitPayload || state, true);
+    const syncRes = await joinAndRetry(await syncPOSStateToDB(commitPayload || state, true, { timeoutMs: 15000 }));
     if (syncRes && syncRes.ok) {
       const nextRev = syncRes.serverRevision || commitPayload?.serverRevision;
       if (nextRev) state.serverRevision = nextRev;
+      if (commitPayload?.__syncBase) state.__syncBase = commitPayload.__syncBase;
       if (!applyLocalAndFinish(false)) return { ok: false };
       void refreshReportEmailStatusUI();
       return { ok: true };
@@ -10715,6 +10762,7 @@ async function finalizeEndShiftServerSync(snapshot, { renderOnFinish = false, co
       showToast('Shift closed locally. Server offline — synchronization is pending.', 'warning', 'Saved in browser storage');
       return { ok: true, offline: true, pendingSync: true };
     }
+    Object.assign(state, beforeJoin);
     rollbackEndShiftClose(
       snapshot,
       syncRes?.error ? `Shift close failed: ${syncRes.error}` : 'Server error saving shift close. Changes were rolled back.'
@@ -12087,8 +12135,42 @@ function promptStartNewShift() {
   }, 100);
 }
 
-function executeStartNewShift(newCashier = null, newFloat = 0, skipIntegrityGuard = false) {
-  if (!skipIntegrityGuard && checkAndHandleShiftIntegrityBlock('Start Shift', () => executeStartNewShift(newCashier, newFloat, true))) {
+let _startShiftWaitingForLoad = false;
+
+// Never start a shift on a store that has not loaded: keep loading, then start.
+// Returns true when the caller must wait; the shift then starts by itself after the load.
+function waitForStoreLoadBeforeStart(start) {
+  const sid = getCurrentStoreId();
+  if (!hasSyncSession() || !localStorage.getItem('lotto_session_user')) return false;
+  if (_startShiftWaitingForLoad) return true;
+  const mustLoad = () => isBlankUnloadedState(state) && msSinceServerAnswered(sid) === Infinity;
+  // This device has its own copy: only check for newer data if the last answer is old (device was asleep)
+  const lastAnswer = msSinceServerAnswered(sid);
+  const checkOnce = Number.isFinite(lastAnswer) && lastAnswer > 40000 && navigator.onLine !== false;
+  if (!mustLoad() && !checkOnce) return false;
+  _startShiftWaitingForLoad = true;
+  (async () => {
+    try {
+      do {
+        const serverState = await loadPOSStateFromDB(sid, checkOnce ? { timeoutMs: 3000 } : {}).catch(() => null);
+        if (getCurrentStoreId() !== sid || !hasSyncSession()) return;
+        if (serverState) window.__applyLoadedServerState?.(serverState, sid);
+        if (mustLoad()) await new Promise(r => setTimeout(r, 2000));
+      } while (mustLoad());
+    } finally {
+      _startShiftWaitingForLoad = false;
+    }
+    if (getCurrentStoreId() === sid && state.shiftStatus === 'SHIFT_ENDED') start();
+    else renderHeaderAndMetrics();
+  })();
+  return true;
+}
+
+function executeStartNewShift(newCashier = null, newFloat = 0, skipIntegrityGuard = false, storeChecked = false) {
+  if (!storeChecked && waitForStoreLoadBeforeStart(() => executeStartNewShift(newCashier, newFloat, skipIntegrityGuard, true))) {
+    return;
+  }
+  if (!skipIntegrityGuard && checkAndHandleShiftIntegrityBlock('Start Shift', () => executeStartNewShift(newCashier, newFloat, true, true))) {
     return;
   }
   const startShiftConfirmModal = document.getElementById('startShiftConfirmModal');
@@ -15648,9 +15730,22 @@ function updateSetBoxOpenPreview() {
   updateFullBookSaleButtonDisplay();
 }
 
+// A put-back that was started and not finished must never be used for another book
+function dropPutBackOfOtherBook(barcode) {
+  const pack = pendingSoldOutRecovery?.pack || pendingRestorePack;
+  if (!pack) return;
+  const jur = state.lotteryJurisdiction;
+  const parsed = parseScAwareStoreBarcode(barcode, jur);
+  const packNum = extractAuthoritativePackNumber(parsed, barcode, resolveFallbackPackFromBarcode(barcode, jur) || '');
+  if (!packNum || isSamePhysicalPackInStore(pack, buildPackIdentityRef(parsed, packNum, parsed?.gameNumber || '', jur), jur)) return;
+  pendingSoldOutRecovery = null;
+  pendingRestorePack = null;
+}
+
 function openSetBoxModal(barcode) {
   if (!barcode) barcode = pendingSetBoxBarcode || setTicketDetailsModal?.dataset.barcode;
   if (!barcode) return;
+  dropPutBackOfOtherBook(barcode);
   const prevPendingBarcode = pendingSetBoxBarcode;
   pendingSetBoxBarcode = barcode;
   setBoxModalOpenedAt = Date.now();
@@ -16775,7 +16870,22 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           ? ticketNum
           : ((restorePack.closeTicket !== undefined && restorePack.closeTicket !== null && restorePack.closeTicket < firstRecNum + packSize) ? restorePack.closeTicket : firstRecNum));
 
+      // Tickets this book already sold in this shift stay counted: keep the opening it had in this shift
+      const samePackSoldThisShift = [
+        ...(state.soldOutThisShift || []).filter(so => isSamePhysicalPackInStore(so, setBoxRef, setBoxJur)),
+        ...(state.slots || []).filter(s => isBoxSoldOut(s) && !s.carriedOverSoldOut && isSamePhysicalPackInStore(s, setBoxRef, setBoxJur))
+      ];
+      const shiftOpenings = samePackSoldThisShift
+        .filter(r => r.startTicket !== undefined && r.startTicket !== null)
+        .map(r => Number(r.startTicket));
+      const openingPos = isActiveStoreCountUpOnly() ? Math.min(restoredPos, ...shiftOpenings) : restoredPos;
+      samePackSoldThisShift.forEach(s => { if (s !== slot && state.slots.includes(s)) resetSlotToEmpty(s); });
+
       slot.status = 'ACTIVE';
+      slot.isSoldOut = false;
+      slot.declaredOutThere = false;
+      delete slot.carriedOverSoldOut;
+      delete slot.endShiftResolution;
       slot.gameId = restorePack.gameId || (detectedGame ? detectedGame.id : (matchedCustomGame ? matchedCustomGame.id : 'g101'));
       slot.gameName = finalName;
       slot.price = finalPrice;
@@ -16788,7 +16898,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       // Store barcodePrefix for cross-game verification
       slot.barcodePrefix = restorePack.barcodePrefix || (parsed && parsed.gameNumber) || (matchedCustomGame && matchedCustomGame.barcodePrefix ? matchedCustomGame.barcodePrefix : (game && game.barcodePrefix ? game.barcodePrefix : ''));
 
-      slot.startTicket = restoredPos;
+      slot.startTicket = openingPos;
       slot.currentTicket = restoredPos;
       slot.packStartTicket = restorePack.packStartTicket !== undefined ? restorePack.packStartTicket : firstRecNum;
       slot.recoveredFromSoldOut = true;
@@ -16802,7 +16912,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const priorCumulative = (pendingSoldOutRecovery && isActiveStoreCountUpOnly())
         ? Math.max(0, restoredPos - firstRecNum)
         : rawPriorCumulative;
-      slot.packCumulativeSoldBase = priorCumulative;
+      slot.packCumulativeSoldBase = Math.max(0, priorCumulative - (restoredPos - openingPos));
       slot.packCumulativeSold = priorCumulative;
 
       slot.activatedThisShift = false; // Restored pack, NOT a brand new #00 pack
@@ -17522,6 +17632,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       }
       isTransitioningSetBoxStep = false;
       window.__activatingEndShiftSlot = null;
+      pendingSoldOutRecovery = null;
+      pendingRestorePack = null;
       if (setBoxModal && setBoxModal.open) setBoxModal.close();
     }
 
@@ -19831,7 +19943,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (targetSlot.scannedInEndShift) {
         let ticketUpdated = false;
         const prevTicket = targetSlot.currentTicket;
-        if (parsedTicket && parsedTicket.ticketNumber !== null) {
+        if (parsedTicket && parsedTicket.ticketNumber !== null && parsedTicket.ticketNumber !== undefined) {
           const { packSize, firstTicket, lastTicket } = getPackTicketBounds(targetSlot);
           if (parsedTicket.ticketNumber >= firstTicket && parsedTicket.ticketNumber <= lastTicket) {
             if (targetSlot.currentTicket !== parsedTicket.ticketNumber) {
@@ -19934,7 +20046,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const prevTicket = targetSlot.currentTicket;
 
       // If a valid ticket number was extracted from the scanned barcode, update currentTicket
-      if (parsedTicket && parsedTicket.ticketNumber !== null) {
+      if (parsedTicket && parsedTicket.ticketNumber !== null && parsedTicket.ticketNumber !== undefined) {
         targetSlot.currentTicket = parsedTicket.ticketNumber;
         if (parsedTicket.hasExplicitSecurityCode && parsedTicket.securityCode) {
           targetSlot.currentSecurityCode = parsedTicket.securityCode;
@@ -20119,7 +20231,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
       // Check if this scanned ticket belongs to a Partial Take Out pack in storage
       const matchingPto = (state.partialTakeOuts || []).find(pto => {
-        if (!pto.packNumber || !normalTargetRef) return false;
+        if (!pto.packNumber || !normalTargetRef || pto.status === 'ARCHIVED') return false;
         return isSamePhysicalPackInStore(pto, normalTargetRef, normalJur);
       });
 
@@ -20379,7 +20491,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       }
       const isDaily = state.settings?.operationMode !== 'SHIFTS';
       const soldOutPack = findPreviouslySoldOutPack(parsedTicket, rawBarcode);
-      if (soldOutPack) {
+      // A returned book that is back in stock was never sold out: choose a box (same as End Shift)
+      const isReturnedBookInStock = Boolean(soldOutPack?.isReturned) && !isTrulySoldOutRecord(soldOutPack) && Boolean(findInStockPack(parsedTicket, rawBarcode)?.item);
+      if (soldOutPack && !isReturnedBookInStock) {
         openSoldOutRecoveryFlow(soldOutPack, rawBarcode, parsedTicket);
         return;
       }
@@ -23781,6 +23895,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       }
 
       // Persist login session and remembered user
+      ensureStorageRoom();
       const sessionPayload = JSON.stringify({
         name: user.name,
         username: user.username || user.signInName,
@@ -23850,7 +23965,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
       let loadedServerState = null;
       try {
-        loadedServerState = await loadPOSStateFromDB(targetStoreId);
+        loadedServerState = await loadPOSStateFromDB(targetStoreId, { timeoutMs: 4000 });
       } catch (_) { }
 
       const localState = loadState(targetStoreId);
