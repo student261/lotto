@@ -46,11 +46,11 @@ async function test(name, fn) {
 }
 
 // --- Static / unit checks ---
-await test('Fix D: SC_PENDING_PACK_SIZES lists all 25 null SC games and keeps them null (none invented)', async () => {
+await test('Fix D: SC_PENDING_PACK_SIZES lists all 21 null SC games and keeps them null (none invented)', async () => {
   const nullGames = SCEL_GAMES.filter(g => g.packSize === null).map(g => g.gameNumber).sort();
   const pendingKeys = Object.keys(SC_PENDING_PACK_SIZES).sort();
   assert.deepEqual(pendingKeys, nullGames);
-  assert.equal(pendingKeys.length, 25);
+  assert.equal(pendingKeys.length, 21);
   for (const k of pendingKeys) assert.equal(SC_PENDING_PACK_SIZES[k], null, `SC game ${k} must remain null until owner confirms`);
 });
 

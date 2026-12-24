@@ -113,12 +113,12 @@ const CSV_56_GAMES = [
   ['1660', '$100, $200 or $300!', 10, true, true],
   ['1665', '200X', 20, true, true],
   ['1666', 'Junior Jumbo Bucks', 1, true, true],
-  ['1667', '3 Times Lucky', 1, true, false],
+  ['1667', '3 Times Lucky', 1, false, false],
   ['1668', 'Star Power', 5, true, true],
   ['1669', 'Winning Spree', 10, true, false],
   ['1670', 'Hit $100', 2, false, false],
   ['1671', 'Hit $250', 5, false, false],
-  ['1672', 'Treasure Hunt', 3, true, true],
+  ['1672', 'Treasure Hunt', 3, false, true],
   ['1673', 'SUPER LOTERIA™', 5, false, false],
   ['1674', 'Gold Vault Extra Play', 10, false, true],
   ['1675', 'Tic Tac Doubler', 2, false, false],
@@ -155,8 +155,8 @@ const CSV_56_GAMES = [
   ['1712', '5 Times Lucky', 5, false, false],
   ['1713', '10 Times Lucky', 10, false, false],
   ['1714', '25 Times Lucky', 20, false, false],
-  ['1716', 'Power Spot Bingo', 3, true, false],
-  ['1722', 'Lady Jumbo Bucks Crossword', 3, true, false]
+  ['1716', 'Power Spot Bingo', 3, false, false],
+  ['1722', 'Lady Jumbo Bucks Crossword', 3, false, false]
 ];
 
 const REPRICED_7 = new Set(['1646', '1665', '1676', '1677', '1683', '1688', '1691']);

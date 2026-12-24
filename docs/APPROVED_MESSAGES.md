@@ -3,7 +3,7 @@
 Generated from the working folder for `tests/test-behavior-snapshot.test.mjs`.
 Do NOT add, remove, or change any user-visible popup, block, toast, banner, or voice message without owner approval.
 
-- Total entries locked: **373**
+- Total entries locked: **374**
 - Added or changed since **16 Dec 2026** (post-`1c4393a`): **52**
 
 | Category | Location | Text | Behavior | Since |
@@ -50,6 +50,7 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | dialog-title | app/index.html:5093 | modalStoreApplication: Subscribe & Launch Your LottoTrack Pro Store | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:5019 | modalStoreFeedback: 💬 Report an Issue / Send Feedback | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:9264 | pastDaysModal: Past days | shows popup | pre-2026-12-17 |
+| dialog-title | app/index.html:9877 | rbDuplicateModal: Book already added | shows popup | Owner approved, 24 Dec 2026 |
 | dialog-title | app/index.html:9876 | receiveBookModernModal: Receive a book | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:6954 | setBoxModal: Box number | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:6815 | setTicketDetailsModal: 5X Money | shows popup | pre-2026-12-17 |
@@ -389,6 +390,8 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | voice-error | src/main.js:1240 | Check the ticket for box <expr>. | warns (voice) | Owner answer, 22 Dec 2026 (replaces 20a) |
 
 > Note (Owner answer, 22 Dec 2026): In Settings > "Email reports to" (`app/index.html:3934`, `src/main.js`), each saved email displays an "Auto-send" switch next to Remove and caption reads `"Reports are emailed automatically to emails with Auto-send on."` (replacing `"Every closed shift report is emailed here."`); no new popups, modals, toasts, or voice prompts added.
+
+> Note (Owner approved, 24 Dec 2026): `#activationModal` opened without a scanned book is empty (title `"Scan the book"`). `Add` / `Add in Stock` with no book shows the inline message `"Scan the book, or choose the game and type the pack number."` In Receive a book, the existing "already in inventory" / "already assigned to Box #N" text is also shown in a popup (`#rbDuplicateModal`, title `"Book already added"`, one `OK` button).
 
 ## Guided Tour Messages (tour, owner asked 22 Dec 2026)
 

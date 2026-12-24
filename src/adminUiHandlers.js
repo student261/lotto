@@ -1539,7 +1539,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       if (refInput) refInput.value = `ALC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
       const packInp = document.getElementById('adminAllocPackNumInput');
-      if (packInp) packInp.value = String(Math.floor(100000 + Math.random() * 900000));
+      if (packInp) packInp.value = '';
     }
 
     document.getElementById('adminCreateAllocForm')?.addEventListener('submit', async (e) => {

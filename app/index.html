@@ -9873,6 +9873,16 @@
   </dialog>
 
   <!-- 6. Receive a Book Modal (Matching Inventory.dc.html lines 173-242 and user reference design) -->
+  <!-- Popup on top of Receive a book: this book is already in inventory or in a box -->
+  <dialog id="rbDuplicateModal"
+    style="width: 420px; max-width: 95vw; border-radius: 12px; border: 2px solid #ef4444; padding: 0; overflow: hidden; background: var(--bg-surface); box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
+    <h3 style="background: #dc2626; color: #ffffff; padding: 12px 16px; margin: 0; font-weight: 800; font-size: 1rem;">Book already added</h3>
+    <form method="dialog" style="padding: 24px 20px; text-align: center;">
+      <p id="rbDuplicateText" style="font-weight: 700; font-size: 1.05rem; color: var(--text-primary); margin: 0 0 20px;"></p>
+      <button type="submit" class="btn btn-primary" style="min-width: 120px; font-weight: 800;">OK</button>
+    </form>
+  </dialog>
+
   <dialog id="receiveBookModernModal" class="lt-modal-dialog">
     <div class="scrim modal-scrim-wrap lt" id="receiveBookScrim">
       <div class="modal rb" role="dialog" aria-modal="true" aria-labelledby="rec-h" onclick="event.stopPropagation()">

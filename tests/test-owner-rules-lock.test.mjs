@@ -195,17 +195,17 @@ await test('Rule 19 (Issue 2 CLOSED): GA & SC barcodes with 004 preserve ticket 
   assert.equal(Number(pGa.ticketNumber), 4);
 });
 
-await test('Rules 20b, 20c, 20d, 20e: #1812 spec, 25 null SC pack sizes, manual sold-out check, and SOLD OUT banner locked', async () => {
+await test('Rules 20b, 20c, 20d, 20e: #1812 spec, 21 null SC pack sizes, manual sold-out check, and SOLD OUT banner locked', async () => {
   // 20b: #1812 Festive Frenzy $30 = 10 tickets/pack
   const g1812 = findStoreLotteryGame('1812', [], 'GA', 'store_amigo');
   assert.ok(g1812, 'GA #1812 must exist');
   assert.equal(Number(g1812.price), 30);
   assert.equal(Number(g1812.packSize), 10);
 
-  // 20c: 25 SC games in SC_PENDING_PACK_SIZES stay null
+  // 20c: 21 SC games in SC_PENDING_PACK_SIZES stay null (4 sizes approved by the owner on 24 Dec 2026)
   const pendingVals = Object.values(SC_PENDING_PACK_SIZES);
-  assert.equal(pendingVals.length, 25);
-  assert.equal(pendingVals.filter(v => v === null).length, 25);
+  assert.equal(pendingVals.length, 21);
+  assert.equal(pendingVals.filter(v => v === null).length, 21);
 
   // 20d & 20e: unchanged behavior markers in src/main.js
   const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');

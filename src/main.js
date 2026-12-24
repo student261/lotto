@@ -3135,6 +3135,7 @@ function renderReceiveBookModal() {
   const rbJur = rbEng?.jurisdiction || parseStrictJurisdictionCode(rbState.parsedMeta?.jurisdiction || state.lotteryJurisdiction);
   const rbIsSc = rbJur === 'SC';
   let err = '';
+  let dupErr = '';
   if (rbState.gid && !/^\d{4}$/.test(rbState.gid)) {
     err = 'Game ID is 4 digits.';
   } else if (rbState.pack && (rbIsSc ? !/^\d{6}$/.test(rbState.pack) : !/^\d{6,7}(-\d)?$/.test(rbState.pack))) {
@@ -3159,6 +3160,7 @@ function renderReceiveBookModal() {
       } else if (dupBoxes.length > 0) {
         err = `Pack ${rbState.pack} is already assigned to Box #${dupBoxes[0].boxNumber}.`;
       }
+      dupErr = err;
     }
   }
   if (!err && rbState.price && !(priceN > 0)) {
@@ -3173,6 +3175,17 @@ function renderReceiveBookModal() {
       msgErr.style.display = 'none';
     }
   }
+  // Duplicate book: show the same message in a popup and bring it into view (it sits below the visible part on small screens)
+  const dupModal = document.getElementById('rbDuplicateModal');
+  if (dupErr && dupErr !== rbState.dupErrShown && document.getElementById('receiveBookModernModal')?.open) {
+    msgErr?.scrollIntoView({ block: 'nearest' });
+    document.getElementById('rbDuplicateText').textContent = dupErr;
+    if (!dupModal.open) dupModal.showModal();
+    sfx.alert();
+  } else if (!dupErr && dupModal?.open) {
+    dupModal.close();
+  }
+  rbState.dupErrShown = dupErr;
 
   const validPackShape = rbIsSc ? /^\d{6}$/.test(rbState.pack) : /^\d{6,7}(-\d)?$/.test(rbState.pack);
   const isReady = /^\d{4}$/.test(rbState.gid) && validPackShape && !err && (known || (rbState.name.trim() && priceN > 0));
@@ -3185,6 +3198,7 @@ function rbFillFromBarcode(raw) {
   const rawStr = String(raw || '').trim();
   const clean = stripScannerPrefix(rawStr) || rawStr;
   if (!clean) return;
+  rbState.dupErrShown = '';
   const cgList = Array.isArray(state.customGames)
     ? state.customGames
     : (state.customGames && typeof state.customGames === 'object' ? Object.values(state.customGames) : []);
@@ -8925,7 +8939,7 @@ function populateActivationGameDropdown() {
       const prevPack = pendingActivationPack || {};
       pendingActivationPack = {
         ...prevPack,
-        packNumber: prevPack.packNumber || String(Math.floor(100000 + Math.random() * 900000)),
+        packNumber: prevPack.packNumber || '',
         gameId: chosenGame.id,
         barcodePrefix: chosenGame.barcodePrefix || chosenGame.gameNumber || prevPack.barcodePrefix || '',
         gameNumber: chosenGame.barcodePrefix || chosenGame.gameNumber || prevPack.gameNumber || '',
@@ -8935,39 +8949,49 @@ function populateActivationGameDropdown() {
       };
       activationGameTitle.textContent = formatGameTitle(chosenGame.price, chosenGame.name);
       const presetPackInput = document.getElementById('presetPackNumberInput');
-      if (presetPackInput) presetPackInput.value = pendingActivationPack.packNumber;
+      if (presetPackInput && pendingActivationPack.packNumber) presetPackInput.value = pendingActivationPack.packNumber;
+      setActivationStepsDone(true);
       updateActivationPackHints(chosenGame);
       sfx.keypad();
     }
   });
 }
 
+// Steps 1 and 2 in the window are ticked only once a book is really scanned or chosen
+function setActivationStepsDone(done) {
+  document.querySelectorAll('#activationModal .receive-step').forEach((el, i) => {
+    if (i > 1) return;
+    el.classList.toggle('completed', done);
+    el.querySelector('.step-num').textContent = done ? '✓' : '';
+  });
+}
+
+// The book to save: the scanned or chosen game plus the number in the Pack # field. Shows the message and returns null when either is missing.
+function getEnteredActivationPack() {
+  const input = document.getElementById('presetPackNumberInput');
+  if (!pendingActivationPack || !(input?.value.trim() || pendingActivationPack.packNumber)) {
+    showActivationModalError('Scan the book, or choose the game and type the pack number.', input);
+    return null;
+  }
+  return pendingActivationPack;
+}
+
 function openActivationForBox(boxNumber, preselectedPack = null) {
   clearActivationModalError();
-  let pack = preselectedPack;
+  // No book scanned yet: leave game and number empty. Never fill in a made-up book.
+  const pack = preselectedPack;
   const activationGameDropdown = document.getElementById('activationGameDropdown');
-
-  if (!pack) {
-    const catalog = getActiveEngineCatalog();
-    const defaultGame = catalog.find(g => g.id === activationGameDropdown?.value) || catalog[0] || SAMPLE_GAMES[0];
-    pack = {
-      packNumber: String(Math.floor(100000 + Math.random() * 900000)),
-      gameId: defaultGame.id,
-      gameName: defaultGame.name,
-      price: defaultGame.price,
-      packSize: defaultGame.packSize
-    };
-  }
 
   pendingActivationPack = pack;
   if (activationGameDropdown) {
-    activationGameDropdown.value = pack.gameId;
+    activationGameDropdown.value = pack?.gameId || '';
   }
-  activationGameTitle.textContent = formatGameTitle(pack.price, pack.gameName);
+  activationGameTitle.textContent = pack ? formatGameTitle(pack.price, pack.gameName) : 'Scan the book';
+  setActivationStepsDone(Boolean(pack));
   keypadBoxInput.value = boxNumber || findFirstEmptyBox();
 
   const presetPackInput = document.getElementById('presetPackNumberInput');
-  if (presetPackInput) presetPackInput.value = pack.packNumber || '';
+  if (presetPackInput) presetPackInput.value = pack?.packNumber || '';
   const presetStartInput = document.getElementById('presetStartTicketInput');
   if (presetStartInput) {
     const rawPackStart = (pack && pack.startTicket !== undefined && pack.startTicket !== null)
@@ -8980,6 +9004,8 @@ function openActivationForBox(boxNumber, preselectedPack = null) {
       allowExplicitZero: pack?.ticketPositionSource === 'SCANNED_000'
     });
   }
+  const startMaxHint = document.getElementById('startTicketMaxHint');
+  if (startMaxHint) startMaxHint.textContent = '0 = Full Roll';
   updateActivationPackHints(pack);
 
   const boxInputHint = document.getElementById('boxInputHint');
@@ -9085,8 +9111,11 @@ function setupKeypad() {
   btnNotInBox.addEventListener('click', () => {
     sfx.chime();
     clearActivationModalError();
+    let pack = getEnteredActivationPack();
+    if (!pack) return;
+    const typedPack = (document.getElementById('presetPackNumberInput')?.value || '').replace(/[^0-9]/g, '');
+    if (!pack.packNumber) pack = pendingActivationPack = { ...pack, packNumber: typedPack };
     activationModal.close();
-    const pack = pendingActivationPack;
     if (pack) {
       if (!Array.isArray(state.inStockInventory)) state.inStockInventory = [];
       const packNum = String(pack.packNumber || '').trim();
@@ -9152,13 +9181,8 @@ function commitBoxActivation() {
     return;
   }
 
-  const pack = pendingActivationPack || {
-    packNumber: String(Math.floor(100000 + Math.random() * 900000)),
-    gameId: 'g105',
-    gameName: '$5 Cash Blast',
-    price: 5,
-    packSize: 60
-  };
+  const pack = getEnteredActivationPack();
+  if (!pack) return;
 
   let chosenName = pack.gameName;
   let chosenPrice = pack.price;
@@ -9247,6 +9271,8 @@ function commitBoxActivation() {
     preservePriorPackBeforeReplacement(targetSlot);
     resetSlotToEmpty(targetSlot);
   }
+  // An emptied box can still hold the old book's scan; it would rename this book the next time the app opens
+  if (!targetSlot.packNumber) targetSlot.scannedBarcodes = [];
 
   // Remove from warehouse inventory and in-stock inventory ONLY matching this canonical physical pack
   const prevSlotBeforeAct = JSON.parse(JSON.stringify(targetSlot));
@@ -19338,7 +19364,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const gamePrice = scCorrAct ? Number(scCorrAct.price) : (matchedGame ? matchedGame.price : (parsed.price || 20));
       const gameName = scCorrAct ? cleanGameTitle(scCorrAct.gameName) : (scRefAct ? cleanGameTitle(scRefAct.gameName) : (matchedGame ? cleanGameTitle(matchedGame.name) : (parsed.gameName ? cleanGameTitle(parsed.gameName) : 'Scratch-Off Game')));
       const std = getStandardPackDetails(gamePrice);
-      const packNum = extractStorePackNumber(parsed, rawBarcode, resolveFallbackPackFromBarcode(rawBarcode, activeEng.jurisdiction) || '889901', activeEng.jurisdiction, getCurrentStoreId(), getStoresList());
+      const packNum = extractStorePackNumber(parsed, rawBarcode, resolveFallbackPackFromBarcode(rawBarcode, activeEng.jurisdiction) || '', activeEng.jurisdiction, getCurrentStoreId(), getStoresList());
       const rawStartTicket = (parsed && parsed.ticketNumber !== null && parsed.ticketNumber !== undefined)
         ? Number(parsed.ticketNumber)
         : getStoreFirstTicketNum(matchedGame);
@@ -19391,6 +19417,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (activationGameDropdown && matchedGame) {
         activationGameDropdown.value = matchedGame.id;
       }
+      clearActivationModalError();
+      setActivationStepsDone(true);
       updateActivationPackHints(pendingActivationPack);
       sfx.beep();
       showToast(`✓ Scanned ${gameName} (#${formatDisplayPackNumber(packNum)}) — enter or scan Box # to activate.`, 'info');

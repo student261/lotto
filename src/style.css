@@ -7220,6 +7220,10 @@ body.dark-mode .scan-chip.chip-action.verified {
   animation: shake 0.4s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
+html:not([data-theme="dark"]) #activationErrorBanner {
+  color: #b91c1c;
+}
+
 [data-theme="dark"] .modal-error-banner {
   background: rgba(239, 68, 68, 0.22);
   border-color: #f87171;

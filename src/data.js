@@ -3760,7 +3760,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
       if (merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, rawInv, customGames, jur))) continue;
       if (merged.soldOutThisShift.some(so => !so.isReturned && isStrictPackCollision(so, rawInv, customGames, jur))) continue;
       if (closedAll.findClosedForever(rawInv)) continue;
-      if (!invList.some(ex => isStrictPackCollision(ex, rawInv, customGames, jur))) invList.push(rawInv);
+      if (!invList.some(ex => isStrictPackCollision(ex, rawInv, customGames, ex.jurisdiction || rawInv.jurisdiction || jur))) invList.push(rawInv);
     }
     merged.inStockInventory = invList;
     merged.serverRevision = Number(serverState?.serverRevision) || Number(localState?.serverRevision) || 1;
@@ -3975,7 +3975,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     const inv = (rawInv.boxNumber != null || rawInv.box != null || rawInv.needsActivation)
       ? { ...rawInv, boxNumber: null, box: null, needsActivation: false }
       : rawInv;
-    const alreadyInList = invList.some(existing => isStrictPackCollision(existing, inv, customGames, jur));
+    const alreadyInList = invList.some(existing => isStrictPackCollision(existing, inv, customGames, existing.jurisdiction || inv.jurisdiction || jur));
     if (!alreadyInList) invList.push(inv);
   }
   merged.inStockInventory = invList;
@@ -4016,6 +4016,16 @@ export function saveState(state, targetStoreId = null, options = {}) {
   if (state) {
     state.storeId = storeId;
     state.lastSavedAt = new Date().toISOString();
+    // Keep one of each stock entry (same id and same book); different books are never touched
+    if (Array.isArray(state.inStockInventory)) {
+      const seen = new Set();
+      state.inStockInventory = state.inStockInventory.filter(p => {
+        const k = p?.id && p.packNumber ? `${p.id}|${p.packNumber}` : null;
+        if (!k) return true;
+        if (seen.has(k)) return false;
+        return seen.add(k);
+      });
+    }
     const hasActiveBoxes = Array.isArray(state.slots) && state.slots.some(s => s && s.status === 'ACTIVE' && s.packNumber);
     if (hasActiveBoxes) {
       state.dataCleared = false;
