@@ -1991,7 +1991,7 @@ try {
       try {
         await signInBrowser(cb, c.user, c.pw, c.sid);
 
-        // 1) SAME SHIFT: Box 1 sells out, then Rule 1 recovery puts it back active at 004, closes Shift 1 at 010 -> NO popup, 6 tickets counted for Box 1 (+ Box 2 untouched 0)
+        // 1) SAME SHIFT: Box 1 sells out, then Rule 1 recovery puts it back active at 004, closes Shift 1 at 010 -> NO popup, 10 tickets counted for Box 1 (+ Box 2 untouched 0)
         await cb.evalJs(`document.querySelector('.box-card[data-box="1"]')?.click()`);
         await waitFor(() => cb.evalJs(`Boolean(document.getElementById('boxAdjustModal')?.open)`), 5000);
         await cb.evalJs(`document.getElementById('btnMarkPackSoldOut')?.click()`);
@@ -2027,7 +2027,7 @@ try {
         await sleep(200);
         assert.equal(await cb.evalJs(`window.state.slots.find(s => s.boxNumber === 1)?.status`), 'ACTIVE', `${c.jur}: Box 1 must be ACTIVE after same-shift Rule 1 recovery`);
 
-        // Close Shift 1: Box 1 at 010 (10 - 4 = 6 sold); Box 2 was Sold Out (0 -> packSize = 30 sold)
+        // Close Shift 1: Box 1 opened at 000 and closes at 010 (10 sold, also the 4 before the put-back); Box 2 was Sold Out (0 -> packSize = 30 sold)
         await cb.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
         await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SCANNING_END_SHIFT'`), 5000);
         await sleep(1100);
@@ -2040,8 +2040,8 @@ try {
         await cb.evalJs(`document.getElementById('confConfirmBtn')?.click()`);
         assert.equal(await waitFor(() => cb.evalJs(`window.state?.shiftStatus === 'SHIFT_ENDED' && document.getElementById('shiftClosedReportSection')?.style.display !== 'none'`), 15000), true);
         const s1Tot = await cb.evalJs(`window.getShiftSalesTotals?.()`);
-        const expS1T = 6 + c.b2.packSize;
-        const expS1Rev = (6 * c.b1.price) + (c.b2.packSize * c.b2.price);
+        const expS1T = 10 + c.b2.packSize;
+        const expS1Rev = (10 * c.b1.price) + (c.b2.packSize * c.b2.price);
         assert.equal(s1Tot.totalSold, expS1T, `${c.jur} Shift 1 total tickets`);
         assert.equal(s1Tot.totalRevenue, expS1Rev, `${c.jur} Shift 1 total revenue`);
         if (c.jur === 'GA') await saveShot(cb, '02-ga-soldout-active-again-after.png');

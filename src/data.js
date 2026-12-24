@@ -1,5 +1,6 @@
 // State Management & Lottery POS Data Model
-import { syncPOSStateToDB, clearPOSStateOnDB, getDeviceId, emitSyncStatus } from './dbSync.js';
+import { syncPOSStateToDB, clearPOSStateOnDB, getDeviceId, emitSyncStatus, writeStoreCopy } from './dbSync.js';
+import { applySyncBase, baseCountOf, baseKnowsBook, pickLocalFieldChanges, SHIFT_MONEY_FIELDS } from './syncBase.js';
 
 const STORAGE_KEY = 'lotto_track_pos_data_v3';
 
@@ -3313,6 +3314,7 @@ export function dropRemovedShifts(history, ...states) {
 }
 
 export function mergePreservedClientFields(localState = {}, serverState = {}) {
+  ({ local: localState, server: serverState } = applySyncBase(localState, serverState, { slots: false }));
   const merged = { ...serverState };
   // Union of shift history across local and server
   const histMap = new Map();
@@ -3523,6 +3525,13 @@ export function compareShiftRecency(aState, bState) {
   return 0;
 }
 
+// True when this device started a shift and the server copy is an empty store that never started one
+function startedOverEmptyServerStore(localState, serverState) {
+  return Boolean(parseFullDateMs(localState?.shiftStartedAt)) && Boolean(serverState) && !parseFullDateMs(serverState.shiftStartedAt) &&
+    serverState.shiftStatus !== 'IN_PROGRESS' && serverState.shiftStatus !== 'SCANNING_END_SHIFT' &&
+    !(serverState.shiftHistory || []).length && !(serverState.slots || []).some(s => s && s.packNumber);
+}
+
 export function isEntryInShiftWindow(entry, shiftStateOrId, shiftStartedAt = null, { allowLegacyUnstamped = false } = {}) {
   if (!entry || typeof entry !== 'object') return false;
   const stId = typeof shiftStateOrId === 'string' ? shiftStateOrId : (shiftStateOrId?.shiftId || '');
@@ -3591,17 +3600,18 @@ export function collectPriorClosedPackState(stateObj, { historyOverride = null, 
     const shNum = h.shiftNumber ?? '?';
     const shDate = String(h.endedAt || h.startedAt || '').slice(0, 10) || 'prior shift';
     const shId = h.shiftId || h.id || null;
+    const shMs = parseFullDateMs(h.endedAt || h.startedAt) || 0;
     for (const so of (Array.isArray(h.soldOutSnapshot) ? h.soldOutSnapshot : [])) {
       if (!so || !so.packNumber || so.packNumber === '---' || !isTrulySoldOutRecord(so)) continue;
-      if (!findInList(closedForever, so)) {
-        closedForever.push({ ref: so, kind: 'sold out', shiftNumber: shNum, shiftDate: shDate, shiftId: shId });
-      }
+      const known = findInList(closedForever, so);
+      if (known) known.closedMs = shMs;
+      else closedForever.push({ ref: so, kind: 'sold out', shiftNumber: shNum, shiftDate: shDate, shiftId: shId, closedMs: shMs });
     }
     for (const sl of (Array.isArray(h.slotsSnapshot) ? h.slotsSnapshot : [])) {
       if (!sl || !sl.packNumber || sl.packNumber === '---' || sl.status === 'EMPTY' || sl.status === 'PENDING_ACTIVATION') continue;
       if (sl.status === 'SOLD_OUT' || sl.isSoldOut) {
         if (isTrulySoldOutRecord(sl) && !findInList(closedForever, sl)) {
-          closedForever.push({ ref: sl, kind: 'sold out', shiftNumber: shNum, shiftDate: shDate, shiftId: shId });
+          closedForever.push({ ref: sl, kind: 'sold out', shiftNumber: shNum, shiftDate: shDate, shiftId: shId, closedMs: shMs });
         }
         continue;
       }
@@ -3616,6 +3626,7 @@ export function collectPriorClosedPackState(stateObj, { historyOverride = null, 
           shiftNumber: shNum,
           shiftDate: shDate,
           shiftId: shId,
+          closedMs: shMs,
           isCountdown: isCountUpOnly(sl, { jurisdiction: sl.jurisdiction || jur, customGames }) ? false : Boolean(sl.isCountdown)
         });
       }
@@ -3697,8 +3708,32 @@ export function findShiftIntegrityViolations(stateObj, options = {}) {
  *  - Never return a pack that was sold out, returned, or removed in ANY earlier shift or the other copy.
  */
 export function reconcileConflictingStates(localState = {}, serverState = {}) {
-  const shiftCmp = compareShiftRecency(localState, serverState);
+  let shiftCmp = startedOverEmptyServerStore(localState, serverState) ? 1 : compareShiftRecency(localState, serverState);
+  const rawLocal = localState;
+  const rawServer = serverState;
+  // This device slept, then started a shift without knowing the store's current one: the store's shift stays, this device's changes join it
+  const knownBase = localState?.__syncBase;
+  const startedFromOldCopy = shiftCmp > 0 && Boolean(knownBase?.shiftId && serverState?.shiftId) && knownBase.shiftId !== serverState.shiftId &&
+    !(localState.shiftHistory || []).some(h => h && (h.shiftId === serverState.shiftId || h.id === serverState.shiftId));
+  if (startedFromOldCopy) {
+    shiftCmp = 0;
+    localState = { ...localState, shiftId: serverState.shiftId, shiftStartedAt: serverState.shiftStartedAt, shiftStatus: serverState.shiftStatus, shiftEndedAt: serverState.shiftEndedAt };
+  }
+  // The same shift closed on two devices is one closed shift: keep the one the server has
+  const histKey = (h) => `${h.id || ''}|${h.shiftNumber || ''}|${h.startedAt || ''}|${h.endedAt || ''}`;
+  const serverHist = (Array.isArray(serverState?.shiftHistory) ? serverState.shiftHistory : []).filter(Boolean);
+  if (serverHist.length > 0 && Array.isArray(localState?.shiftHistory)) {
+    localState = { ...localState, shiftHistory: localState.shiftHistory.filter(h => h && (!h.shiftId || !serverHist.some(sh => sh.shiftId === h.shiftId) || serverHist.some(sh => histKey(sh) === histKey(h)))) };
+  }
+  const joined = applySyncBase(localState, serverState, { slots: shiftCmp === 0, placeOnly: startedFromOldCopy });
+  localState = joined.local;
+  serverState = joined.server;
+  const syncBase = joined.base;
   const merged = mergePreservedClientFields(localState, serverState);
+  if (syncBase && shiftCmp >= 0 && !startedFromOldCopy) Object.assign(merged, pickLocalFieldChanges(syncBase, localState, serverState));
+  const mutations = new Map();
+  for (const m of [...(serverState?.inventoryMutations || []), ...(localState?.inventoryMutations || [])]) if (m && m.id && !mutations.has(m.id)) mutations.set(m.id, m);
+  if (mutations.size > 0) merged.inventoryMutations = Array.from(mutations.values()).slice(-500);
   const customGames = Array.isArray(merged.customGames) ? merged.customGames : [];
   const jur = merged.lotteryJurisdiction || serverState?.lotteryJurisdiction || localState?.lotteryJurisdiction || null;
   const isOccupied = (s) => Boolean(s && s.packNumber && s.packNumber !== '---' && s.status !== 'EMPTY');
@@ -3715,6 +3750,24 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
       serverVersion: serverSlot ? { ...serverSlot } : null
     });
   };
+
+  const getSlotActionMs = (s) => (
+    parseFullDateMs(s?.activatedAtIso) ||
+    parseFullDateMs(s?.scannedAt) ||
+    parseFullDateMs(s?.lastSoldAt) ||
+    parseFullDateMs(s?.activatedAt) ||
+    0
+  );
+  // Sold out in an earlier shift and not put back since
+  const closedForGood = (prior, rec) => {
+    const hit = prior.findClosedForever(rec);
+    if (!hit || !hit.closedMs) return hit;
+    const last = prior.findLastActive(rec);
+    if (last && last.closedMs > hit.closedMs) return null;
+    return Math.max(getSlotActionMs(rec), parseFullDateMs(rec.soldOutAtIso)) > hit.closedMs ? null : hit;
+  };
+  const inBothCopies = (listKey, rec) => [localState, serverState].every(st => (Array.isArray(st?.[listKey]) ? st[listKey] : [])
+    .some(x => x && x.packNumber && isStrictPackCollision(x, rec, customGames, jur)));
 
   // Different shift windows: newer shift wins completely; never mix boxes or sold-out lists across shifts
   if (shiftCmp !== 0) {
@@ -3739,6 +3792,17 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
         );
       }
     }
+    // A book the other device put in a box meanwhile is not known to the newer shift: keep it, never lose it
+    const addedElsewhere = [];
+    if (syncBase && shiftCmp > 0) {
+      for (const os of olderSlots) {
+        if (!isOccupied(os) || os.status !== 'ACTIVE' || baseKnowsBook(syncBase, os)) continue;
+        if ([...newerSlots, ...(newer.inStockInventory || []), ...(newer.soldOutThisShift || []), ...(newer.partialTakeOuts || [])].some(x => x && x.packNumber && isStrictPackCollision(x, os, customGames, jur))) continue;
+        const idx = newerSlots.findIndex(s => s && Number(s.boxNumber) === Number(os.boxNumber));
+        if (idx >= 0 && !isOccupied(newerSlots[idx])) newerSlots[idx] = { ...os, startTicket: Number(os.currentTicket) || 0, ticketsSold: 0 };
+        else addedElsewhere.push({ ...os, status: 'IN_STOCK', boxNumber: null, box: null, needsActivation: false });
+      }
+    }
     merged.slots = newerSlots;
     merged.totalSlots = Math.max(Number(newer?.totalSlots) || 0, newerSlots.length);
     merged.shiftId = newer?.shiftId || generateShiftId(newer?.storeId || merged.storeId || 'store', newer?.shiftStartedAt);
@@ -3746,6 +3810,8 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     merged.shiftEndedAt = newer?.shiftEndedAt || null;
     merged.shiftStatus = newer?.shiftStatus || merged.shiftStatus;
     merged.shiftNumber = newer?.shiftNumber ?? merged.shiftNumber;
+    // The new shift keeps its own money and cashier, never the last shift's
+    for (const k of [...SHIFT_MONEY_FIELDS, 'cashierName']) if (newer?.[k] !== undefined) merged[k] = newer[k];
     merged.soldOutThisShift = (Array.isArray(newer?.soldOutThisShift) ? newer.soldOutThisShift : [])
       .filter(so => so && so.packNumber && isEntryInShiftWindow(so, newer, null, { allowLegacyUnstamped: true }));
     merged.auditTrail = auditList.slice(0, 500);
@@ -3754,12 +3820,13 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     const invList = [];
     for (const rawInv of [
       ...(Array.isArray(newer?.inStockInventory) ? newer.inStockInventory : []),
-      ...(Array.isArray(older?.inStockInventory) ? older.inStockInventory : [])
+      ...(Array.isArray(older?.inStockInventory) ? older.inStockInventory : []),
+      ...addedElsewhere
     ]) {
       if (!rawInv || !rawInv.packNumber) continue;
       if (merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, rawInv, customGames, jur))) continue;
       if (merged.soldOutThisShift.some(so => !so.isReturned && isStrictPackCollision(so, rawInv, customGames, jur))) continue;
-      if (closedAll.findClosedForever(rawInv)) continue;
+      if (closedForGood(closedAll, rawInv) && !inBothCopies('inStockInventory', rawInv)) continue;
       if (!invList.some(ex => isStrictPackCollision(ex, rawInv, customGames, ex.jurisdiction || rawInv.jurisdiction || jur))) invList.push(rawInv);
     }
     merged.inStockInventory = invList;
@@ -3773,19 +3840,30 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     return merged;
   }
 
-  // Same shift window
+  // Same shift window. When one device closed the shift, that close stays closed with its own counts and money.
+  const ENDED = 'SHIFT_ENDED';
+  const closeKnownBefore = syncBase?.status === ENDED;
+  const serverEnded = rawServer?.shiftStatus === ENDED;
+  const localEnded = !startedFromOldCopy && rawLocal?.shiftStatus === ENDED;
+  const closer = closeKnownBefore ? null : (serverEnded ? 'server' : (localEnded ? 'local' : null));
+  if (closer === 'server') {
+    merged.shiftStatus = ENDED;
+    merged.shiftEndedAt = rawServer.shiftEndedAt || null;
+    for (const k of SHIFT_MONEY_FIELDS) if (rawServer[k] !== undefined) merged[k] = rawServer[k];
+  } else if (closer === 'local') {
+    merged.shiftStatus = ENDED;
+    merged.shiftEndedAt = rawLocal.shiftEndedAt || null;
+    for (const k of SHIFT_MONEY_FIELDS) if (rawLocal[k] !== undefined) merged[k] = rawLocal[k];
+  } else if (syncBase && !startedFromOldCopy && localState.shiftStatus && localState.shiftStatus !== syncBase.status) {
+    merged.shiftStatus = localState.shiftStatus;
+    merged.shiftEndedAt = localState.shiftEndedAt || null;
+  }
+  const closerByBox = new Map(((closer === 'server' ? rawServer : rawLocal)?.slots || []).filter(Boolean).map(s => [Number(s.boxNumber), s]));
   const srvSlots = Array.isArray(serverState?.slots) ? serverState.slots : [];
   const locSlots = Array.isArray(localState?.slots) ? localState.slots : [];
   const total = Math.max(srvSlots.length, locSlots.length, Number(merged.totalSlots) || 0, Number(localState?.totalSlots) || 0);
   const srvByBox = new Map(srvSlots.filter(s => s && s.boxNumber != null).map(s => [Number(s.boxNumber), s]));
   const locByBox = new Map(locSlots.filter(s => s && s.boxNumber != null).map(s => [Number(s.boxNumber), s]));
-  const getSlotActionMs = (s) => (
-    parseFullDateMs(s?.activatedAtIso) ||
-    parseFullDateMs(s?.scannedAt) ||
-    parseFullDateMs(s?.lastSoldAt) ||
-    parseFullDateMs(s?.activatedAt) ||
-    0
-  );
   const priorClosed = collectPriorClosedPackState(merged, {
     historyOverride: [...(serverState?.shiftHistory || []), ...(localState?.shiftHistory || [])],
     partialTakeOutsOverride: [...(serverState?.partialTakeOuts || []), ...(localState?.partialTakeOuts || [])],
@@ -3798,9 +3876,12 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   const locPartialAll = Array.isArray(localState?.partialTakeOuts) ? localState.partialTakeOuts : [];
   const isClosedInAnyCopy = (packSlot) => {
     if (!packSlot || !packSlot.packNumber) return false;
-    if (priorClosed.findClosedForever(packSlot)) return true;
-    if (srvSoldOutAll.some(so => so && so.packNumber && isTrulySoldOutRecord(so) && isStrictPackCollision(so, packSlot, customGames, jur))) return true;
-    if (locSoldOutAll.some(so => so && so.packNumber && isTrulySoldOutRecord(so) && isStrictPackCollision(so, packSlot, customGames, jur))) return true;
+    if (closedForGood(priorClosed, packSlot)) return true;
+    // Sold out this shift, unless the book was put back after that
+    const isSoldOutStill = (so) => so && so.packNumber && isTrulySoldOutRecord(so) && isStrictPackCollision(so, packSlot, customGames, jur) &&
+      !(packSlot.recoveredFromSoldOut && parseFullDateMs(so.soldOutAtIso) > 0 && getSlotActionMs(packSlot) > parseFullDateMs(so.soldOutAtIso));
+    if (srvSoldOutAll.some(isSoldOutStill)) return true;
+    if (locSoldOutAll.some(isSoldOutStill)) return true;
     // For partial take-outs (Returned/Removed), only let removal win if newer than the slot's activation
     const slotActMs = getSlotActionMs(packSlot);
     const isRemovedNewer = (pt) => pt && pt.packNumber && pt.status !== 'ARCHIVED' &&
@@ -3826,6 +3907,13 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     const srvOcc = isOccupied(srv);
     const locOcc = isOccupied(loc);
 
+    const closed = closer ? closerByBox.get(b) : null;
+    if (isOccupied(closed) && !(closer === 'local' && !closed.scannedInEndShift && isClosedInAnyCopy(closed))) {
+      nextSlots.push({ ...closed });
+      const other = closer === 'server' ? loc : srv;
+      if (isOccupied(other) && !isStrictPackCollision(other, closed, customGames, jur) && !isPackOnServerElsewhere(other, b)) displacedPacks.push(other);
+      continue;
+    }
     if (srvOcc && locOcc) {
       if (isStrictPackCollision(srv, loc, customGames, jur)) {
         // Same shift, same pack: NEVER pick "more sold" — lock startTicket to authoritative opening,
@@ -3834,7 +3922,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
         const priorAct = priorClosed.findLastActive(srv);
         const srvStart = srv.startTicket !== undefined && srv.startTicket !== null ? Number(srv.startTicket) : null;
         const locStart = loc.startTicket !== undefined && loc.startTicket !== null ? Number(loc.startTicket) : null;
-        const authStart = (priorAct && countUp)
+        const authStart = (priorAct && countUp && srvStart !== locStart)
           ? priorAct.closeTicket
           : (srvStart !== null ? srvStart : (locStart ?? 0));
         const srvCur = Number(srv.currentTicket ?? authStart);
@@ -3927,6 +4015,31 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
       nextSlots.push(srv ? { ...srv } : (loc ? { ...loc } : { boxNumber: b, status: 'EMPTY', packNumber: null }));
     }
   }
+  // One book is in one box only: a book loaded or moved on one device while the other sold it out or put it in another box
+  const holds = (byBox, s) => { const x = byBox.get(Number(s.boxNumber)); return isOccupied(x) && isStrictPackCollision(x, s, customGames, jur); };
+  const rawBoxes = [rawServer, rawLocal].map(st => new Map((st?.slots || []).filter(Boolean).map(s => [Number(s.boxNumber), s])));
+  nextSlots.forEach((s, i) => {
+    if (!isOccupied(s) || s.status !== 'ACTIVE' || (closer && holds(closerByBox, s)) || rawBoxes.every(m => holds(m, s))) return;
+    const twin = nextSlots.find(x => x !== s && isOccupied(x) && isStrictPackCollision(x, s, customGames, jur));
+    const twinWins = twin && ((closer && holds(closerByBox, twin)) || getSlotActionMs(twin) > getSlotActionMs(s) ||
+      (getSlotActionMs(twin) === getSlotActionMs(s) && holds(rawBoxes[0], twin)));
+    if (!twinWins && !isClosedInAnyCopy(s)) return;
+    recordAudit('SYNC_CONFLICT', s.boxNumber, s.packNumber, 'Pack is already in another box, sold out, returned, or removed', s, twin || null);
+    nextSlots[i] = { boxNumber: s.boxNumber, status: 'EMPTY', packNumber: null };
+  });
+  // A ticket scanned on one device while the other moved the book: the scanned count is kept
+  if (syncBase) nextSlots.forEach(s => {
+    if (!isOccupied(s) || s.status !== 'ACTIVE' || (closer && holds(closerByBox, s)) || !(isCountUpOnly(s, { jurisdiction: s.jurisdiction || jur, customGames }) || !s.isCountdown)) return;
+    const known = baseCountOf(syncBase, s);
+    const scanned = [rawServer, rawLocal].flatMap(st => (st?.slots || []).filter(x => isOccupied(x) && x.status === 'ACTIVE' && isStrictPackCollision(x, s, customGames, jur)))
+      .map(x => Number(x.currentTicket) || 0).filter(n => n !== known);
+    const furthest = Math.max(...scanned, -1);
+    if (furthest <= (Number(s.currentTicket) || 0)) return;
+    s.currentTicket = furthest;
+    s.ticketsSold = calculateSlotSoldTickets(s, null, null, { jurisdiction: s.jurisdiction || jur, customGames });
+  });
+  // A book added to a shift that is already closed was not counted in that close
+  if (closer) nextSlots.forEach(s => { if (isOccupied(s) && s.status === 'ACTIVE' && !isOccupied(closerByBox.get(Number(s.boxNumber)))) { s.scannedInEndShift = false; s.ticketsSold = 0; } });
   merged.slots = nextSlots;
   merged.totalSlots = Math.max(total, nextSlots.length);
   if (auditList.length > 0 || Array.isArray(merged.auditTrail)) {
@@ -3939,7 +4052,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   const localSoldOut = (Array.isArray(localState?.soldOutThisShift) ? localState.soldOutThisShift : [])
     .filter(so => so && isEntryInShiftWindow(so, effShiftState, null, { allowLegacyUnstamped: true }));
   for (const dp of displacedPacks) {
-    if (!displacedExcludedFromStock.has(dp) && (calculateSlotSoldTickets(dp) > 0 || dp.status === 'SOLD_OUT')) {
+    if (!closer && !displacedExcludedFromStock.has(dp) && (calculateSlotSoldTickets(dp) > 0 || dp.status === 'SOLD_OUT')) {
       localSoldOut.push({ ...dp, ticketsSold: calculateSlotSoldTickets(dp) });
     }
   }
@@ -3947,20 +4060,26 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   const soMap = new Map();
   for (const so of [...soldOutList, ...localSoldOut]) {
     if (!so || !so.packNumber) continue;
-    if (priorClosed.findClosedForever(so)) continue;
+    if (closedForGood(priorClosed, so) && !inBothCopies('soldOutThisShift', so)) continue;
+    // Put back in a box after it was sold out: only the box counts
+    if (isTrulySoldOutRecord(so) && merged.slots.some(s => isOccupied(s) && s.status === 'ACTIVE' && isStrictPackCollision(s, so, customGames, jur))) continue;
     const k = soldOutKey(so);
     const existing = soMap.get(k);
     if (!existing || (Number(so.ticketsSold) || 0) > (Number(existing.ticketsSold) || 0)) {
       soMap.set(k, so);
     }
   }
-  merged.soldOutThisShift = Array.from(soMap.values());
+  // A book pushed out of a box in an earlier join and sold out since then counts once, not twice
+  const soRows = Array.from(soMap.values()).filter((so, i, all) => !(so.isSoldOut && isTrulySoldOutRecord(so)) || !all.some((x, j) => j < i && x.isSoldOut && isTrulySoldOutRecord(x) &&
+    Number(x.startTicket ?? 0) === Number(so.startTicket ?? 0) && isStrictPackCollision(x, so, customGames, jur)));
+  merged.soldOutThisShift = soRows.filter((so, i) => so.status !== 'ACTIVE' || !soRows.some((x, j) => j !== i && isStrictPackCollision(x, so, customGames, jur) &&
+    (x.isSoldOut || (x.status === 'ACTIVE' && ((Number(x.ticketsSold) || 0) > (Number(so.ticketsSold) || 0) || (Number(x.ticketsSold) === Number(so.ticketsSold) && j < i))))));
 
   // Union inStockInventory (excluding packs active, sold out this shift, or closed in any earlier shift)
   const isSoComplete = (so) => Boolean(so && !so.isReturned && !so.isPartial && so.status !== 'RETURNED' && so.status !== 'PARTIAL' && so.reason !== 'DISCONTINUED' && so.reason !== 'DAMAGED');
   const invList = [];
   const extraUnusedDisplaced = displacedPacks
-    .filter(dp => !displacedExcludedFromStock.has(dp) && calculateSlotSoldTickets(dp) === 0 && dp.status !== 'SOLD_OUT')
+    .filter(dp => !displacedExcludedFromStock.has(dp) && (closer || calculateSlotSoldTickets(dp) === 0) && dp.status !== 'SOLD_OUT')
     .map(dp => ({ ...dp, status: 'IN_STOCK', boxNumber: null, box: null, needsActivation: false }));
   for (const rawInv of [
     ...(Array.isArray(serverState?.inStockInventory) ? serverState.inStockInventory : []),
@@ -3968,7 +4087,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     ...extraUnusedDisplaced
   ]) {
     if (!rawInv || !rawInv.packNumber) continue;
-    if (priorClosed.findClosedForever(rawInv)) continue;
+    if (closedForGood(priorClosed, rawInv) && !inBothCopies('inStockInventory', rawInv)) continue;
     const activeMatch = merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, rawInv, customGames, jur)) ||
       merged.soldOutThisShift.some(so => isSoComplete(so) && isStrictPackCollision(so, rawInv, customGames, jur));
     if (activeMatch) continue;
@@ -3997,10 +4116,24 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   return merged;
 }
 
+/** Books received on this device that the server copy has never seen: they are kept when an old local copy is replaced. */
+export function booksOnlyOnThisDevice(localState, serverState) {
+  const base = localState?.__syncBase;
+  // Without any server copy yet (first login, slow internet) every book here was received on this device
+  const neverLoaded = !base && !(Number(localState?.serverRevision) > 0);
+  if ((!base && !neverLoaded) || !localState?.pendingServerSync) return [];
+  const games = Array.isArray(serverState?.customGames) ? serverState.customGames : [];
+  const known = [serverState?.slots, serverState?.inStockInventory, serverState?.inventory, serverState?.partialTakeOuts, serverState?.soldOutThisShift,
+    ...(serverState?.shiftHistory || []).flatMap(h => [h?.slotsSnapshot, h?.soldOutSnapshot])].flatMap(list => (Array.isArray(list) ? list : [])).filter(x => x && x.packNumber);
+  return (localState.inStockInventory || []).filter(b => b && b.packNumber && (neverLoaded || !baseKnowsBook(base, b)) &&
+    !known.some(x => isStrictPackCollision(x, b, games, b.jurisdiction || serverState?.lotteryJurisdiction || null)));
+}
+
 export function shouldUseServerState(serverState, localState, deviceId = getDeviceId()) {
   if (!serverState || !Array.isArray(serverState.slots)) return false;
   // Layer 2: server is ALWAYS authoritative when local state is from an older shift (even if pendingServerSync or higher localRev)
   if (compareShiftRecency(localState, serverState) < 0) return true;
+  if (localState?.pendingServerSync && startedOverEmptyServerStore(localState, serverState)) return false;
   const serverRev = Number(serverState.serverRevision) || 1;
   const localRev = Number(localState?.serverRevision) || 0;
   if (serverRev <= localRev) return false;
@@ -4036,7 +4169,7 @@ export function saveState(state, targetStoreId = null, options = {}) {
   }
   const key = getStoreStorageKey(storeId);
   try {
-    localStorage.setItem(key, JSON.stringify(state));
+    writeStoreCopy(key, state);
     // Asynchronously synchronize state backup to backend unless caller coordinates sync explicitly
     if (!options?.skipSync) {
       syncPOSStateToDB(state);
