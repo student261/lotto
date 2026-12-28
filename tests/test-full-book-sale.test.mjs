@@ -632,7 +632,7 @@ async function runTests() {
     await sleep(250);
     await ga.evalJs(`(() => {
       window.__lastToast = '';
-      const b = document.getElementById('btnSetBoxFullBookSale');
+      const b = document.querySelector('#endShiftNewBookPopup .es-nb-btn-full-book');
       b?.click();
       b?.click();
     })()`);
@@ -845,7 +845,7 @@ async function runTests() {
     await sleep(200);
     await sc.evalJs(`window.processScannedBarcode('1685-210001-0-000')`);
     await sleep(250);
-    await sc.evalJs(`document.getElementById('btnSetBoxFullBookSale')?.click()`);
+    await sc.evalJs(`document.querySelector('#endShiftNewBookPopup .es-nb-btn-full-book')?.click()`);
     await sleep(250);
     await sc.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`);
     await sleep(250);

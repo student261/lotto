@@ -175,36 +175,36 @@ async function run() {
       window.renderDispenserRack();
     })()`);
 
-    // 1. Scan new pack 1917-0037511-024 (NOT in Safe) during End Shift -> auto-fills scanned #24 (editable); clearing it still blocks!
+    // 1. Scan new pack 1917-0037511-024 (NOT in Safe) during End Shift -> opens Get Report new-book popup with scanned #24 (editable); clearing it blocks!
     await evalJs(`window.processScannedBarcode('19170037511024');`);
     await sleep(200);
     const modalInit = await evalJs(`(() => ({
-      open: Boolean(document.getElementById('setBoxModal')?.open),
-      openInputVal: document.getElementById('setBoxOpenTicketInput')?.value,
-      boxInputVal: document.getElementById('setBoxNumberInput')?.value
+      open: Boolean(document.getElementById('endShiftNewBookPopup')?.open),
+      openInputVal: document.getElementById('esNbSingleStartInput')?.value,
+      boxInputVal: document.getElementById('esNbSingleBoxInput')?.value
     }))()`);
     assert.equal(modalInit.open, true);
     assert.equal(modalInit.openInputVal, '24', 'Opening Ticket # auto-fills with scanned ticket 24');
 
-    // Choose Box 8 (occupied by Old Pack) + Sold out option, clear Opening Ticket # to BLANK -> must block!
+    // Choose Box 8 (occupied by Old Pack), clear Start # to BLANK -> Activate must block without overwriting!
     await evalJs(`(() => {
-      const bi = document.getElementById('setBoxNumberInput');
+      const bi = document.getElementById('esNbSingleBoxInput');
       bi.value = '8';
       bi.dispatchEvent(new Event('input', { bubbles: true }));
-      const oi = document.getElementById('setBoxOpenTicketInput');
+      const oi = document.getElementById('esNbSingleStartInput');
       oi.value = '';
       oi.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await sleep(150);
-    await realClick('#optConflictSoldOut');
-    await realClick('#btnSetBoxConfirm');
+    await realClick('#btnEsNbActivate');
 
     const afterBlankAttempt = await evalJs(`(() => {
       const s8 = window.state.slots.find(s => s.boxNumber === 8);
       const directRet = window.handleSetBoxForTicket(9, '19170037519024', { id: 'g1917', name: 'CA$H 25', price: 10, packSize: 30, barcodePrefix: '1917' }, null, 'CA$H 25', 10, 30);
       const s9 = window.state.slots.find(s => s.boxNumber === 9);
       return {
-        modalStillOpen: Boolean(document.getElementById('setBoxModal')?.open),
+        modalStillOpen: Boolean(document.getElementById('endShiftNewBookPopup')?.open),
+        setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
         s8Pack: s8?.packNumber,
         s8Status: s8?.status,
         soldOutCount: (window.state.soldOutThisShift || []).length,
@@ -212,7 +212,8 @@ async function run() {
         s9Status: s9?.status
       };
     })()`);
-    assert.equal(afterBlankAttempt.modalStillOpen, true, 'Modal stays open when Opening Ticket # is blank');
+    assert.equal(afterBlankAttempt.modalStillOpen, true, 'Popup stays open when Opening Ticket # is blank');
+    assert.equal(afterBlankAttempt.setBoxOpen, false, 'Conflict modal does not open when Opening Ticket # is blank');
     assert.equal(afterBlankAttempt.s8Pack, '0010010', 'Old pack in Box 8 not overwritten on blank Opening #');
     assert.equal(afterBlankAttempt.s8Status, 'ACTIVE');
     assert.equal(afterBlankAttempt.soldOutCount, 0, 'Old pack not prematurely modified when Opening # missing');
@@ -220,51 +221,45 @@ async function run() {
     assert.equal(afterBlankAttempt.s9Status, 'EMPTY', 'Rejected direct assignment leaves Box 9 EMPTY');
     console.log('  PASS: 1. Non-Safe pack with blank Opening Ticket # blocks before continuing and never defaults to closing #24');
 
-    // 2. Enter Opening Ticket # = 0 and Confirm -> marks Old Pack SOLD OUT (30 sold), stages New Pack (0 -> 24)
+    // 2. Enter Opening Ticket # = 0 and click Activate -> opens #setBoxModal conflict card -> Sold out -> marks Old Pack SOLD OUT (30 sold) and activates New Pack (0 -> 24)
     await evalJs(`(() => {
-      const oi = document.getElementById('setBoxOpenTicketInput');
+      const oi = document.getElementById('esNbSingleStartInput');
       oi.value = '0';
       oi.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
+    await realClick('#btnEsNbActivate');
+    await sleep(150);
+    assert.equal(await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`), true, 'Occupied Box 8 opens #setBoxModal conflict card');
+    await realClick('#optConflictSoldOut');
     await realClick('#btnSetBoxConfirm');
     await sleep(250);
 
     const afterStage = await evalJs(`(() => {
       const s8 = window.state.slots.find(s => s.boxNumber === 8);
       return {
+        popupClosed: !document.getElementById('endShiftNewBookPopup')?.open,
         modalClosed: !document.getElementById('setBoxModal')?.open,
+        detailsClosed: !document.getElementById('setTicketDetailsModal')?.open,
         s8Pack: s8?.packNumber,
         s8NeedsAct: Boolean(s8?.needsActivation),
+        s8Scanned: Boolean(s8?.scannedInEndShift),
         s8Start: s8?.startTicket,
         s8Curr: s8?.currentTicket,
+        s8Sold: s8?.ticketsSold,
         oldPackSo: (window.state.soldOutThisShift || []).find(so => so.packNumber === '0010010')
       };
     })()`);
+    assert.equal(afterStage.popupClosed, true);
     assert.equal(afterStage.modalClosed, true);
+    assert.equal(afterStage.detailsClosed, true);
     assert.equal(afterStage.s8Pack, '0037511');
-    assert.equal(afterStage.s8NeedsAct, true);
+    assert.equal(afterStage.s8NeedsAct, false);
+    assert.equal(afterStage.s8Scanned, true);
     assert.equal(afterStage.s8Start, 0);
     assert.equal(afterStage.s8Curr, 24);
+    assert.equal(afterStage.s8Sold, 24);
     assert.ok(afterStage.oldPackSo && afterStage.oldPackSo.isSoldOut && afterStage.oldPackSo.ticketsSold === 30,
       `Old pack preserved as SOLD OUT with 30 sold (got ${JSON.stringify(afterStage.oldPackSo)})`);
-
-    // 3. Complete Activate directly -> Confirm activation (NO second Box number popup!) -> New pack shows 24 sold, Old pack stays SOLD OUT
-    await realClick('.box-card[data-box="8"] .btn-card-activate');
-    const actModalCheck = await evalJs(`(() => ({
-      detailsOpen: Boolean(document.getElementById('setTicketDetailsModal')?.open),
-      setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
-      boxText: document.getElementById('setTicketActivationBoxDisplay')?.textContent?.trim(),
-      openText: document.getElementById('setTicketActivationOpenDisplay')?.textContent?.trim(),
-      btnText: document.getElementById('btnTicketDetailsNext')?.textContent?.trim()
-    }))()`);
-    assert.equal(actModalCheck.detailsOpen, true);
-    assert.equal(actModalCheck.setBoxOpen, false, 'Activate does NOT reopen Box number popup');
-    assert.equal(actModalCheck.boxText, '#8');
-    assert.equal(actModalCheck.openText, '#000');
-    assert.equal(actModalCheck.btnText, 'Confirm activation');
-    await realClick('#btnTicketDetailsNext');
-    await sleep(300);
-    assert.equal(await evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`), false, 'Confirm activation finishes without Box number popup');
 
     // Run Get Report -> Consolidated Modal -> Confirm & Generate Report
     await realClick('#mainShiftActionBtn');
@@ -310,12 +305,14 @@ async function run() {
     })()`);
     await sleep(200);
     await evalJs(`(() => {
-      document.getElementById('setBoxNumberInput').value = '14';
-      document.getElementById('setBoxOpenTicketInput').value = '29';
+      const bi = document.getElementById('esNbSingleBoxInput');
+      bi.value = '14';
+      bi.dispatchEvent(new Event('input', { bubbles: true }));
+      const oi = document.getElementById('esNbSingleStartInput');
+      oi.value = '29';
+      oi.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
-    await realClick('#btnSetBoxConfirm');
-    await realClick('.box-card[data-box="14"] .btn-card-activate');
-    await realClick('#btnTicketDetailsNext');
+    await realClick('#btnEsNbActivate');
     await sleep(300);
 
     const descRes = await evalJs(`(() => {

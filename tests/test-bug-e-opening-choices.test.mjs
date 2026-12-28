@@ -179,75 +179,64 @@ async function run() {
       await sleep(250);
     }
 
-    // 1. AUTO-FILL SCANNED TICKET # AS EDITABLE OPEN # + NO EXTRA CHOICE PANEL + KEYPAD EDIT + LIVE PREVIEW
+    // 1. AUTO-FILL SCANNED TICKET # AS EDITABLE START TICKET IN POPUP + LIVE SOLD PREVIEW
     await resetCleanEndShift();
     await scanViaInput('19100016622047'); // JUMBO BREW BUCKS, $2, 150 tix, scanned #047
     const initModal = await evalJs(`(() => ({
-      setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
-      openInputVal: document.getElementById('setBoxOpenTicketInput')?.value,
-      choiceEl: document.getElementById('setBoxOpeningChoicePanel'),
-      safeVisible: getComputedStyle(document.getElementById('setBoxSafeOpenBanner')).display !== 'none',
-      countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
-      previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
+      popupOpen: Boolean(document.getElementById('endShiftNewBookPopup')?.open),
+      openInputVal: document.getElementById('esNbSingleStartInput')?.value,
+      soldLine: document.getElementById('esNbSingleSoldLine')?.textContent?.trim()
     }))()`);
-    assert.equal(initModal.setBoxOpen, true);
-    assert.equal(initModal.choiceEl, null, 'Extra 3-option chooser panel is removed');
-    assert.equal(initModal.openInputVal, '47', 'Auto-fills Open # with scanned ticket 47 cleanly');
-    assert.equal(initModal.safeVisible, false);
-    assert.equal(initModal.countDisplay, '150 tickets · starts at ticket 047');
-    assert.equal(initModal.previewText, 'Open #047 · Close #047 → 0 tickets sold = $0.00');
+    assert.equal(initModal.popupOpen, true);
+    assert.equal(initModal.openInputVal, '47', 'Auto-fills Start ticket with scanned ticket 47 cleanly');
+    assert.equal(initModal.soldLine, 'Sold this shift: 0 tickets · $0.00');
 
-    // Editing Open # via focus + popup keypad ("2", "5" -> 25) replaces fresh "47" and updates preview live
-    await realClick('#setBoxOpenTicketInput');
-    await realClick('.setbox-kp-btn[data-key="2"]');
-    await realClick('.setbox-kp-btn[data-key="5"]');
+    // Editing Start ticket via input ('25') updates sold preview live (22 tickets = $44.00)
+    await evalJs(`(() => {
+      const si = document.getElementById('esNbSingleStartInput');
+      si.value = '25';
+      si.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
     const editedCheck = await evalJs(`(() => ({
-      openVal: document.getElementById('setBoxOpenTicketInput')?.value,
-      countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
-      previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
+      openVal: document.getElementById('esNbSingleStartInput')?.value,
+      soldLine: document.getElementById('esNbSingleSoldLine')?.textContent?.trim()
     }))()`);
     assert.equal(editedCheck.openVal, '25');
-    assert.ok(editedCheck.previewText?.includes('22 tickets sold = $44.00'));
-    assert.ok(editedCheck.countDisplay?.includes('Scanned #047 · Opening #025') && !editedCheck.countDisplay?.includes('starts at ticket 047'));
+    assert.ok(editedCheck.soldLine?.includes('22 tickets · $44.00'), `Got ${editedCheck.soldLine}`);
 
-    // Switching Open # to "0" via keypad Clear + "0" -> 0 -> 47 sold = $94.00
-    await realClick('.setbox-kp-btn[data-key="clear"]');
-    await realClick('.setbox-kp-btn[data-key="0"]');
+    // Switching Start ticket to "0" -> 0 -> 47 sold = $94.00
+    await evalJs(`(() => {
+      const si = document.getElementById('esNbSingleStartInput');
+      si.value = '0';
+      si.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
     const zeroCheck = await evalJs(`(() => ({
-      openVal: document.getElementById('setBoxOpenTicketInput')?.value,
-      countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
-      previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
+      openVal: document.getElementById('esNbSingleStartInput')?.value,
+      soldLine: document.getElementById('esNbSingleSoldLine')?.textContent?.trim()
     }))()`);
     assert.equal(zeroCheck.openVal, '0');
-    assert.ok(zeroCheck.previewText?.includes('47 tickets sold = $94.00'));
-    assert.ok(zeroCheck.countDisplay?.includes('Opening #000') && !zeroCheck.countDisplay?.includes('starts at ticket 047'));
+    assert.ok(zeroCheck.soldLine?.includes('47 tickets · $94.00'), `Got ${zeroCheck.soldLine}`);
 
-    await realClick('#btnSetBoxConfirm');
-    await realClick('.box-card[data-box="1"] .btn-card-activate');
-    await realClick('#btnTicketDetailsNext');
+    await realClick('#btnEsNbActivate');
     await sleep(200);
     const cuOpt1Slot = await evalJs(`(() => {
       const s = window.state.slots.find(x => x.boxNumber === 1);
       return { start: s.startTicket, curr: s.currentTicket, sold: s.ticketsSold, status: s.status };
     })()`);
     assert.deepEqual(cuOpt1Slot, { start: 0, curr: 47, sold: 47, status: 'ACTIVE' });
-    console.log('  PASS: 1. Extra options removed, Open # auto-fills scanned 47, edits cleanly via keypad/input, and live preview matches');
+    console.log('  PASS: 1. Open # auto-fills scanned 47, edits cleanly, and live preview matches');
 
     // 2. KEEP AUTO-FILLED OPEN # (scan 082 -> default 82 -> 0 sold -> close/Start New Shift -> End Shift scan 090 = 8 sold)
     await resetCleanEndShift();
     await scanViaInput('14180996564082');
     const opt2Check = await evalJs(`(() => ({
-      openVal: document.getElementById('setBoxOpenTicketInput')?.value,
-      countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
-      previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
+      openVal: document.getElementById('esNbSingleStartInput')?.value,
+      soldLine: document.getElementById('esNbSingleSoldLine')?.textContent?.trim()
     }))()`);
     assert.equal(opt2Check.openVal, '82');
-    assert.ok(opt2Check.previewText?.includes('0 tickets sold'));
-    assert.equal(opt2Check.countDisplay, '150 tickets · starts at ticket 082');
+    assert.ok(opt2Check.soldLine?.includes('0 tickets · $0.00'));
 
-    await realClick('#btnSetBoxConfirm');
-    await realClick('.box-card[data-box="1"] .btn-card-activate');
-    await realClick('#btnTicketDetailsNext');
+    await realClick('#btnEsNbActivate');
     await sleep(200);
     await closeShiftClean();
 
@@ -300,14 +289,10 @@ async function run() {
       { id: 'cd1889', name: 'AUTO CD GAME', price: 5, packSize: 60, barcodePrefix: '1889', jurisdiction: 'GA' }
     ]);
     await scanViaInput('18880055551035');
-    const cdInit = await evalJs(`document.getElementById('setBoxOpenTicketInput')?.value`);
+    const cdInit = await evalJs(`document.getElementById('esNbSingleStartInput')?.value`);
     assert.equal(cdInit, '35', 'Countdown scan auto-fills scanned ticket 35 cleanly');
-    await evalJs(`(() => { const oi = document.getElementById('setBoxOpenTicketInput'); oi.value = '59'; oi.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    const cdOpt1Preview = await evalJs(`document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()`);
-    assert.ok(cdOpt1Preview?.includes('24 tickets sold = $120.00'));
-    await realClick('#btnSetBoxConfirm');
-    await realClick('.box-card[data-box="1"] .btn-card-activate');
-    await realClick('#btnTicketDetailsNext');
+    await evalJs(`(() => { const oi = document.getElementById('esNbSingleStartInput'); oi.value = '59'; oi.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await realClick('#btnEsNbActivate');
     await sleep(200);
     const cdBox1 = await evalJs(`window.state.slots.find(x => x.boxNumber === 1)`);
     assert.equal(cdBox1.startTicket, 59);
@@ -317,10 +302,8 @@ async function run() {
 
     // Countdown keeping auto-filled #035 on second box (0 sold -> Next shift scan #020 -> 15 sold)
     await scanViaInput('18890066662035');
-    await evalJs(`(() => { document.getElementById('setBoxNumberInput').value = '2'; document.getElementById('setBoxNumberInput').dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    await realClick('#btnSetBoxConfirm');
-    await realClick('.box-card[data-box="2"] .btn-card-activate');
-    await realClick('#btnTicketDetailsNext');
+    await evalJs(`(() => { document.getElementById('esNbSingleBoxInput').value = '2'; document.getElementById('esNbSingleBoxInput').dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await realClick('#btnEsNbActivate');
     await sleep(200);
     const cdBox2Before = await evalJs(`window.state.slots.find(x => x.boxNumber === 2)`);
     assert.equal(cdBox2Before.startTicket, 35);
@@ -351,22 +334,16 @@ async function run() {
     })()`);
     await scanViaInput('19170037511024');
     const safeModal = await evalJs(`(() => ({
-      safeBannerVisible: getComputedStyle(document.getElementById('setBoxSafeOpenBanner')).display !== 'none',
-      safeBannerText: document.getElementById('setBoxSafeOpenBanner')?.textContent?.trim(),
-      openVal: document.getElementById('setBoxOpenTicketInput')?.value,
-      countDisplay: document.getElementById('step2TicketsCountDisplay')?.textContent?.trim(),
-      previewText: document.getElementById('setBoxOpenPreviewBox')?.textContent?.trim()
+      popupOpen: Boolean(document.getElementById('endShiftNewBookPopup')?.open),
+      openVal: document.getElementById('esNbSingleStartInput')?.value,
+      soldLine: document.getElementById('esNbSingleSoldLine')?.textContent?.trim()
     }))()`);
-    assert.equal(safeModal.safeBannerVisible, true, 'Safe pack shows clear Safe notice');
-    assert.ok(safeModal.safeBannerText?.includes('#000') && safeModal.safeBannerText?.includes('24 tickets sold = $240.00'));
+    assert.equal(safeModal.popupOpen, true);
     assert.equal(safeModal.openVal, '0');
-    assert.ok(safeModal.countDisplay?.includes('Scanned #024') && safeModal.countDisplay?.includes('Opening #000') && !safeModal.countDisplay?.includes('starts at ticket 024'));
-    assert.ok(safeModal.previewText?.includes('24 tickets sold = $240.00'));
+    assert.ok(safeModal.soldLine?.includes('24 tickets · $240.00'));
 
-    await evalJs(`(() => { document.getElementById('setBoxNumberInput').value = '8'; document.getElementById('setBoxNumberInput').dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    await realClick('#btnSetBoxConfirm');
-    await realClick('.box-card[data-box="8"] .btn-card-activate');
-    await realClick('#btnTicketDetailsNext');
+    await evalJs(`(() => { document.getElementById('esNbSingleBoxInput').value = '8'; document.getElementById('esNbSingleBoxInput').dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await realClick('#btnEsNbActivate');
     await sleep(200);
     await closeShiftClean();
 

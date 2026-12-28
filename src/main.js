@@ -14001,7 +14001,15 @@ function resolveScPackConflictModalChoice(choice) {
   const modal = document.getElementById('scPackSizeConflictModal');
   pendingScConflictContext = null;
   if (modal?.open) modal.close();
-  if (!ctx || choice === 'cancel') return;
+  if (!ctx || choice === 'cancel') {
+    if (esNewBookPendingScReturn) {
+      esNewBookPendingScReturn = false;
+      if (state.shiftStatus === 'SCANNING_END_SHIFT' && esNewBookRows.length > 0) {
+        openEndShiftNewBookPopup();
+      }
+    }
+    return;
+  }
 
   const chosenSize = choice === 'saved' ? ctx.savedSize : ctx.bracketSize;
   if (!Number.isFinite(chosenSize) || chosenSize < 1) return;
@@ -14466,6 +14474,7 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
       setTicketDetailsModal.showModal();
     }
     setTimeout(() => {
+      if (!setTicketDetailsModal?.open) return;
       if (typeof window.__isScannerBurstActive === 'function' && window.__isScannerBurstActive()) {
         return;
       }
@@ -14484,7 +14493,7 @@ function openSetTicketDetailsModal(barcode, standardCode = null) {
 // -------------------------------------------------------------
 // Save Ticket Details to In-Stock Inventory (Single-step Setup)
 // -------------------------------------------------------------
-export function saveTicketDetailsToInStock() {
+export function saveTicketDetailsToInStock(saveOpts = {}) {
   const nameInput = document.getElementById('setBoxGameNameInput');
   const priceInput = document.getElementById('setBoxPriceInput');
   const valInput = document.getElementById('setBoxPackValueInput');
@@ -14709,6 +14718,26 @@ export function saveTicketDetailsToInStock() {
 
   if (setTicketDetailsModal && setTicketDetailsModal.open) {
     setTicketDetailsModal.close();
+  }
+
+  const shouldReturnToEsPopup = Boolean(
+    esNewBookPendingScReturn &&
+    !saveOpts?.skipEndShiftPopup &&
+    !window.__activatingEndShiftSlot &&
+    state.shiftStatus === 'SCANNING_END_SHIFT'
+  );
+  esNewBookPendingScReturn = false;
+
+  if (shouldReturnToEsPopup) {
+    renderHeaderAndMetrics();
+    renderDispenserRack();
+    renderSlotsRibbon();
+    try {
+      if (typeof renderInventoryView === 'function') renderInventoryView();
+      if (typeof renderInventoryTable === 'function') renderInventoryTable();
+    } catch (_) { }
+    processScannedBarcode(barcode, { fromScDetailsResolution: true, fromPackSizeResolution: true });
+    return;
   }
 
   sfx.chime?.() || sfx.beep?.();
@@ -14956,7 +14985,8 @@ export function handleTicketDetailsNextClick() {
 }
 
 export function handleTicketDetailsAddStockClick() {
-  saveTicketDetailsToInStock();
+  esNewBookPendingScReturn = false;
+  saveTicketDetailsToInStock({ skipEndShiftPopup: true });
   if (window.__activatingEndShiftSlot) {
     const sl = (state.slots || []).find(s => Number(s.boxNumber) === Number(window.__activatingEndShiftSlot.boxNumber));
     if (sl) {
@@ -16034,6 +16064,7 @@ function openSetBoxModal(barcode) {
       setBoxModal.showModal();
     }
     setTimeout(() => {
+      if (!setTicketDetailsModal?.open) return;
       if (typeof window.__isScannerBurstActive === 'function' && window.__isScannerBurstActive()) {
         return;
       }
@@ -16332,18 +16363,31 @@ export function resolveBoxConflict(action) {
   }
 
   // 4. Immediately activate the new ticket on this box!
-  const success = handleSetBoxForTicket(
-    boxNum,
-    barcode,
-    newTicketData.detectedGame,
-    newTicketData.restorePack || null,
-    newTicketData.chosenName,
-    newTicketData.chosenPrice,
-    newTicketData.chosenPackSize,
-    newTicketData.securityCode
-  );
+  let success = false;
+  if (setBoxModal?.dataset?.esNewBookConflict === '1' && esNewBookConflictContext?.row) {
+    pendingEndShiftNewBookExplicitOpen = Number(esNewBookConflictContext.row.startTicket);
+  }
+  try {
+    success = handleSetBoxForTicket(
+      boxNum,
+      barcode,
+      newTicketData.detectedGame,
+      newTicketData.restorePack || null,
+      newTicketData.chosenName,
+      newTicketData.chosenPrice,
+      newTicketData.chosenPackSize,
+      newTicketData.securityCode
+    );
+  } finally {
+    pendingEndShiftNewBookExplicitOpen = null;
+  }
 
   if (success) {
+    if (setBoxModal?.dataset?.esNewBookConflict === '1' && esNewBookConflictContext) {
+      pendingConflictResolution = null;
+      finishEndShiftNewBookConflictPlacement(boxNum);
+      return;
+    }
     const actionDesc = (action === 'move')
       ? 'moved to empty box'
       : (action === 'return' ? 'returned to safe inventory' : 'marked sold out');
@@ -16558,8 +16602,21 @@ function confirmSetBoxForTicket(isFromEnterKey = false) {
       return;
     }
 
-    const success = handleSetBoxForTicket(boxNum, barcode, pendingSetBoxGame, restorePack, chosenName, chosenPrice, chosenPackSize, securityCode);
+    let success = false;
+    if (setBoxModal?.dataset?.esNewBookConflict === '1' && esNewBookConflictContext?.row) {
+      pendingEndShiftNewBookExplicitOpen = Number(esNewBookConflictContext.row.startTicket);
+    }
+    try {
+      success = handleSetBoxForTicket(boxNum, barcode, pendingSetBoxGame, restorePack, chosenName, chosenPrice, chosenPackSize, securityCode);
+    } finally {
+      pendingEndShiftNewBookExplicitOpen = null;
+    }
     if (success) {
+      if (setBoxModal?.dataset?.esNewBookConflict === '1' && esNewBookConflictContext) {
+        pendingConflictResolution = null;
+        finishEndShiftNewBookConflictPlacement(boxNum);
+        return;
+      }
       if (state.shiftStatus !== 'SCANNING_END_SHIFT') {
         showToast(`✓ Box #${boxNum} activated with ${cleanGameTitle(chosenName)}!`, 'success');
       }
@@ -16826,7 +16883,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     const openInputEl = document.getElementById('setBoxOpenTicketInput');
     const openRowVisible = Boolean(openRowEl && openRowEl.style.display !== 'none' && openInputEl);
     const openInputRaw = (openInputEl && openRowVisible) ? openInputEl.value.trim() : '';
-    const explicitOpen = (openInputRaw !== '' && !isNaN(parseInt(openInputRaw, 10))) ? parseInt(openInputRaw, 10) : null;
+    const explicitOpen = (pendingEndShiftNewBookExplicitOpen !== null && pendingEndShiftNewBookExplicitOpen !== undefined)
+      ? Number(pendingEndShiftNewBookExplicitOpen)
+      : ((openInputRaw !== '' && !isNaN(parseInt(openInputRaw, 10))) ? parseInt(openInputRaw, 10) : null);
     const matchingSafeItem = (state.inStockInventory || []).find(p =>
       p && p.packNumber && (p.boxNumber === null || p.boxNumber === undefined) && isSamePhysicalPackInStore(p, setBoxRef, resJur)
     );
@@ -17298,6 +17357,1140 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     boxBarcodesModal.showModal();
   }
 
+  // -------------------------------------------------------------
+  // Get Report / End Shift New-Book Activation Popup Controller
+  // -------------------------------------------------------------
+  let esNewBookRows = [];
+  let esNewBookFocusedRowId = null;
+  let esNewBookConflictContext = null;
+  let esNewBookPendingScReturn = false;
+  let pendingEndShiftNewBookExplicitOpen = null;
+  let esNewBookRowSeq = 1;
+  let esNewBookListenersBound = false;
+
+  function escapeEsNbHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function clearEndShiftNewBookPopupState() {
+    esNewBookRows = [];
+    esNewBookFocusedRowId = null;
+    esNewBookConflictContext = null;
+    esNewBookPendingScReturn = false;
+    pendingEndShiftNewBookExplicitOpen = null;
+    const popup = document.getElementById('endShiftNewBookPopup');
+    if (popup?.open) popup.close();
+    if (setBoxModal) delete setBoxModal.dataset.esNewBookConflict;
+  }
+
+  function closeEndShiftNewBookPopupKeepingRows() {
+    const popup = document.getElementById('endShiftNewBookPopup');
+    if (popup?.open) popup.close();
+  }
+
+  function isBoxOccupiedConflictForEndShiftRow(boxNum, row) {
+    const num = parseInt(boxNum, 10);
+    if (!Number.isInteger(num) || num < 1 || num > 100) return false;
+    const slot = (state.slots || []).find(s => Number(s.boxNumber) === num);
+    if (!slot || slot.status !== 'ACTIVE' || slot.needsActivation || !slot.packNumber) return false;
+    return !isSamePhysicalPackInStore(slot, row?.packRef, row?.jurisdiction || state.lotteryJurisdiction);
+  }
+
+  function findNextAvailableBoxForEndShiftNewBook(excludeSet, matchedGame, chosenName) {
+    const blocked = excludeSet || new Set();
+    const total = Math.max(1, Math.min(100, Number(state.totalSlots) || 65));
+    const slots = Array.isArray(state.slots) ? state.slots : [];
+    const cleanTargetName = cleanGameTitle(chosenName || '').toLowerCase();
+
+    const soldOutMatch = slots.find(s => {
+      const b = Number(s?.boxNumber);
+      if (!b || blocked.has(b) || s.status === 'ACTIVE' || s.needsActivation) return false;
+      if (s.status !== 'SOLD_OUT' && !s.gameName) return false;
+      return (matchedGame && s.gameId === matchedGame.id) ||
+        (cleanTargetName && cleanGameTitle(s.gameName || '').toLowerCase() === cleanTargetName);
+    });
+    if (soldOutMatch) return Number(soldOutMatch.boxNumber);
+
+    const sortedEmpty = slots
+      .filter(s => s && Number(s.boxNumber) >= 1 && Number(s.boxNumber) <= 100 && !blocked.has(Number(s.boxNumber)))
+      .filter(s => !s.needsActivation && (s.status === 'EMPTY' || (!s.status && !s.packNumber)))
+      .sort((a, b) => Number(a.boxNumber) - Number(b.boxNumber));
+    if (sortedEmpty.length > 0) return Number(sortedEmpty[0].boxNumber);
+
+    for (let b = 1; b <= 100; b++) {
+      if (blocked.has(b)) continue;
+      const existing = slots.find(s => Number(s?.boxNumber) === b);
+      if (!existing || (!existing.needsActivation && existing.status !== 'ACTIVE' && !existing.packNumber)) {
+        return b;
+      }
+      if (b > total && !existing) return b;
+    }
+    return null;
+  }
+
+  function computeEndShiftNewBookValidation() {
+    const seenBoxes = new Set();
+    let hasBoxError = false;
+    let hasStartError = false;
+    let totalSold = 0;
+    let totalAmount = 0;
+
+    const rowsMeta = esNewBookRows.map((row) => {
+      const boxRawTrim = String(row.boxRaw ?? '').trim();
+      const parsedBox = /^\d+$/.test(boxRawTrim) ? parseInt(boxRawTrim, 10) : NaN;
+      const inRange = Number.isInteger(parsedBox) && parsedBox >= 1 && parsedBox <= 100;
+      const isDuplicate = inRange && seenBoxes.has(parsedBox);
+      if (inRange && !isDuplicate) seenBoxes.add(parsedBox);
+      const isYellow = !inRange || isDuplicate;
+      if (isYellow) hasBoxError = true;
+
+      const startRawTrim = String(row.startRaw ?? '').trim();
+      const parsedStart = /^\d+$/.test(startRawTrim) ? parseInt(startRawTrim, 10) : NaN;
+      const packSz = Math.max(1, Number(row.packSize) || 100);
+      const closeT = Number(row.closeTicket) || 0;
+      const startInvalid = isNaN(parsedStart) || parsedStart < 0 || parsedStart >= packSz ||
+        (isActiveStoreCountUpOnly() && parsedStart > closeT);
+      if (startInvalid) hasStartError = true;
+
+      const sold = startInvalid
+        ? 0
+        : calculateSlotSoldTickets({
+          startTicket: parsedStart,
+          currentTicket: closeT,
+          packSize: packSz,
+          price: row.chosenPrice,
+          jurisdiction: row.jurisdiction,
+          isCountdown: false
+        });
+      const amount = sold * (Number(row.chosenPrice) || 1);
+      totalSold += sold;
+      totalAmount += amount;
+
+      return {
+        rowId: row.id,
+        validBox: inRange && !isDuplicate ? parsedBox : null,
+        parsedBox: inRange ? parsedBox : null,
+        isYellow,
+        isDuplicate,
+        parsedStart: startInvalid ? null : parsedStart,
+        startInvalid,
+        sold,
+        amount
+      };
+    });
+
+    return { rowsMeta, hasBoxError, hasStartError, totalSold, totalAmount };
+  }
+
+  function updateEndShiftNewBookDynamicDom() {
+    const popup = document.getElementById('endShiftNewBookPopup');
+    if (!popup) return;
+    const { rowsMeta, totalSold, totalAmount } = computeEndShiftNewBookValidation();
+    const activateBtn = document.getElementById('btnEsNbActivate');
+
+    if (esNewBookRows.length === 1) {
+      const m = rowsMeta[0];
+      const row = esNewBookRows[0];
+      const card = document.getElementById('esNbSingleCard');
+      const boxInput = document.getElementById('esNbSingleBoxInput');
+      const startInput = document.getElementById('esNbSingleStartInput');
+      const chooseTag = document.getElementById('esNbSingleChooseBoxTag');
+      const soldEl = document.getElementById('esNbSingleSoldLine');
+
+      if (card) card.classList.toggle('es-nb-row-yellow', Boolean(m?.isYellow));
+      if (boxInput) boxInput.classList.toggle('es-nb-input-invalid', Boolean(m?.isYellow));
+      if (chooseTag) chooseTag.style.display = m?.isYellow ? 'inline-flex' : 'none';
+      if (startInput) {
+        startInput.classList.toggle('es-nb-input-invalid', Boolean(m?.startInvalid));
+        startInput.style.borderColor = m?.startInvalid ? '#ef4444' : '';
+      }
+      const fullBookInfo = computeEndShiftRowFullBookSummary(row, m && !m.startInvalid && m.parsedStart !== null ? m.parsedStart : row.startTicket);
+      const fbBtn = document.querySelector(`#esNbSingleCard .es-nb-btn-full-book[data-row-id="${row.id}"]`);
+      if (fbBtn) {
+        fbBtn.innerHTML = `<span class="fbs-title">Not in box</span><span class="fbs-sub">${fullBookInfo.tickets} ${fullBookInfo.tixWord} &middot; $${fullBookInfo.amtStr}</span>`;
+      }
+      if (soldEl) {
+        soldEl.textContent = `Sold this shift: ${m ? m.sold : 0} tickets · $${(m ? m.amount : 0).toFixed(2)}`;
+      }
+      if (activateBtn) {
+        activateBtn.textContent = m?.validBox ? `Activate in box ${m.validBox}` : 'Activate in box —';
+      }
+      if (m && row) {
+        row.boxNum = m.parsedBox;
+        if (!m.startInvalid && m.parsedStart !== null) row.startTicket = m.parsedStart;
+      }
+    } else if (esNewBookRows.length > 1) {
+      esNewBookRows.forEach((row, idx) => {
+        const m = rowsMeta[idx];
+        const rowEl = popup.querySelector(`.es-nb-multi-row[data-row-id="${row.id}"]`);
+        if (!rowEl || !m) return;
+        rowEl.classList.toggle('es-nb-row-yellow', m.isYellow);
+        const boxInput = rowEl.querySelector('.es-nb-row-box-input');
+        const startInput = rowEl.querySelector('.es-nb-row-start-input');
+        const chooseTag = rowEl.querySelector('.es-nb-choose-box-tag');
+        const soldEl = rowEl.querySelector('.es-nb-row-sold');
+        const amtEl = rowEl.querySelector('.es-nb-row-amt');
+        if (boxInput) boxInput.classList.toggle('es-nb-input-invalid', m.isYellow);
+        if (chooseTag) chooseTag.style.display = m.isYellow ? 'inline-flex' : 'none';
+        if (startInput) {
+          startInput.classList.toggle('es-nb-input-invalid', m.startInvalid);
+          startInput.style.borderColor = m.startInvalid ? '#ef4444' : '';
+        }
+        if (soldEl) soldEl.textContent = String(m.sold);
+        if (amtEl) amtEl.textContent = `$${m.amount.toFixed(2)}`;
+        const fullBookInfo = computeEndShiftRowFullBookSummary(row, !m.startInvalid && m.parsedStart !== null ? m.parsedStart : row.startTicket);
+        const fbBtn = rowEl.querySelector('.es-nb-btn-full-book');
+        if (fbBtn) {
+          fbBtn.innerHTML = `<span class="fbs-title">Not in box</span><span class="fbs-sub">${fullBookInfo.tickets} ${fullBookInfo.tixWord} &middot; $${fullBookInfo.amtStr}</span>`;
+        }
+        row.boxNum = m.parsedBox;
+        if (!m.startInvalid && m.parsedStart !== null) row.startTicket = m.parsedStart;
+      });
+      const totalBar = document.getElementById('esNbMultiTotalLine');
+      if (totalBar) {
+        totalBar.textContent = `Total: ${totalSold} tickets · $${totalAmount.toFixed(2)}`;
+      }
+      if (activateBtn) {
+        activateBtn.textContent = `Activate all ${esNewBookRows.length}`;
+      }
+    }
+  }
+
+  function computeEndShiftRowFullBookSummary(row, startPosOverride = null) {
+    const ctx = getStoreEngineCtx();
+    const packSz = Math.max(1, Number(row?.packSize) || 100);
+    const firstTkt = getStateFirstTicketNumber({ jurisdiction: row?.jurisdiction || state.lotteryJurisdiction }, ctx);
+    let startPos = (startPosOverride !== null && startPosOverride !== undefined && !isNaN(Number(startPosOverride)))
+      ? Number(startPosOverride)
+      : Number(row?.startTicket ?? firstTkt);
+    if (startPos < firstTkt && isCountUpOnly({ jurisdiction: row?.jurisdiction || state.lotteryJurisdiction }, ctx)) startPos = firstTkt;
+    if (startPos < 0) startPos = 0;
+    const terminalClose = firstTkt + packSz;
+    const tickets = calculateSlotSoldTickets({
+      startTicket: startPos,
+      currentTicket: terminalClose,
+      packSize: packSz,
+      status: 'SOLD_OUT',
+      isSoldOut: true,
+      jurisdiction: row?.jurisdiction || state.lotteryJurisdiction,
+      isCountdown: false
+    }, packSz, null, ctx);
+    const amount = Number((tickets * (Number(row?.chosenPrice) || 1)).toFixed(2));
+    return {
+      tickets,
+      tixWord: tickets === 1 ? 'ticket' : 'tickets',
+      amount,
+      amtStr: formatFullBookAmount(amount)
+    };
+  }
+
+  function handleEndShiftNewBookRowFullBookSale(rowId) {
+    if (fullBookSaleCommitInFlight) return;
+    const row = esNewBookRows.find(r => r.id === rowId);
+    if (!row) return;
+    const sellCheck = checkStoreCanSell(getCurrentStoreId() || state.storeId || '');
+    if (!sellCheck.allowed && (sellCheck.reason === 'RETAILER_AUTH_REQUIRED' || sellCheck.reason === 'STORE_SUSPENDED' || sellCheck.reason === 'SUBSCRIPTION_INACTIVE')) {
+      sfx.alert?.();
+      showToast(sellCheck.message || 'Store cannot sell lottery until Retailer Auth is VALID.', 'error');
+      updatePosRetailerAuthUI();
+      return;
+    }
+
+    const { rowsMeta } = computeEndShiftNewBookValidation();
+    const rowIdx = esNewBookRows.indexOf(row);
+    const meta = rowsMeta[rowIdx];
+    if (meta && !meta.startInvalid && meta.parsedStart !== null) {
+      row.startTicket = meta.parsedStart;
+    }
+
+    fullBookSaleCommitInFlight = true;
+    const btnEl = document.querySelector(`.es-nb-btn-full-book[data-row-id="${rowId}"]`);
+    if (btnEl) btnEl.disabled = true;
+
+    const prevDs = setBoxModal ? {
+      barcode: setBoxModal.dataset.barcode,
+      gameName: setBoxModal.dataset.gameName,
+      gamePrice: setBoxModal.dataset.gamePrice,
+      packSize: setBoxModal.dataset.packSize,
+      scannedTicket: setBoxModal.dataset.scannedTicket,
+      isCountdown: setBoxModal.dataset.isCountdown
+    } : null;
+
+    try {
+      if (setBoxModal) {
+        setBoxModal.dataset.barcode = row.effectiveBarcode || row.rawBarcode || '';
+        setBoxModal.dataset.gameName = row.chosenName || '';
+        setBoxModal.dataset.gamePrice = String(row.chosenPrice || 1);
+        setBoxModal.dataset.packSize = String(row.packSize || 100);
+        setBoxModal.dataset.scannedTicket = String(row.startTicket ?? 0);
+        setBoxModal.dataset.isCountdown = 'false';
+      }
+      syncSetBoxInputsForRowAndRun(row, () => {
+        commitFullBookSale();
+      });
+      const recordedFbs = (state.soldOutThisShift || []).some(so =>
+        so && so.isFullBookSale && isSamePhysicalPackInStore(so, row.packRef, row.jurisdiction)
+      );
+      if (recordedFbs) {
+        esNewBookRows = esNewBookRows.filter(r => r.id !== rowId);
+      }
+    } finally {
+      if (setBoxModal && prevDs) {
+        for (const [k, v] of Object.entries(prevDs)) {
+          if (v === undefined) delete setBoxModal.dataset[k];
+          else setBoxModal.dataset[k] = v;
+        }
+      }
+      fullBookSaleCommitInFlight = false;
+    }
+
+    if (esNewBookRows.length === 0) {
+      clearEndShiftNewBookPopupState();
+      syncLastScanModalOverlay();
+      if (barcodeInput) barcodeInput.focus();
+    } else {
+      openEndShiftNewBookPopup();
+    }
+  }
+
+  function renderEndShiftNewBookPopup() {
+    const popup = document.getElementById('endShiftNewBookPopup');
+    const titleEl = document.getElementById('esNbPopupTitle');
+    const singleView = document.getElementById('esNbSingleView');
+    const multiView = document.getElementById('esNbMultiView');
+    const chipsContainer = document.getElementById('esNbBoxesWaitingChips');
+    if (!popup || !singleView || !multiView || !chipsContainer) return;
+
+    if (esNewBookRows.length === 0) {
+      if (popup.open) popup.close();
+      return;
+    }
+
+    const { rowsMeta, totalSold, totalAmount } = computeEndShiftNewBookValidation();
+
+    if (esNewBookRows.length === 1) {
+      const row = esNewBookRows[0];
+      const meta = rowsMeta[0];
+      if (titleEl) titleEl.textContent = 'New book scanned: activate it';
+      multiView.style.display = 'none';
+      multiView.innerHTML = '';
+      singleView.style.display = 'block';
+      const closePad = String(row.closeTicket ?? 0).padStart(3, '0');
+      const gPrefix = row.gameNumber ? `Game ${escapeEsNbHtml(row.gameNumber)} · ` : '';
+      const packDisp = row.jurisdiction === 'SC' && row.checkDigit
+        ? `${escapeEsNbHtml(row.displayPack)}-${escapeEsNbHtml(row.checkDigit)}`
+        : escapeEsNbHtml(row.displayPack);
+
+      singleView.innerHTML = `
+        <div id="esNbSingleCard" class="es-nb-single-card${meta.isYellow ? ' es-nb-row-yellow' : ''}">
+          <div class="es-nb-single-top">
+            <div class="es-nb-price-badge">$${escapeEsNbHtml(row.chosenPrice)}</div>
+            <div class="es-nb-single-meta">
+              <div class="es-nb-game-title">${escapeEsNbHtml(row.chosenName)}</div>
+              <div class="es-nb-game-sub">${gPrefix}Pack ${packDisp}</div>
+            </div>
+          </div>
+          <div class="es-nb-single-fields">
+            <label class="es-nb-field">
+              <span class="es-nb-field-label">Start ticket</span>
+              <input type="text" id="esNbSingleStartInput" class="es-nb-input${meta.startInvalid ? ' es-nb-input-invalid' : ''}" inputmode="numeric" maxlength="3" autocomplete="off" value="${escapeEsNbHtml(row.startRaw)}" data-row-id="${escapeEsNbHtml(row.id)}">
+            </label>
+            <div class="es-nb-field">
+              <span class="es-nb-field-label">Scanned ticket</span>
+              <div class="es-nb-static-val">${closePad}</div>
+            </div>
+            <div class="es-nb-field">
+              <span class="es-nb-field-label">Tickets in book</span>
+              <div class="es-nb-static-val">${escapeEsNbHtml(row.packSize)}</div>
+            </div>
+            <label class="es-nb-field">
+              <span class="es-nb-field-label">Put in dispenser box</span>
+              <input type="text" id="esNbSingleBoxInput" class="es-nb-input${meta.isYellow ? ' es-nb-input-invalid' : ''}" inputmode="numeric" maxlength="3" autocomplete="off" value="${escapeEsNbHtml(row.boxRaw)}" data-row-id="${escapeEsNbHtml(row.id)}">
+              <span id="esNbSingleChooseBoxTag" class="es-nb-choose-box-tag" style="display:${meta.isYellow ? 'inline-flex' : 'none'};">Choose a box</span>
+            </label>
+          </div>
+          <div class="es-nb-sold-banner-row">
+            <div id="esNbSingleSoldLine" class="es-nb-sold-banner">Sold this shift: ${meta.sold} tickets · $${meta.amount.toFixed(2)}</div>
+            <button type="button" class="setbox-btn-full-book es-nb-btn-full-book" data-row-id="${escapeEsNbHtml(row.id)}"><span class="fbs-title">Not in box</span><span class="fbs-sub">${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tickets} ${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tixWord} &middot; $${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).amtStr}</span></button>
+          </div>
+        </div>
+      `;
+
+      const singleFbBtn = singleView.querySelector('.es-nb-btn-full-book');
+      singleFbBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        handleEndShiftNewBookRowFullBookSale(row.id);
+      });
+
+      const startEl = document.getElementById('esNbSingleStartInput');
+      const boxEl = document.getElementById('esNbSingleBoxInput');
+      startEl?.addEventListener('focus', () => { esNewBookFocusedRowId = row.id; });
+      boxEl?.addEventListener('focus', () => { esNewBookFocusedRowId = row.id; });
+      startEl?.addEventListener('input', (e) => {
+        row.startRaw = e.target.value;
+        updateEndShiftNewBookDynamicDom();
+      });
+      boxEl?.addEventListener('input', (e) => {
+        row.boxRaw = e.target.value;
+        updateEndShiftNewBookDynamicDom();
+      });
+    } else {
+      if (titleEl) titleEl.textContent = `${esNewBookRows.length} new books to activate`;
+      singleView.style.display = 'none';
+      singleView.innerHTML = '';
+      multiView.style.display = 'block';
+
+      const rowsHtml = esNewBookRows.map((row, idx) => {
+        const meta = rowsMeta[idx];
+        const closePad = String(row.closeTicket ?? 0).padStart(3, '0');
+        const packDisp = row.jurisdiction === 'SC' && row.checkDigit
+          ? `${escapeEsNbHtml(row.displayPack)}-${escapeEsNbHtml(row.checkDigit)}`
+          : escapeEsNbHtml(row.displayPack);
+        return `
+          <div class="es-nb-multi-row${meta.isYellow ? ' es-nb-row-yellow' : ''}" data-row-id="${escapeEsNbHtml(row.id)}">
+            <div class="es-nb-row-game-pack">
+              <div class="es-nb-row-title">${escapeEsNbHtml(row.chosenName)} · ${packDisp}</div>
+              <div class="es-nb-row-sub">$${escapeEsNbHtml(row.chosenPrice)} · ${escapeEsNbHtml(row.packSize)} tix${row.gameNumber ? ` · #${escapeEsNbHtml(row.gameNumber)}` : ''}</div>
+            </div>
+            <div class="es-nb-start-close-wrap">
+              <input type="text" class="es-nb-input es-nb-row-start-input${meta.startInvalid ? ' es-nb-input-invalid' : ''}" inputmode="numeric" maxlength="3" autocomplete="off" value="${escapeEsNbHtml(row.startRaw)}" data-row-id="${escapeEsNbHtml(row.id)}">
+              <span>&rarr; ${closePad}</span>
+            </div>
+            <div class="es-nb-row-sold">${meta.sold}</div>
+            <div class="es-nb-row-box-col">
+              <input type="text" class="es-nb-input es-nb-row-box-input${meta.isYellow ? ' es-nb-input-invalid' : ''}" inputmode="numeric" maxlength="3" autocomplete="off" value="${escapeEsNbHtml(row.boxRaw)}" data-row-id="${escapeEsNbHtml(row.id)}">
+              <span class="es-nb-choose-box-tag" style="display:${meta.isYellow ? 'inline-flex' : 'none'};">Choose a box</span>
+            </div>
+            <div class="es-nb-row-amt">$${meta.amount.toFixed(2)}</div>
+            <button type="button" class="setbox-btn-full-book es-nb-btn-full-book" data-row-id="${escapeEsNbHtml(row.id)}"><span class="fbs-title">Not in box</span><span class="fbs-sub">${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tickets} ${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tixWord} &middot; $${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).amtStr}</span></button>
+          </div>
+        `;
+      }).join('');
+
+      multiView.innerHTML = `
+        <div class="es-nb-multi-head">
+          <span>Game · pack</span>
+          <span>Start &rarr; close</span>
+          <span>Sold</span>
+          <span>Box</span>
+          <span>Amount</span>
+          <span>Action</span>
+        </div>
+        <div class="es-nb-multi-rows">${rowsHtml}</div>
+        <div id="esNbMultiTotalLine" class="es-nb-total-bar">Total: ${totalSold} tickets · $${totalAmount.toFixed(2)}</div>
+      `;
+
+      multiView.querySelectorAll('.es-nb-multi-row').forEach((rowEl) => {
+        const rid = rowEl.dataset.rowId;
+        const rowObj = esNewBookRows.find(r => r.id === rid);
+        if (!rowObj) return;
+        const fbBtn = rowEl.querySelector('.es-nb-btn-full-book');
+        fbBtn?.addEventListener('click', (e) => {
+          e.preventDefault();
+          handleEndShiftNewBookRowFullBookSale(rid);
+        });
+        const startInp = rowEl.querySelector('.es-nb-row-start-input');
+        const boxInp = rowEl.querySelector('.es-nb-row-box-input');
+        startInp?.addEventListener('focus', () => { esNewBookFocusedRowId = rid; });
+        boxInp?.addEventListener('focus', () => { esNewBookFocusedRowId = rid; });
+        startInp?.addEventListener('input', (e) => {
+          rowObj.startRaw = e.target.value;
+          updateEndShiftNewBookDynamicDom();
+        });
+        boxInp?.addEventListener('input', (e) => {
+          rowObj.boxRaw = e.target.value;
+          updateEndShiftNewBookDynamicDom();
+        });
+      });
+    }
+
+    // Boxes waiting chips: boxes needing activation first, then empty boxes
+    const slots = Array.isArray(state.slots) ? state.slots : [];
+    const needsActSlots = slots
+      .filter(s => s && s.needsActivation && Number(s.boxNumber) >= 1)
+      .sort((a, b) => Number(a.boxNumber) - Number(b.boxNumber));
+    const emptySlots = slots
+      .filter(s => s && !s.needsActivation && (s.status === 'EMPTY' || (!s.status && !s.packNumber)) && Number(s.boxNumber) >= 1)
+      .sort((a, b) => Number(a.boxNumber) - Number(b.boxNumber));
+    const orderedWaiting = [...needsActSlots, ...emptySlots];
+
+    if (orderedWaiting.length === 0) {
+      chipsContainer.innerHTML = '<span style="font-size:0.78rem; color:var(--text-muted, #64748b);">None</span>';
+    } else {
+      chipsContainer.innerHTML = orderedWaiting.map(s => {
+        const b = Number(s.boxNumber);
+        const cls = s.needsActivation ? 'es-nb-wait-chip is-needs-act' : 'es-nb-wait-chip';
+        const ttl = s.needsActivation ? `Box ${b} (Needs activation)` : `Box ${b} (Empty)`;
+        return `<button type="button" class="${cls}" data-box-chip="${b}" title="${ttl}">${b}</button>`;
+      }).join('');
+
+      chipsContainer.querySelectorAll('.es-nb-wait-chip').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const pickedBox = btn.dataset.boxChip;
+          if (!pickedBox) return;
+          sfx.keypad?.();
+          assignBoxNumberToTargetEndShiftRow(pickedBox);
+        });
+      });
+    }
+
+    updateEndShiftNewBookDynamicDom();
+  }
+
+  function assignBoxNumberToTargetEndShiftRow(boxValStr) {
+    const cleanBox = String(boxValStr || '').replace(/[^0-9]/g, '');
+    if (!cleanBox || esNewBookRows.length === 0) return;
+    const val = computeEndShiftNewBookValidation();
+    let targetIdx = esNewBookRows.findIndex(r => r.id === esNewBookFocusedRowId);
+    if (targetIdx < 0) {
+      targetIdx = val.rowsMeta.findIndex(m => m.isYellow);
+    }
+    if (targetIdx < 0) targetIdx = 0;
+
+    const targetRow = esNewBookRows[targetIdx];
+    targetRow.boxRaw = cleanBox;
+    const inp = esNewBookRows.length === 1
+      ? document.getElementById('esNbSingleBoxInput')
+      : document.querySelector(`.es-nb-multi-row[data-row-id="${targetRow.id}"] .es-nb-row-box-input`);
+    if (inp) inp.value = cleanBox;
+    updateEndShiftNewBookDynamicDom();
+  }
+
+  function assignBoxNumberFromLabelToEndShiftNewBookPopup(boxNum) {
+    assignBoxNumberToTargetEndShiftRow(String(boxNum));
+    sfx.beep?.();
+  }
+
+  function openEndShiftNewBookPopup() {
+    const popup = document.getElementById('endShiftNewBookPopup');
+    if (!popup || esNewBookRows.length === 0) return;
+    renderEndShiftNewBookPopup();
+    if (!popup.open) popup.showModal();
+    syncLastScanModalOverlay();
+    requestAnimationFrame(() => syncLastScanModalOverlay());
+  }
+
+  function buildEndShiftNewBookRowFromScan({ parsedTicket, rawBarcode, effectiveBarcode, inStockPack, matchedGame, scCorr, scRef, cleanName, chosenPrice, packSize, effectiveSec, displayBarcode, resJur }) {
+    const cleanPack = extractStorePackNumber(
+      parsedTicket,
+      rawBarcode,
+      inStockPack?.packNumber || resolveFallbackPackFromBarcode(rawBarcode, resJur) || '000000',
+      resJur,
+      getCurrentStoreId(),
+      getStoresList()
+    );
+    const gameNumber = (parsedTicket && parsedTicket.gameNumber)
+      ? parsedTicket.gameNumber
+      : (inStockPack?.barcodePrefix || matchedGame?.barcodePrefix || '');
+    const packRef = buildPackIdentityRef(parsedTicket || inStockPack, cleanPack, gameNumber, resJur);
+    const isSC = resJur === 'SC';
+    const displayPack = formatDisplayPackNumber(
+      isSC ? (parsedTicket?.basePackNumber || inStockPack?.basePackNumber || cleanPack) : (parsedTicket?.packNumber || cleanPack),
+      cleanPack
+    );
+    const checkDigit = parsedTicket?.checkCode || parsedTicket?.checkDigit || inStockPack?.checkDigit || (resJur === 'GA' && String(cleanPack).length === 7 ? String(cleanPack).slice(6) : null);
+
+    const tixPos = (parsedTicket?.ticketNumber !== null && parsedTicket?.ticketNumber !== undefined) ? Number(parsedTicket.ticketNumber) : null;
+    const matchingSafe = inStockPack && (inStockPack.boxNumber === null || inStockPack.boxNumber === undefined)
+      ? inStockPack
+      : (state.inStockInventory || []).find(p => p && p.packNumber && (p.boxNumber === null || p.boxNumber === undefined) && isSamePhysicalPackInStore(p, packRef, resJur));
+    const hasSafeOpen = Boolean(matchingSafe && (
+      (matchingSafe.startTicket !== undefined && matchingSafe.startTicket !== null) ||
+      (matchingSafe.currentTicket !== undefined && matchingSafe.currentTicket !== null) ||
+      (matchingSafe.position !== undefined && matchingSafe.position !== null && String(matchingSafe.position).trim() !== '')
+    ));
+    const safeOpen = hasSafeOpen
+      ? (matchingSafe.startTicket !== undefined && matchingSafe.startTicket !== null
+        ? Number(matchingSafe.startTicket)
+        : (matchingSafe.currentTicket !== undefined && matchingSafe.currentTicket !== null
+          ? Number(matchingSafe.currentTicket)
+          : (parseInt(matchingSafe.position, 10) || 0)))
+      : null;
+
+    const firstEdge = getStoreFirstTicketNum({ jurisdiction: resJur });
+    const rawStart = hasSafeOpen ? safeOpen : (tixPos !== null ? tixPos : firstEdge);
+    const startTicket = resolveCountUpPackStartTicket(rawStart, {
+      record: matchingSafe || { jurisdiction: resJur },
+      allowExplicitZero: Boolean(
+        safeOpen === 0 ||
+        (parsedTicket && parsedTicket.ticketNumber === 0) ||
+        matchingSafe?.ticketPositionSource === 'SCANNED_000'
+      )
+    });
+    const closeTicket = (tixPos !== null && !isNaN(tixPos)) ? tixPos : startTicket;
+
+    const claimed = new Set(
+      esNewBookRows
+        .map(r => parseInt(String(r.boxRaw ?? '').trim(), 10))
+        .filter(n => Number.isInteger(n) && n >= 1 && n <= 100)
+    );
+    const suggestedBox = findNextAvailableBoxForEndShiftNewBook(claimed, matchedGame, cleanName);
+
+    return {
+      id: `esnb_${Date.now()}_${esNewBookRowSeq++}`,
+      packRef,
+      jurisdiction: resJur,
+      gameNumber,
+      chosenName: cleanGameTitle(cleanName),
+      chosenPrice: Number(chosenPrice) || 1,
+      packSize: Number(packSize) || 100,
+      packNumber: String(cleanPack),
+      displayPack,
+      checkDigit,
+      rawBarcode,
+      effectiveBarcode: effectiveBarcode || rawBarcode,
+      securityCode: effectiveSec || null,
+      displayBarcode: displayBarcode || rawBarcode,
+      detectedGame: matchedGame || null,
+      scCheckDigitVerified: Boolean(isSC && (isScDashedOrDelimitedBarcode(rawBarcode) || inStockPack?.scCheckDigitVerified)),
+      startTicket,
+      startRaw: String(startTicket),
+      closeTicket,
+      boxNum: suggestedBox,
+      boxRaw: suggestedBox ? String(suggestedBox) : ''
+    };
+  }
+
+  function openOrAddEndShiftNewBookRow(scanInfo) {
+    const existing = esNewBookRows.find(r => isSamePhysicalPackInStore(r.packRef, scanInfo.packRef, scanInfo.jurisdiction));
+    if (existing) {
+      sfx.alert();
+      voice.speak('This ticket is already scanned.', 0.95, { priority: 'help' });
+      applyLastScanCardToDom({
+        label: `LAST SCAN · ${formatLastScanTime()}`,
+        title: 'This ticket is already scanned',
+        detail: 'Nothing counted twice',
+        badge: '!',
+        badgeColor: '#dc2626',
+        isAlert: true,
+        lockAlert: true,
+        epoch: beginNewScanCardUpdate({ lockAlert: true })
+      });
+      if (!document.getElementById('endShiftNewBookPopup')?.open) {
+        openEndShiftNewBookPopup();
+      }
+      return false;
+    }
+
+    esNewBookRows.push(scanInfo);
+    esNewBookFocusedRowId = scanInfo.id;
+    openEndShiftNewBookPopup();
+    sfx.beep?.();
+
+    const soldNow = calculateSlotSoldTickets({
+      startTicket: scanInfo.startTicket,
+      currentTicket: scanInfo.closeTicket,
+      packSize: scanInfo.packSize,
+      price: scanInfo.chosenPrice,
+      jurisdiction: scanInfo.jurisdiction,
+      isCountdown: false
+    });
+    const activeBoxes = (state.slots || []).filter(s => s && isBoxActive(s));
+    const scannedBoxes = activeBoxes.filter(s => s.scannedInEndShift);
+    applyLastScanCardToDom({
+      label: `LAST SCAN · ${formatLastScanTime()}`,
+      title: `${scanInfo.chosenName} · Pack #${scanInfo.displayPack}`,
+      detail: `${soldNow} tickets · ${scanInfo.boxNum ? `Box ${scanInfo.boxNum}` : 'Choose a box'}`,
+      badge: `${scannedBoxes.length}/${activeBoxes.length}`,
+      badgeColor: '#2563eb',
+      isAlert: false,
+      lockAlert: false,
+      epoch: beginNewScanCardUpdate({ lockAlert: false })
+    });
+    syncLastScanModalOverlay();
+    return true;
+  }
+
+  function openEndShiftNewBookFromInStock(inStockPack, parsedTicket, rawBarcode) {
+    const activeEng = ensureActiveStoreEngine({ silent: true });
+    if (!inStockPack || !activeEng) return;
+    const cleanPack = extractStorePackNumber(parsedTicket, rawBarcode, inStockPack.packNumber || '', activeEng.jurisdiction, getCurrentStoreId(), getStoresList());
+    const scCorr = activeEng.jurisdiction === 'SC'
+      ? (parsedTicket?.scPackCorrection || lookupScPackCorrection(state, {
+          storeId: getCurrentStoreId(),
+          jurisdiction: 'SC',
+          storesList: getStoresList(),
+          parsed: parsedTicket,
+          barcode: rawBarcode,
+          gameNumber: parsedTicket?.gameNumber || inStockPack.barcodePrefix,
+          packNumber: cleanPack,
+          checkDigit: inStockPack.checkDigit,
+          customGames: state.customGames
+        }))
+      : null;
+    const effectiveBarcode = (parsedTicket && parsedTicket.standardBarcode) ? parsedTicket.standardBarcode : rawBarcode;
+    const matchedGame = parsedTicket
+      ? findStoreLotteryGame(parsedTicket.gameNumber || rawBarcode, state.customGames, activeEng.jurisdiction, getCurrentStoreId(), getStoresList())
+      : null;
+    const cleanName = cleanGameTitle(scCorr?.gameName || inStockPack.gameName || inStockPack.game || matchedGame?.name || 'Scratch-Off Game');
+    const chosenPrice = Number(scCorr?.price) || Number(inStockPack.price) || (matchedGame?.price || 1);
+    const std = getStandardPackDetails(chosenPrice);
+    const packSize = Number(scCorr?.packSize) || Number(inStockPack.packSizeNum) || parseInt(inStockPack.packSize, 10) || std.packSize || 100;
+    const effectiveSec = parsedTicket?.securityCode || null;
+    const displayBarcode = parsedTicket?.displayBarcode || formatLotteryBarcode(rawBarcode || effectiveBarcode, state.customGames, effectiveSec, activeEng.jurisdiction);
+
+    const row = buildEndShiftNewBookRowFromScan({
+      parsedTicket,
+      rawBarcode,
+      effectiveBarcode,
+      inStockPack,
+      matchedGame,
+      scCorr,
+      scRef: null,
+      cleanName,
+      chosenPrice,
+      packSize,
+      effectiveSec,
+      displayBarcode,
+      resJur: activeEng.jurisdiction
+    });
+    openOrAddEndShiftNewBookRow(row);
+  }
+
+  function openEndShiftNewBookFromNewScan({ parsedTicket, rawBarcode, matchedGame, scCorrEs, scRefEs }) {
+    const activeEng = ensureActiveStoreEngine({ silent: true });
+    if (!activeEng) return;
+    const jur = parsedTicket?.jurisdiction || matchedGame?.jurisdiction || activeEng.jurisdiction || 'GA';
+    const cleanName = scCorrEs
+      ? cleanGameTitle(scCorrEs.gameName)
+      : (scRefEs ? cleanGameTitle(scRefEs.gameName) : cleanGameTitle(matchedGame?.name || parsedTicket?.gameName || 'Scratch-Off Game'));
+    const chosenPrice = scCorrEs ? Number(scCorrEs.price) : (matchedGame?.price || parsedTicket?.price || 1);
+    const std = getStandardPackDetails(chosenPrice);
+    const packSize = scCorrEs
+      ? Number(scCorrEs.packSize)
+      : (scRefEs ? Number(scRefEs.packSize) : (matchedGame?.packSize || parsedTicket?.packSize || std.packSize || 100));
+    const effectiveSec = (parsedTicket && parsedTicket.hasExplicitSecurityCode && parsedTicket.securityCode)
+      ? parsedTicket.securityCode
+      : (parsedTicket?.securityCode || computeLotterySeriesCode(parsedTicket?.gameNumber || (matchedGame ? matchedGame.barcodePrefix : ''), parsedTicket?.ticketNumber || 0, state.customGames, packSize, jur));
+    const effectiveBarcode = (parsedTicket && parsedTicket.standardBarcode) ? parsedTicket.standardBarcode : rawBarcode;
+    const displayBarcode = parsedTicket?.displayBarcode || formatLotteryBarcode(rawBarcode || effectiveBarcode, state.customGames, effectiveSec, jur);
+
+    const row = buildEndShiftNewBookRowFromScan({
+      parsedTicket,
+      rawBarcode,
+      effectiveBarcode,
+      inStockPack: null,
+      matchedGame,
+      scCorr: scCorrEs,
+      scRef: scRefEs,
+      cleanName,
+      chosenPrice,
+      packSize,
+      effectiveSec,
+      displayBarcode,
+      resJur: jur
+    });
+    openOrAddEndShiftNewBookRow(row);
+  }
+
+  function syncSetBoxInputsForRowAndRun(row, fn) {
+    const openRowEl = document.getElementById('setBoxOpenTicketRow');
+    const openInputEl = document.getElementById('setBoxOpenTicketInput');
+    const prevRowDisplay = openRowEl ? openRowEl.style.display : '';
+    const prevInputVal = openInputEl ? openInputEl.value : '';
+    const prevSource = openInputEl ? (openInputEl.dataset.source || '') : '';
+
+    pendingChosenName = row.chosenName;
+    pendingChosenPrice = row.chosenPrice;
+    pendingChosenPackSize = row.packSize;
+    pendingChosenPackValue = row.packSize * row.chosenPrice;
+    pendingSetBoxBarcode = row.effectiveBarcode;
+    pendingNewTicketBarcode = row.effectiveBarcode;
+    pendingSetBoxSecurityCode = row.securityCode;
+    pendingSetBoxDisplayBarcode = row.displayBarcode;
+    pendingSetBoxJurisdiction = row.jurisdiction;
+    pendingSetBoxGame = row.detectedGame;
+    window.__activatingEndShiftSlot = null;
+    pendingEndShiftNewBookExplicitOpen = (row.startTicket !== null && row.startTicket !== undefined && !isNaN(Number(row.startTicket)))
+      ? Number(row.startTicket)
+      : null;
+
+    if (openRowEl && openInputEl) {
+      openRowEl.style.display = 'flex';
+      openInputEl.value = String(row.startTicket);
+      openInputEl.dataset.source = 'custom';
+    }
+    try {
+      return fn();
+    } finally {
+      pendingEndShiftNewBookExplicitOpen = null;
+      if (openRowEl) openRowEl.style.display = prevRowDisplay;
+      if (openInputEl) {
+        openInputEl.value = prevInputVal;
+        openInputEl.dataset.source = prevSource;
+      }
+    }
+  }
+
+  function finalizeEndShiftStagedSlotActivation(targetSlot, row) {
+    if (!targetSlot) return false;
+    isTransitioningSetBoxStep = true;
+    try {
+      handleActivateEndShiftSlot(targetSlot);
+      const nameInput = document.getElementById('setBoxGameNameInput');
+      const priceInput = document.getElementById('setBoxPriceInput');
+      const tixInput = document.getElementById('setBoxPackTicketsInput');
+      if (nameInput && row?.chosenName) nameInput.value = cleanGameTitle(row.chosenName);
+      if (priceInput && row?.chosenPrice) priceInput.value = String(row.chosenPrice);
+      if (tixInput && row?.packSize) {
+        tixInput.value = String(row.packSize);
+        tixInput.dataset.userEdited = '1';
+      }
+      if (setTicketDetailsModal) {
+        setTicketDetailsModal.dataset.scPackPromptPending = '';
+      }
+      return Boolean(confirmEndShiftActivation());
+    } finally {
+      isTransitioningSetBoxStep = false;
+    }
+  }
+
+  function activateFreeEndShiftNewBookRow(row) {
+    const ok = syncSetBoxInputsForRowAndRun(row, () =>
+      handleSetBoxForTicket(
+        row.boxNum,
+        row.effectiveBarcode,
+        row.detectedGame,
+        null,
+        row.chosenName,
+        row.chosenPrice,
+        row.packSize,
+        row.securityCode
+      )
+    );
+    if (!ok) return false;
+    const targetSlot = (state.slots || []).find(s => Number(s.boxNumber) === Number(row.boxNum));
+    if (targetSlot && targetSlot.needsActivation) {
+      return finalizeEndShiftStagedSlotActivation(targetSlot, row);
+    }
+    return true;
+  }
+
+  function saveEndShiftNewBookRowToInStock(row) {
+    if (!row) return;
+    if (!Array.isArray(state.inStockInventory)) state.inStockInventory = [];
+    const existingIdx = state.inStockInventory.findIndex(p => isSamePhysicalPackInStore(p, row.packRef, row.jurisdiction));
+    const startStr = String(row.startTicket ?? 0).padStart(3, '0');
+    if (existingIdx !== -1) {
+      const ex = state.inStockInventory[existingIdx];
+      ex.boxNumber = null;
+      ex.box = null;
+      ex.status = 'IN_STOCK';
+      ex.statusLabel = 'In stock';
+      ex.statusBadgeClass = 'badge-in-stock';
+      if (row.startTicket !== null && row.startTicket !== undefined) {
+        ex.startTicket = Number(row.startTicket);
+        ex.position = startStr;
+      }
+    } else {
+      state.inStockInventory.unshift({
+        id: 'stock_' + Date.now() + '_' + esNewBookRowSeq++,
+        barcode: row.effectiveBarcode,
+        originalBarcode: row.rawBarcode,
+        standardBarcode: row.effectiveBarcode,
+        barcodePrefix: row.gameNumber || '',
+        gameId: row.gameNumber ? (row.jurisdiction === 'SC' ? `sc${row.gameNumber}` : `g${row.gameNumber}`) : null,
+        gameNumber: row.gameNumber ? `Game ${row.gameNumber}` : '',
+        gameName: cleanGameTitle(row.chosenName),
+        game: cleanGameTitle(row.chosenName),
+        packNumber: String(row.packNumber),
+        pack: String(row.packNumber),
+        basePackNumber: row.displayPack,
+        checkDigit: row.checkDigit || null,
+        ...(row.scCheckDigitVerified ? { scCheckDigitVerified: true } : {}),
+        packCombined: (row.jurisdiction === 'SC' && row.checkDigit) ? `${row.displayPack}-${row.checkDigit}` : String(row.packNumber),
+        price: Number(row.chosenPrice) || 1,
+        packSize: `${row.packSize} tickets`,
+        packSizeNum: Number(row.packSize) || 100,
+        status: 'IN_STOCK',
+        statusLabel: 'In stock',
+        statusBadgeClass: 'badge-in-stock',
+        boxNumber: null,
+        startTicket: Number(row.startTicket ?? 0),
+        position: startStr,
+        ...(Number(row.startTicket) === 0 ? { ticketPositionSource: 'SCANNED_000' } : {}),
+        jurisdiction: row.jurisdiction,
+        displayBarcode: row.displayBarcode,
+        receivedDate: 'Today'
+      });
+    }
+    if (!Array.isArray(state.inventory)) state.inventory = [];
+    if (!state.inventory.some(p => isSamePhysicalPackInStore(p, row.packRef, row.jurisdiction))) {
+      state.inventory.push({
+        packNumber: String(row.packNumber),
+        basePackNumber: row.displayPack,
+        packCombined: (row.jurisdiction === 'SC' && row.checkDigit) ? `${row.displayPack}-${row.checkDigit}` : String(row.packNumber),
+        checkDigit: row.checkDigit || null,
+        barcodePrefix: row.gameNumber || '',
+        jurisdiction: row.jurisdiction,
+        gameId: row.gameNumber ? (row.jurisdiction === 'SC' ? `sc${row.gameNumber}` : `g${row.gameNumber}`) : `g_${Date.now()}`,
+        gameName: cleanGameTitle(row.chosenName),
+        price: Number(row.chosenPrice) || 1,
+        packSize: Number(row.packSize) || 100,
+        bookValue: (Number(row.packSize) || 100) * (Number(row.chosenPrice) || 1),
+        status: 'STORED',
+        scannedAt: new Date().toISOString()
+      });
+    }
+  }
+
+  function launchEndShiftNewBookOccupiedConflict(row, meta) {
+    const existingSlot = (state.slots || []).find(s => Number(s.boxNumber) === Number(meta.validBox));
+    row.boxNum = meta.validBox;
+    row.startTicket = meta.parsedStart;
+    esNewBookConflictContext = { rowId: row.id, boxNum: meta.validBox, row: { ...row } };
+    closeEndShiftNewBookPopupKeepingRows();
+
+    pendingChosenName = row.chosenName;
+    pendingChosenPrice = row.chosenPrice;
+    pendingChosenPackSize = row.packSize;
+    pendingChosenPackValue = row.packSize * row.chosenPrice;
+    pendingSetBoxBarcode = row.effectiveBarcode;
+    pendingNewTicketBarcode = row.effectiveBarcode;
+    pendingSetBoxSecurityCode = row.securityCode;
+    pendingSetBoxDisplayBarcode = row.displayBarcode;
+    pendingSetBoxJurisdiction = row.jurisdiction;
+    pendingSetBoxGame = row.detectedGame;
+    window.__activatingEndShiftSlot = null;
+
+    promptBoxConflictModal(meta.validBox, row.effectiveBarcode, existingSlot, {
+      chosenName: row.chosenName,
+      chosenPrice: row.chosenPrice,
+      chosenPackSize: row.packSize,
+      securityCode: row.securityCode,
+      detectedGame: row.detectedGame,
+      restorePack: null
+    });
+
+    if (setBoxModal) setBoxModal.dataset.esNewBookConflict = '1';
+    const openRowEl = document.getElementById('setBoxOpenTicketRow');
+    const openInputEl = document.getElementById('setBoxOpenTicketInput');
+    if (openRowEl && openInputEl) {
+      openRowEl.style.display = 'flex';
+      openInputEl.value = String(row.startTicket);
+      openInputEl.dataset.source = 'custom';
+      updateSetBoxOpenPreview();
+    }
+  }
+
+  function finishEndShiftNewBookConflictPlacement(finalBoxNum) {
+    const ctx = esNewBookConflictContext;
+    esNewBookConflictContext = null;
+    const row = esNewBookRows.find(r => r.id === ctx?.rowId) || ctx?.row || null;
+    if (setBoxModal) {
+      delete setBoxModal.dataset.esNewBookConflict;
+      delete setBoxModal.dataset.barcode;
+      delete setBoxModal.dataset.securityCode;
+      delete setBoxModal.dataset.gameName;
+      delete setBoxModal.dataset.gamePrice;
+      delete setBoxModal.dataset.packSize;
+      delete setBoxModal.dataset.scannedTicket;
+      delete setBoxModal.dataset.isCountdown;
+      if (setBoxModal.open) setBoxModal.close();
+    }
+    pendingSetBoxBarcode = null;
+    pendingSetBoxGame = null;
+    pendingSetBoxSecurityCode = null;
+    pendingSetBoxDisplayBarcode = null;
+    pendingRestorePack = null;
+    pendingNewTicketBarcode = null;
+
+    const targetSlot = (state.slots || []).find(s => Number(s.boxNumber) === Number(finalBoxNum));
+    if (targetSlot && targetSlot.needsActivation) {
+      finalizeEndShiftStagedSlotActivation(targetSlot, row);
+    }
+
+    if (ctx?.rowId) {
+      esNewBookRows = esNewBookRows.filter(r => r.id !== ctx.rowId);
+    }
+    const openRowEl = document.getElementById('setBoxOpenTicketRow');
+    const openInputEl = document.getElementById('setBoxOpenTicketInput');
+    if (openRowEl) openRowEl.style.display = 'none';
+    if (openInputEl) {
+      openInputEl.value = '';
+      openInputEl.dataset.source = '';
+      delete openInputEl.dataset.fresh;
+    }
+
+    if (esNewBookRows.length > 0 && state.shiftStatus === 'SCANNING_END_SHIFT') {
+      openEndShiftNewBookPopup();
+    } else {
+      esNewBookFocusedRowId = null;
+      renderHeaderAndMetrics();
+      renderDispenserRack();
+      renderSlotsRibbon();
+      syncLastScanModalOverlay();
+    }
+  }
+
+  function cancelEndShiftNewBookConflictReturnToPopup() {
+    esNewBookConflictContext = null;
+    pendingConflictResolution = null;
+    pendingSetBoxBarcode = null;
+    pendingSetBoxGame = null;
+    pendingSetBoxSecurityCode = null;
+    pendingSetBoxDisplayBarcode = null;
+    pendingRestorePack = null;
+    pendingNewTicketBarcode = null;
+    if (setBoxModal) {
+      delete setBoxModal.dataset.esNewBookConflict;
+      if (setBoxModal.open) setBoxModal.close();
+    }
+    if (esNewBookRows.length > 0 && state.shiftStatus === 'SCANNING_END_SHIFT') {
+      openEndShiftNewBookPopup();
+    }
+  }
+
+  function handleEndShiftNewBookActivateClick() {
+    if (esNewBookRows.length === 0) return;
+    const { rowsMeta, hasBoxError, hasStartError } = computeEndShiftNewBookValidation();
+    if (hasBoxError) {
+      const badIdx = rowsMeta.findIndex(m => m.isYellow);
+      const badRow = esNewBookRows[badIdx >= 0 ? badIdx : 0];
+      const inp = esNewBookRows.length === 1
+        ? document.getElementById('esNbSingleBoxInput')
+        : document.querySelector(`.es-nb-multi-row[data-row-id="${badRow?.id}"] .es-nb-row-box-input`);
+      inp?.focus();
+      return;
+    }
+    if (hasStartError) {
+      const badIdx = rowsMeta.findIndex(m => m.startInvalid);
+      const badRow = esNewBookRows[badIdx >= 0 ? badIdx : 0];
+      const inp = esNewBookRows.length === 1
+        ? document.getElementById('esNbSingleStartInput')
+        : document.querySelector(`.es-nb-multi-row[data-row-id="${badRow?.id}"] .es-nb-row-start-input`);
+      if (inp) {
+        inp.style.borderColor = '#ef4444';
+        inp.focus();
+      }
+      return;
+    }
+
+    while (esNewBookRows.length > 0) {
+      const currentMeta = computeEndShiftNewBookValidation().rowsMeta[0];
+      const row = esNewBookRows[0];
+      row.boxNum = currentMeta.validBox;
+      row.startTicket = currentMeta.parsedStart;
+
+      if (isBoxOccupiedConflictForEndShiftRow(currentMeta.validBox, row)) {
+        launchEndShiftNewBookOccupiedConflict(row, currentMeta);
+        return;
+      }
+
+      const ok = activateFreeEndShiftNewBookRow(row);
+      if (!ok) {
+        openEndShiftNewBookPopup();
+        return;
+      }
+      esNewBookRows.shift();
+    }
+
+    clearEndShiftNewBookPopupState();
+    renderHeaderAndMetrics();
+    renderDispenserRack();
+    renderSlotsRibbon();
+    syncLastScanModalOverlay();
+  }
+
+  function handleEndShiftNewBookLater() {
+    if (esNewBookRows.length === 0) {
+      clearEndShiftNewBookPopupState();
+      return;
+    }
+    const { rowsMeta } = computeEndShiftNewBookValidation();
+    const rowsCopy = [...esNewBookRows];
+    clearEndShiftNewBookPopupState();
+
+    let savedStockCount = 0;
+    let stagedCount = 0;
+    rowsCopy.forEach((row, idx) => {
+      const meta = rowsMeta[idx];
+      if (!meta.startInvalid && meta.parsedStart !== null) {
+        row.startTicket = meta.parsedStart;
+      }
+      const canStageInBox = Boolean(
+        meta &&
+        !meta.isYellow &&
+        meta.validBox &&
+        !isBoxOccupiedConflictForEndShiftRow(meta.validBox, row)
+      );
+      if (canStageInBox) {
+        row.boxNum = meta.validBox;
+        const ok = syncSetBoxInputsForRowAndRun(row, () =>
+          handleSetBoxForTicket(
+            row.boxNum,
+            row.effectiveBarcode,
+            row.detectedGame,
+            null,
+            row.chosenName,
+            row.chosenPrice,
+            row.packSize,
+            row.securityCode
+          )
+        );
+        if (ok) stagedCount++;
+        else {
+          saveEndShiftNewBookRowToInStock(row);
+          savedStockCount++;
+        }
+      } else {
+        saveEndShiftNewBookRowToInStock(row);
+        savedStockCount++;
+      }
+    });
+
+    if (savedStockCount > 0) {
+      saveState(state);
+      showToast('Saved to In-Stock', 'info');
+    }
+    if (stagedCount > 0 || savedStockCount > 0) {
+      sfx.beep?.();
+    }
+    renderHeaderAndMetrics();
+    renderDispenserRack();
+    renderSlotsRibbon();
+    try {
+      if (typeof renderInventoryView === 'function') renderInventoryView();
+      if (typeof renderInventoryTable === 'function') renderInventoryTable();
+    } catch (_) { }
+    syncLastScanModalOverlay();
+    if (barcodeInput) barcodeInput.focus();
+  }
+
+  function setupEndShiftNewBookPopupLogic() {
+    if (esNewBookListenersBound) return;
+    esNewBookListenersBound = true;
+    const popup = document.getElementById('endShiftNewBookPopup');
+    const closeBtn = document.getElementById('closeEsNbPopupBtn');
+    const laterBtn = document.getElementById('btnEsNbLater');
+    const activateBtn = document.getElementById('btnEsNbActivate');
+
+    laterBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleEndShiftNewBookLater();
+    });
+    closeBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleEndShiftNewBookLater();
+    });
+    activateBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      handleEndShiftNewBookActivateClick();
+    });
+    popup?.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      handleEndShiftNewBookLater();
+    });
+    popup?.addEventListener('close', () => {
+      syncLastScanModalOverlay();
+    });
+  }
+
   function setupSetBoxModalLogic() {
     function cleanupSetBoxModalState() {
       if (isTransitioningSetBoxStep) return;
@@ -17305,6 +18498,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (setTicketDetailsModal && setTicketDetailsModal.open) return;
       const conflictModal = document.getElementById('boxOccupiedConflictModal');
       if (conflictModal && conflictModal.open) return;
+      if (setBoxModal?.dataset?.esNewBookConflict === '1' && esNewBookConflictContext) {
+        cancelEndShiftNewBookConflictReturnToPopup();
+        return;
+      }
 
       setBoxCurrentSubView = 'initial';
       setBoxActiveKeypadTarget = 'box';
@@ -17373,7 +18570,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         delete setBoxModal.dataset.scannedTicket;
         delete setBoxModal.dataset.isCountdown;
       }
-      if (barcodeInput) {
+      if (barcodeInput && !document.getElementById('endShiftNewBookPopup')?.open && !esNewBookConflictContext) {
         barcodeInput.value = '';
         barcodeInput.focus();
       }
@@ -17382,6 +18579,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     function cancelTicketDetailsOnly() {
       isTransitioningSetBoxStep = false;
       window.__activatingEndShiftSlot = null;
+      const returnToEsPopup = Boolean(esNewBookPendingScReturn && !window.__activatingEndShiftSlot);
+      esNewBookPendingScReturn = false;
       pendingSetBoxBarcode = null;
       pendingSetBoxGame = null;
       pendingSetBoxSecurityCode = null;
@@ -17395,6 +18594,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         if (setTicketDetailsModal.open) {
           setTicketDetailsModal.close();
         }
+      }
+      if (returnToEsPopup && state.shiftStatus === 'SCANNING_END_SHIFT' && esNewBookRows.length > 0) {
+        openEndShiftNewBookPopup();
+        return;
       }
       if (barcodeInput) {
         barcodeInput.value = '';
@@ -17638,6 +18841,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     // #30: Closing the Box # popup with ×, Cancel, or Esc after scanning a NEW book auto-saves it to In-Stock
     function dismissSetBoxModalAutoSaveNewBook() {
       if (isTransitioningSetBoxStep) return;
+      if (setBoxModal?.dataset?.esNewBookConflict === '1') {
+        cancelEndShiftNewBookConflictReturnToPopup();
+        return;
+      }
       if (setBoxCurrentSubView === 'initial') {
         const rawBarcode = pendingSetBoxBarcode || setBoxModal?.dataset.barcode || setTicketDetailsModal?.dataset.barcode || pendingNewTicketBarcode || state.tempPendingScan?.barcode;
         const activeEng = rawBarcode ? ensureActiveStoreEngine({ silent: true }) : null;
@@ -17989,6 +19196,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         setBoxModal.close();
       }
     });
+
+    setupEndShiftNewBookPopupLogic();
 
     // Price pill clicks
     document.querySelectorAll('.set-box-price-pill').forEach(pill => {
@@ -19131,6 +20340,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       return null;
     }
 
+    if (document.getElementById('endShiftNewBookPopup')?.open) {
+      if (parsedBox && parsedBox >= 1 && parsedBox <= 100) {
+        return { kind: 'BOX_LABEL', modalId: 'endShiftNewBookPopup', boxNum: parsedBox };
+      }
+      return null;
+    }
+
     if (setBoxModal?.open) {
       if (setBoxCurrentSubView === 'success') {
         return {
@@ -19392,6 +20608,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     // Enforce Review vs Decision popup rules BEFORE running screen routing
     const popupPolicy = getOpenPopupScanPolicy(trimmedBarcode, parsedPreview);
     if (popupPolicy?.kind === 'BOX_LABEL') {
+      if (popupPolicy.modalId === 'endShiftNewBookPopup') {
+        assignBoxNumberFromLabelToEndShiftNewBookPopup(popupPolicy.boxNum);
+        return;
+      }
       if (popupPolicy.modalId === 'setBoxModal') {
         if (setBoxNumberInput) setBoxNumberInput.value = popupPolicy.boxNum;
         confirmSetBoxForTicket(false);
@@ -19755,6 +20975,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         }
         if (parsedTicket && parsedTicket.isUncatalogued) {
           if (esJur === 'SC') {
+            esNewBookPendingScReturn = true;
+            closeEndShiftNewBookPopupKeepingRows();
             openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
             return;
           }
@@ -19762,9 +20984,21 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           return;
         }
         if (!getCounterScanRejection(parsedTicket, rawBarcode, { allowUncataloguedScSetup: esJur === 'SC' })) {
+          if (esTargetRef && esNewBookRows.some(r => isSamePhysicalPackInStore(r.packRef, esTargetRef, esJur))) {
+            openOrAddEndShiftNewBookRow({ packRef: esTargetRef, jurisdiction: esJur });
+            return;
+          }
           const inStock = findInStockPack(parsedTicket, rawBarcode);
           if (inStock && inStock.item) {
-            if (maybePromptScBracketMismatch(inStock.item, parsedTicket, rawBarcode, opts)) return;
+            if (maybePromptScBracketMismatch(inStock.item, parsedTicket, rawBarcode, opts)) {
+              esNewBookPendingScReturn = true;
+              closeEndShiftNewBookPopupKeepingRows();
+              return;
+            }
+            if (!window.__activatingEndShiftSlot) {
+              openEndShiftNewBookFromInStock(inStock.item, parsedTicket, rawBarcode);
+              return;
+            }
             openSetBoxForInStockPack(inStock.item, parsedTicket, rawBarcode);
             return;
           }
@@ -19772,16 +21006,24 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           const scRefEs = (esJur === 'SC' && !scCorrEs) ? parsedTicket?.scPackReference : null;
           const matchedGame = findStoreLotteryGame(parsedTicket.gameNumber || rawBarcode, state.customGames, esJur, getCurrentStoreId(), getStoresList());
           if (parsedTicket.jurisdiction === 'SC' && (!matchedGame || !matchedGame.packSize) && !scCorrEs && !scRefEs) {
+            esNewBookPendingScReturn = true;
+            closeEndShiftNewBookPopupKeepingRows();
             openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
             return;
           }
           if (esJur === 'SC' && matchedGame && Number(matchedGame.packSize) > 0 && Number(parsedTicket?.bracketPackSize) > 0 && Number(parsedTicket.bracketPackSize) !== Number(matchedGame.packSize)) {
+            esNewBookPendingScReturn = true;
+            closeEndShiftNewBookPopupKeepingRows();
             openSetTicketDetailsModal(rawBarcode, parsedTicket.standardBarcode || rawBarcode);
             return;
           }
           // Unknown/unrecognized ticket barcode: never open "New Lottery Ticket" or guess a price/pack size.
           if (!matchedGame && !scCorrEs && !scRefEs) {
             showNotTicketBarcodeWarning();
+            return;
+          }
+          if (!window.__activatingEndShiftSlot) {
+            openEndShiftNewBookFromNewScan({ parsedTicket, rawBarcode, matchedGame, scCorrEs, scRefEs });
             return;
           }
           const jur = parsedTicket.jurisdiction || matchedGame?.jurisdiction || state.lotteryJurisdiction || 'GA';
@@ -21970,6 +23212,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     document.getElementById('btnHeaderCancel')?.addEventListener('click', () => {
       sfx.keypad();
       if (state.shiftStatus === 'SCANNING_END_SHIFT') {
+        clearEndShiftNewBookPopupState();
         clearPendingScanTimers();
         activeScanAlertEpoch = null;
         resetScanCardAlertClasses();

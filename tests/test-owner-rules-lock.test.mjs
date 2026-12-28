@@ -811,22 +811,52 @@ try {
     await sleep(1100);
   });
 
-  await test('Rule 5 (GA): closing #setBoxModal with X saves new book to In-Stock with "Saved to In-Stock" toast', async () => {
-    await gaBrowser.evalJs(`(() => { window.state.shiftStatus = 'SCANNING_END_SHIFT'; })()`);
+  await test('Rule 5 (GA): closing #setBoxModal (IN_PROGRESS) or #endShiftNewBookPopup (SCANNING_END_SHIFT) with X without a box saves book to In-Stock with "Saved to In-Stock" toast', async () => {
+    // 1) Normal shift (IN_PROGRESS): #setBoxModal + X saves to In-Stock with "Saved to In-Stock"
+    await gaBrowser.evalJs(`(() => { window.state.shiftStatus = 'IN_PROGRESS'; window.__lastToast = ''; const tc = document.getElementById('toastContainer'); if (tc) tc.innerHTML = ''; })()`);
+    await gaBrowser.evalJs(`window.processScannedBarcode('14170100011000')`);
+    await waitFor(() => gaBrowser.evalJs(`Boolean(document.getElementById('setTicketDetailsModal')?.open)`), 5000);
+    await gaBrowser.evalJs(`document.getElementById('btnTicketDetailsNext')?.click()`);
+    await sleep(1100);
     await gaBrowser.evalJs(`window.processScannedBarcode('14170100011000')`);
     const opened5 = await waitFor(() => gaBrowser.evalJs(`Boolean(document.getElementById('setBoxModal')?.open)`), 5000);
     if (!opened5) {
       const dbg = await gaBrowser.evalJs(`({ title: document.getElementById('scanActionTitle')?.textContent, msg: document.getElementById('lastScanDisplay')?.textContent, detOpen: Boolean(document.getElementById('setTicketDetailsModal')?.open) })`);
       assert.fail(`#setBoxModal did not open: ${JSON.stringify(dbg)}`);
     }
-    await gaBrowser.evalJs(`document.getElementById('btnCancelSetBox')?.click()`);
+    await gaBrowser.evalJs(`(() => { window.__lastToast = ''; const tc = document.getElementById('toastContainer'); if (tc) tc.innerHTML = ''; document.getElementById('closeSetBoxModalBtn')?.click(); })()`);
     await sleep(300);
-    const res = await gaBrowser.evalJs(`({
+    const resNormal = await gaBrowser.evalJs(`({
+      closed: !document.getElementById('setBoxModal')?.open,
       saved: (window.state.inStockInventory || []).some(p => String(p.packNumber).includes('0100011')),
       toast: (window.__lastToast || '') + ' ' + (document.getElementById('toastContainer')?.textContent || '')
     })`);
-    assert.equal(res.saved, true, 'Book must be saved to In-Stock on X/Cancel');
-    assert.match(res.toast, /Saved to In-Stock/i);
+    assert.equal(resNormal.closed, true, '#setBoxModal must close on X');
+    assert.equal(resNormal.saved, true, 'Book must be saved to In-Stock on X/Cancel in IN_PROGRESS');
+    assert.match(resNormal.toast, /Saved to In-Stock/i);
+    await sleep(1100);
+
+    // 2) Get Report phase (SCANNING_END_SHIFT): #endShiftNewBookPopup + clear box + X saves to In-Stock with "Saved to In-Stock"
+    await gaBrowser.evalJs(`(() => { window.state.shiftStatus = 'SCANNING_END_SHIFT'; window.__lastToast = ''; const tc = document.getElementById('toastContainer'); if (tc) tc.innerHTML = ''; })()`);
+    await gaBrowser.evalJs(`window.processScannedBarcode('14170100015000')`);
+    const openedEs = await waitFor(() => gaBrowser.evalJs(`Boolean(document.getElementById('endShiftNewBookPopup')?.open)`), 5000);
+    assert.equal(openedEs, true, '#endShiftNewBookPopup must open in SCANNING_END_SHIFT');
+    await gaBrowser.evalJs(`(() => {
+      const boxInp = document.getElementById('esNbSingleBoxInput');
+      if (boxInp) { boxInp.value = ''; boxInp.dispatchEvent(new Event('input', { bubbles: true })); }
+      window.__lastToast = '';
+      const tc = document.getElementById('toastContainer'); if (tc) tc.innerHTML = '';
+      document.getElementById('closeEsNbPopupBtn')?.click();
+    })()`);
+    await sleep(300);
+    const resEndShift = await gaBrowser.evalJs(`({
+      closed: !document.getElementById('endShiftNewBookPopup')?.open,
+      savedItem: (window.state.inStockInventory || []).find(p => String(p.packNumber).includes('0100015')) || null,
+      toast: (window.__lastToast || '') + ' ' + (document.getElementById('toastContainer')?.textContent || '')
+    })`);
+    assert.equal(resEndShift.closed, true, '#endShiftNewBookPopup must close on X');
+    assert.ok(resEndShift.savedItem && resEndShift.savedItem.boxNumber === null, 'Unboxed book must be saved to In-Stock (boxNumber null) on X in SCANNING_END_SHIFT');
+    assert.match(resEndShift.toast, /Saved to In-Stock/i);
     await gaBrowser.evalJs(`(() => { window.state.shiftStatus = 'IN_PROGRESS'; })()`);
     await sleep(1100);
   });
@@ -2655,13 +2685,13 @@ try {
       assert.equal(await waitFor(() => admBrowser.evalJs(`typeof window.switchStore === 'function'`), 20000), true, 'Admin signed in');
 
       await admBrowser.evalJs(`window.switchStore('store_amigo_23dec')`);
-      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_amigo_23dec'`), 8000);
+      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_amigo_23dec' && Boolean(window.state?.lotteryJurisdiction)`), 8000);
       const gaView = await admBrowser.evalJs(`({ sid: window.state?.storeId, jur: window.state?.lotteryJurisdiction, packs: (window.state?.slots || []).filter(s => s.packNumber).map(s => ({ b: s.boxNumber, p: s.packNumber, j: s.jurisdiction })) })`);
       assert.equal(gaView.sid, 'store_amigo_23dec');
       assert.equal(gaView.jur, 'GA');
 
       await admBrowser.evalJs(`window.switchStore('store_anish_23dec')`);
-      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_anish_23dec'`), 8000);
+      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_anish_23dec' && Boolean(window.state?.lotteryJurisdiction)`), 8000);
       await sleep(250);
       const scView = await admBrowser.evalJs(`({ sid: window.state?.storeId, jur: window.state?.lotteryJurisdiction, sidebar: document.getElementById('sidebarStoreName')?.textContent || '', packs: (window.state?.slots || []).filter(s => s.packNumber).map(s => ({ b: s.boxNumber, p: s.packNumber, j: s.jurisdiction })) })`);
       assert.equal(scView.sid, 'store_anish_23dec');
@@ -2670,7 +2700,7 @@ try {
       assert.equal(scView.packs.some(x => String(x.p).length === 7), false, 'Switching GA -> SC must never leak 7-digit GA slot packs into SC');
 
       await admBrowser.evalJs(`window.switchStore('store_amigo_23dec')`);
-      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_amigo_23dec'`), 8000);
+      await waitFor(() => admBrowser.evalJs(`window.state?.storeId === 'store_amigo_23dec' && Boolean(window.state?.lotteryJurisdiction)`), 8000);
       const gaAgain = await admBrowser.evalJs(`({ sid: window.state?.storeId, jur: window.state?.lotteryJurisdiction, scLeak: (window.state?.slots || []).some(s => s.jurisdiction === 'SC') })`);
       assert.equal(gaAgain.sid, 'store_amigo_23dec');
       assert.equal(gaAgain.jur, 'GA');
@@ -2942,6 +2972,127 @@ try {
           try { fs.rmSync(br.prof, { recursive: true, force: true }); } catch {}
         }
       }
+    }
+  });
+
+  await test('Rule 31 (docs + GA & SC browsers): Get Report new-book activation popup only in SCANNING_END_SHIFT', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Get Report New-Book Activation Popup[\s\S]*LOCKED/, 'Rule 31 must be locked in docs/OWNER_RULES.md');
+
+    const gaChkPack = (b, t) => `14170${b}${String(t).padStart(3, '0')}`;
+    for (const cfg of [
+      {
+        jur: 'GA', cdp: gaBrowser,
+        b1: gaChkPack('550001', 12),
+        b2: `14180550002010`,
+        dupB1: gaChkPack('550001', 12),
+        expectedPack1: '0550001',
+        expectedSold1: 12
+      },
+      {
+        jur: 'SC', cdp: scBrowser,
+        b1: `1703-550001-${computeScCheckDigit('550001')}-006`,
+        b2: `1685-550002-${computeScCheckDigit('550002')}-010`,
+        dupB1: `1703-550001-${computeScCheckDigit('550001')}-006`,
+        expectedPack1: '550001',
+        expectedSold1: 6
+      }
+    ]) {
+      await cfg.cdp.evalJs(`(() => {
+        document.querySelectorAll('dialog[open]').forEach(d => d.close());
+        window.state.shiftStatus = 'IN_PROGRESS';
+        window.state.inStockInventory = window.state.inStockInventory || [];
+        window.state.slots.forEach(s => { if (Number(s.boxNumber) >= 50) { s.status = 'EMPTY'; s.packNumber = null; s.needsActivation = false; } });
+        window.renderHeaderAndMetrics?.();
+        window.renderDispenserRack?.();
+      })()`);
+      await sleep(1100);
+      // Normal shift must NOT open #endShiftNewBookPopup
+      await cfg.cdp.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.b1)})`);
+      await sleep(250);
+      const normalOpen = await cfg.cdp.evalJs(`({
+        esPopup: Boolean(document.getElementById('endShiftNewBookPopup')?.open),
+        boxOrDetails: Boolean(document.getElementById('setBoxModal')?.open || document.getElementById('setTicketDetailsModal')?.open)
+      })`);
+      assert.equal(normalOpen.esPopup, false, `${cfg.jur}: IN_PROGRESS must never open endShiftNewBookPopup`);
+      assert.equal(normalOpen.boxOrDetails, true, `${cfg.jur}: IN_PROGRESS keeps existing dialog`);
+      await cfg.cdp.evalJs(`document.querySelectorAll('dialog[open]').forEach(d => d.close())`);
+
+      // Switch to SCANNING_END_SHIFT, put book 1 in Safe at 000 so Start=000
+      await cfg.cdp.evalJs(`(() => {
+        window.state.shiftStatus = 'SCANNING_END_SHIFT';
+        const ex = (window.state.inStockInventory || []).find(p => String(p.packNumber || '').includes(${JSON.stringify(cfg.expectedPack1)}));
+        if (ex) { ex.boxNumber = null; ex.startTicket = 0; ex.position = '000'; }
+        else {
+          window.state.inStockInventory.unshift({
+            id: 'r31_' + Date.now(), barcodePrefix: ${cfg.jur === 'SC' ? "'1703'" : "'1417'"},
+            gameName: ${cfg.jur === 'SC' ? "'Mighty Jumbo Bucks'" : "'5X Money'"}, price: ${cfg.jur === 'SC' ? 10 : 1},
+            packSizeNum: ${cfg.jur === 'SC' ? 30 : 300}, packNumber: ${JSON.stringify(cfg.expectedPack1)},
+            jurisdiction: ${JSON.stringify(cfg.jur)}, status: 'IN_STOCK', boxNumber: null, startTicket: 0, position: '000'
+          });
+        }
+        window.renderHeaderAndMetrics?.();
+      })()`);
+      await sleep(1100);
+      await cfg.cdp.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.b1)})`);
+      await sleep(250);
+      const step1 = await cfg.cdp.evalJs(`({
+        open: Boolean(document.getElementById('endShiftNewBookPopup')?.open),
+        title: document.getElementById('esNbPopupTitle')?.textContent?.trim(),
+        soldLine: document.getElementById('esNbSingleSoldLine')?.textContent?.trim(),
+        startVal: document.getElementById('esNbSingleStartInput')?.value
+      })`);
+      assert.equal(step1.open, true, `${cfg.jur}: SCANNING_END_SHIFT opens endShiftNewBookPopup`);
+      assert.equal(step1.title, 'New book scanned: activate it');
+      assert.equal(step1.startVal, '0');
+      assert.ok(step1.soldLine?.includes(`${cfg.expectedSold1} tickets`), `${cfg.jur}: expected ${cfg.expectedSold1} tickets in '${step1.soldLine}'`);
+
+      // Duplicate scan speaks/shows already scanned without adding row
+      await sleep(1100);
+      await cfg.cdp.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.dupB1)})`);
+      await sleep(250);
+      const afterDup = await cfg.cdp.evalJs(`({
+        title: document.getElementById('esNbPopupTitle')?.textContent?.trim(),
+        cardTitle: document.getElementById('scanActionTitle')?.textContent?.trim()
+      })`);
+      assert.equal(afterDup.title, 'New book scanned: activate it', `${cfg.jur}: duplicate scan must not add 2nd row`);
+      assert.equal(afterDup.cardTitle, 'This ticket is already scanned');
+
+      // Second new book appends row -> Activate all 2
+      await sleep(1100);
+      await cfg.cdp.evalJs(`window.processScannedBarcode(${JSON.stringify(cfg.b2)})`);
+      await sleep(250);
+      const multi = await cfg.cdp.evalJs(`({
+        title: document.getElementById('esNbPopupTitle')?.textContent?.trim(),
+        rows: document.querySelectorAll('.es-nb-multi-row').length,
+        btn: document.getElementById('btnEsNbActivate')?.textContent?.trim()
+      })`);
+      assert.equal(multi.title, '2 new books to activate');
+      assert.equal(multi.rows, 2);
+      assert.equal(multi.btn, 'Activate all 2');
+
+      // Choose empty boxes 50 & 51 -> Activate all 2
+      await cfg.cdp.evalJs(`(() => {
+        const inputs = Array.from(document.querySelectorAll('.es-nb-row-box-input'));
+        if (inputs[0]) { inputs[0].value = '50'; inputs[0].dispatchEvent(new Event('input', { bubbles: true })); }
+        if (inputs[1]) { inputs[1].value = '51'; inputs[1].dispatchEvent(new Event('input', { bubbles: true })); }
+        document.getElementById('btnEsNbActivate')?.click();
+      })()`);
+      await sleep(300);
+      const done = await cfg.cdp.evalJs(`(() => {
+        const s50 = window.state.slots.find(s => Number(s.boxNumber) === 50);
+        const s51 = window.state.slots.find(s => Number(s.boxNumber) === 51);
+        return {
+          closed: !document.getElementById('endShiftNewBookPopup')?.open,
+          s50Ok: Boolean(s50 && s50.status === 'ACTIVE' && !s50.needsActivation && s50.scannedInEndShift && s50.ticketsSold === ${cfg.expectedSold1}),
+          s51Ok: Boolean(s51 && s51.status === 'ACTIVE' && !s51.needsActivation && s51.scannedInEndShift)
+        };
+      })()`);
+      assert.equal(done.closed, true);
+      assert.equal(done.s50Ok, true, `${cfg.jur}: Box 50 activated with exact sold count`);
+      assert.equal(done.s51Ok, true, `${cfg.jur}: Box 51 activated via Activate all 2`);
+
+      await cfg.cdp.evalJs(`(() => { window.state.shiftStatus = 'IN_PROGRESS'; window.renderHeaderAndMetrics?.(); })()`);
     }
   });
 

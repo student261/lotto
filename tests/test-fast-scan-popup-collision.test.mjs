@@ -686,12 +686,12 @@ async function runSuite() {
     // 1G: Rule 3 — End Shift "Confirm activation" (#setTicketDetailsModal): auto-confirms when box & opening set, holds when missing box/open
     await ga.evalJs(`document.getElementById('mainShiftActionBtn')?.click()`); // enter SCANNING_END_SHIFT
     await sleep(1050);
-    await ga.scanBurst('14100200022000', { charDelayMs: 14, sendEnter: true }); // stage 0200022 from In-Stock into Box 20 during End Shift
+    await ga.scanBurst('14100200022000', { charDelayMs: 14, sendEnter: true }); // opens Get Report new-book popup for 0200022
     await sleep(220);
     await ga.scanBurst('BOX-20', { charDelayMs: 14, sendEnter: true });
     await sleep(250);
     await ga.evalJs(`(() => {
-      document.getElementById('btnSetBoxSuccessDone')?.click();
+      document.getElementById('btnEsNbLater')?.click();
       document.querySelector('.btn-card-activate[data-box="20"]')?.click();
     })()`);
     await sleep(200);

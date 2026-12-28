@@ -122,31 +122,34 @@ async function main() {
     })()`);
     await sleep(250);
 
-    // 1. Scan unassigned ticket -> must open setBoxModal asking which box
+    // 1. Scan unassigned ticket -> must open Get Report new-book popup asking which box
     const scan1 = await evalJs(`(() => {
       window.processScannedBarcode('1658-350877-029 (000)');
-      const boxModal = document.getElementById('setBoxModal');
-      return { setBoxOpen: Boolean(boxModal && boxModal.open) };
+      const esPopup = document.getElementById('endShiftNewBookPopup');
+      return { popupOpen: Boolean(esPopup && esPopup.open) };
     })()`);
-    assert(scan1.setBoxOpen, 'Scanning unassigned ticket during Get Report asks which box number via setBoxModal');
+    assert(scan1.popupOpen, 'Scanning unassigned ticket during Get Report opens endShiftNewBookPopup');
 
-    // 2. Choose Box #12 and confirm -> staged with Activate button
+    // 2. Choose Box #12 and click Later -> staged with Activate button
     const staged = await evalJs(`(() => {
-      const boxInput = document.getElementById('setBoxNumberInput');
-      if (boxInput) boxInput.value = '12';
-      window.confirmSetBoxForTicket(false);
+      const boxInput = document.getElementById('esNbSingleBoxInput');
+      if (boxInput) {
+        boxInput.value = '12';
+        boxInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      document.getElementById('btnEsNbLater')?.click();
       const slot12 = window.state.slots.find(s => Number(s.boxNumber) === 12);
       const card12 = document.querySelector('.box-card[data-box="12"]');
       const activateBtn = card12?.querySelector('.btn-card-activate');
       return {
-        setBoxClosed: !document.getElementById('setBoxModal')?.open,
+        popupClosed: !document.getElementById('endShiftNewBookPopup')?.open,
         needsActivation: slot12?.needsActivation,
         scannedInEndShift: slot12?.scannedInEndShift,
         hasActivateBtn: Boolean(activateBtn),
         activateBtnText: activateBtn?.textContent?.trim()
       };
     })()`);
-    assert(staged.setBoxClosed, 'setBoxModal closes after assigning Box #12');
+    assert(staged.popupClosed, 'endShiftNewBookPopup closes after clicking Later for Box #12');
     assert(staged.needsActivation === true, 'Box #12 is staged with needsActivation: true');
     assert(staged.scannedInEndShift === false, 'Box #12 is not prematurely marked scanned');
     assert(staged.hasActivateBtn && staged.activateBtnText === 'Activate', 'Box #12 displays dedicated .btn-card-activate button');
@@ -197,21 +200,21 @@ async function main() {
 
     await sleep(500);
 
-    // 5. Re-scan same ticket -> assign Box #12 -> tap Activate button -> opens Ticket Details (3B) -> Set Box -> activates cleanly
+    // 5. Re-scan same ticket -> assign Box #12 -> Later -> tap Activate button -> opens Ticket Details (3B) -> Confirm activation -> activates cleanly
     const activated = await evalJs(`(() => {
       window.processScannedBarcode('1658-350877-029 (000)');
-      const boxInput = document.getElementById('setBoxNumberInput');
-      if (boxInput) boxInput.value = '12';
-      window.confirmSetBoxForTicket(false);
+      const boxInput = document.getElementById('esNbSingleBoxInput');
+      if (boxInput) {
+        boxInput.value = '12';
+        boxInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      document.getElementById('btnEsNbLater')?.click();
       const activateBtn = document.querySelector('.box-card[data-box="12"] .btn-card-activate');
       const existedBeforeClick = Boolean(activateBtn);
       activateBtn?.click();
       const detailsOpened = Boolean(document.getElementById('setTicketDetailsModal')?.open);
       const reviewStayedClosed = !document.getElementById('endShiftTicketReviewModal')?.open;
       document.getElementById('btnTicketDetailsNext')?.click();
-      const boxInputAfter = document.getElementById('setBoxNumberInput');
-      if (boxInputAfter) boxInputAfter.value = '12';
-      window.confirmSetBoxForTicket(false);
       const slot12 = window.state.slots.find(s => Number(s.boxNumber) === 12);
       const card12 = document.querySelector('.box-card[data-box="12"]');
       return {

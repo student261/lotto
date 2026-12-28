@@ -311,8 +311,8 @@ if (POS_BASE_URL && fs.existsSync(CHROME)) {
       const s21Verified = s21.scannedInEndShift === true && s21.currentTicket === 20;
 
       window.processScannedBarcode('19100016625047');
-      const esSetBoxOpenForNew = Boolean(document.getElementById('setBoxModal')?.open);
-      document.getElementById('setBoxModal')?.close();
+      const esSetBoxOpenForNew = Boolean(document.getElementById('endShiftNewBookPopup')?.open);
+      document.getElementById('btnEsNbLater')?.click();
       const s20HijackedEndShift = s20.scannedInEndShift === true;
 
       return {

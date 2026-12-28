@@ -3,8 +3,8 @@
 Generated from the working folder for `tests/test-behavior-snapshot.test.mjs`.
 Do NOT add, remove, or change any user-visible popup, block, toast, banner, or voice message without owner approval.
 
-- Total entries locked: **374**
-- Added or changed since **16 Dec 2026** (post-`1c4393a`): **52**
+- Total entries locked: **376**
+- Added or changed since **16 Dec 2026** (post-`1c4393a`): **54**
 
 | Category | Location | Text | Behavior | Since |
 | --- | --- | --- | --- | --- |
@@ -36,6 +36,7 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | dialog-title | app/index.html:9083 | daySettlementModal: Day settlement | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:9018 | emailDayReportModal: Email to manager | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:6109 | endShiftConfirmModal: End Shift & Get Report | shows popup | pre-2026-12-17 |
+| dialog-title | app/index.html:7305 | endShiftNewBookPopup: New book scanned: activate it | shows popup | Owner approved, 28 Dec 2026 |
 | dialog-title | app/index.html:6052 | endShiftTicketReviewModal: Box Information | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:7407 | fixTicketPositionModal: Fix Ticket Position | shows popup | pre-2026-12-17 |
 | dialog-title | app/index.html:8088 | guidedWorkflowModal: 🎙️ | shows popup | pre-2026-12-17 |
@@ -336,6 +337,7 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | toast | src/main.js:26279 | Removed Pack #<expr> from batch. | warns | pre-2026-12-17 |
 | toast | src/main.js:17923 | Review details and click "Add to In-Stock" to confirm. | warns | pre-2026-12-17 |
 | toast | src/main.js:18550 | Same scan, ignored | warns | 2026-12-21 |
+| toast | src/main.js:18442 | Saved to In-Stock | warns | Owner approved, 28 Dec 2026 |
 | toast | src/main.js:20536 | Screen refreshed | warns | pre-2026-12-17 |
 | toast | src/main.js:27149 | Select "Save as PDF" as the destination in your print dialog. | warns | pre-2026-12-17 |
 | toast | src/main.js:21972 | Selected Yellow Ticket #<expr> in Pack #001942 | warns | pre-2026-12-17 |
@@ -392,6 +394,8 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 > Note (Owner answer, 22 Dec 2026): In Settings > "Email reports to" (`app/index.html:3934`, `src/main.js`), each saved email displays an "Auto-send" switch next to Remove and caption reads `"Reports are emailed automatically to emails with Auto-send on."` (replacing `"Every closed shift report is emailed here."`); no new popups, modals, toasts, or voice prompts added.
 
 > Note (Owner approved, 24 Dec 2026): `#activationModal` opened without a scanned book is empty (title `"Scan the book"`). `Add` / `Add in Stock` with no book shows the inline message `"Scan the book, or choose the game and type the pack number."` In Receive a book, the existing "already in inventory" / "already assigned to Box #N" text is also shown in a popup (`#rbDuplicateModal`, title `"Book already added"`, one `OK` button).
+
+> Note (Owner approved, 28 Dec 2026): `#endShiftNewBookPopup` (`Get Report` / `SCANNING_END_SHIFT` new-book activation popup) uses the approved labels/titles: `"New book scanned: activate it"`, `"N new books to activate"`, `"Put in dispenser box"`, `"Boxes waiting:"`, `"Sold this shift:"`, `"Keep scanning: more new books are added here"`, `"Choose a box"`, `"Total:"`, `"Later"`, `"Activate in box N"`, `"Activate all N"`. Duplicate scans of a book already in the popup reuse `"This ticket is already scanned."` / `"Nothing counted twice"`.
 
 ## Guided Tour Messages (tour, owner asked 22 Dec 2026)
 

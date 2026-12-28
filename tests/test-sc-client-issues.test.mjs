@@ -345,14 +345,13 @@ try {
     await sc.evalJs(`window.processScannedBarcode('1683-090509-1-000')`);
     await sleep(200);
     const nextRes = await sc.evalJs(`({
-      setBoxOpen: Boolean(document.getElementById('setBoxModal')?.open),
+      popupOpen: Boolean(document.getElementById('endShiftNewBookPopup')?.open),
       setTicketOpen: Boolean(document.getElementById('setTicketDetailsModal')?.open),
-      packSizeMeta: document.getElementById('btnSetBoxFullBookMeta')?.textContent || '',
-      datasetPack: document.getElementById('setBoxModal')?.dataset?.packSize || ''
+      popupText: document.getElementById('endShiftNewBookPopup')?.textContent || ''
     })`);
     assert.equal(nextRes.setTicketOpen, false, 'Second suffix-less 1683 pack must NOT re-prompt for pack size');
-    assert.equal(nextRes.setBoxOpen, true, 'Second suffix-less 1683 pack must go straight to #setBoxModal with saved packSize 30');
-    assert.ok(nextRes.packSizeMeta.includes('30 tickets') && nextRes.packSizeMeta.includes('$600'), `Expected 30 tickets · $600 in #setBoxModal, got ${nextRes.packSizeMeta} (dataset=${nextRes.datasetPack})`);
+    assert.equal(nextRes.popupOpen, true, 'Second suffix-less 1683 pack must go straight to #endShiftNewBookPopup with saved packSize 30');
+    assert.ok(nextRes.popupText.includes('30 tix') && nextRes.popupText.includes('$20'), `Expected 30 tickets / $20 in #endShiftNewBookPopup, got ${JSON.stringify(nextRes)}`);
   });
 
   await test('SC Fix B: non-decision dialog does not block held scans from draining & End Shift needsActivation warning visible', async () => {
