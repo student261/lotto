@@ -3096,6 +3096,99 @@ try {
     }
   });
 
+  await test('Rule 32 (docs + GA & SC browsers): Settings "-" removes empty & earlier-day SOLD_OUT boxes, blocks today SOLD_OUT/ACTIVE/PENDING with sfx.alert toast', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Settings `"-"` removes empty or earlier-day `SOLD_OUT` boxes[\s\S]*LOCKED/, 'Rule 32 must be locked in docs/OWNER_RULES.md');
+
+    for (const cfg of [
+      { jur: 'GA', cdp: gaBrowser },
+      { jur: 'SC', cdp: scBrowser }
+    ]) {
+      const res = await cfg.cdp.evalJs(`(() => {
+        const errors = [];
+        const onErr = (e) => errors.push(String(e.message || e.error || e));
+        window.addEventListener('error', onErr);
+        try {
+          const origSlots = JSON.parse(JSON.stringify(window.state.slots || []));
+          const origTotal = window.state.totalSlots;
+          const origHistory = JSON.parse(JSON.stringify(window.state.shiftHistory || []));
+          const origSoldOut = JSON.parse(JSON.stringify(window.state.soldOutThisShift || []));
+          const origStatus = window.state.shiftStatus;
+
+          try {
+            window.state.shiftStatus = 'IN_PROGRESS';
+            window.state.soldOutThisShift = [];
+            const yesterdayIso = new Date(Date.now() - 86400000).toISOString();
+            const todayIso = new Date().toISOString();
+            const makeEmpty = (b) => ({ boxNumber: b, status: 'EMPTY', gameId: null, gameName: null, price: null, packNumber: null, packSize: null, startTicket: 0, currentTicket: 0, ticketsSold: 0, scannedBarcodes: [], soldBarcodes: [] });
+            const slots = Array.from({ length: 6 }, (_, i) => makeEmpty(i + 1));
+            // Box 1: ACTIVE
+            slots[0] = { ...makeEmpty(1), status: 'ACTIVE', gameId: ${cfg.jur === 'SC' ? "'sc1703'" : "'g1417'"}, gameName: 'Test Active', price: 5, packSize: 60, packNumber: ${cfg.jur === 'SC' ? "'111111'" : "'0111111'"}, jurisdiction: ${JSON.stringify(cfg.jur)}, startTicket: 0, currentTicket: 2 };
+            // Box 4: earlier-day carried-over SOLD_OUT -> removable
+            slots[3] = { ...makeEmpty(4), status: 'SOLD_OUT', isSoldOut: true, carriedOverSoldOut: true, gameId: ${cfg.jur === 'SC' ? "'sc1703'" : "'g1417'"}, gameName: 'Old Sold Out', price: 5, packSize: 60, packNumber: ${cfg.jur === 'SC' ? "'222222'" : "'0222222'"}, jurisdiction: ${JSON.stringify(cfg.jur)}, startTicket: 0, currentTicket: 60 };
+            // Box 6: carried-over SOLD_OUT from today's closed shift -> MUST block "-"
+            slots[5] = { ...makeEmpty(6), status: 'SOLD_OUT', isSoldOut: true, carriedOverSoldOut: true, gameId: ${cfg.jur === 'SC' ? "'sc1703'" : "'g1417'"}, gameName: 'Today Sold Out', price: 5, packSize: 60, packNumber: ${cfg.jur === 'SC' ? "'333333'" : "'0333333'"}, jurisdiction: ${JSON.stringify(cfg.jur)}, startTicket: 0, currentTicket: 60 };
+            window.state.slots = slots;
+            window.state.totalSlots = 6;
+            window.state.shiftHistory = [
+              { id: 'r32_yest', shiftNumber: 1, startedAt: yesterdayIso, endedAt: yesterdayIso, slotsSnapshot: [{ boxNumber: 4, status: 'SOLD_OUT', isSoldOut: true, carriedOverSoldOut: false, packNumber: slots[3].packNumber, jurisdiction: ${JSON.stringify(cfg.jur)} }], soldOutSnapshot: [{ boxNumber: 4, packNumber: slots[3].packNumber, isSoldOut: true, jurisdiction: ${JSON.stringify(cfg.jur)} }] },
+              { id: 'r32_today', shiftNumber: 1, startedAt: todayIso, endedAt: todayIso, slotsSnapshot: [{ boxNumber: 6, status: 'SOLD_OUT', isSoldOut: true, carriedOverSoldOut: false, packNumber: slots[5].packNumber, jurisdiction: ${JSON.stringify(cfg.jur)} }], soldOutSnapshot: [{ boxNumber: 6, packNumber: slots[5].packNumber, isSoldOut: true, jurisdiction: ${JSON.stringify(cfg.jur)} }] }
+            ];
+
+            document.getElementById('navSettings')?.click();
+            document.querySelector('.btn-settings-top-tab[data-tab="boxes"]')?.click();
+            const capToday = document.getElementById('settingsBoxesCaptionNote')?.textContent?.trim();
+            const tc = document.getElementById('toastContainer');
+            if (tc) tc.innerHTML = '';
+            document.getElementById('btnSettingsBoxesMinus')?.click();
+            const afterTodayBlocked = window.state.totalSlots;
+            const toastTodayBlocked = tc?.textContent?.trim() || '';
+
+            // Now remove box 6 -> box 5 is empty, box 4 is earlier-day SOLD_OUT -> "-" removes down to box 1!
+            window.state.slots.pop();
+            window.state.totalSlots = 5;
+            document.querySelector('.btn-settings-top-tab[data-tab="boxes"]')?.click();
+            const capEarlier = document.getElementById('settingsBoxesCaptionNote')?.textContent?.trim();
+            for (let i = 0; i < 4; i++) document.getElementById('btnSettingsBoxesMinus')?.click();
+            const afterEarlierRemoved = window.state.totalSlots;
+
+            // Now box 3 PENDING_ACTIVATION blocks "-" at 3
+            window.state.slots.push(makeEmpty(2));
+            window.state.slots.push({ ...makeEmpty(3), status: 'PENDING_ACTIVATION', needsActivation: true, packNumber: ${cfg.jur === 'SC' ? "'444444'" : "'0444444'"}, jurisdiction: ${JSON.stringify(cfg.jur)} });
+            window.state.totalSlots = 3;
+            document.querySelector('.btn-settings-top-tab[data-tab="boxes"]')?.click();
+            if (tc) tc.innerHTML = '';
+            document.getElementById('btnSettingsBoxesMinus')?.click();
+            const afterPendingBlocked = window.state.totalSlots;
+            const toastPendingBlocked = tc?.textContent?.trim() || '';
+
+            return { errors, capToday, afterTodayBlocked, toastTodayBlocked, capEarlier, afterEarlierRemoved, afterPendingBlocked, toastPendingBlocked };
+          } finally {
+            window.state.slots = origSlots;
+            window.state.totalSlots = origTotal;
+            window.state.shiftHistory = origHistory;
+            window.state.soldOutThisShift = origSoldOut;
+            window.state.shiftStatus = origStatus;
+            document.getElementById('navDashboard')?.click();
+            window.renderHeaderAndMetrics?.();
+            window.renderDispenserRack?.();
+            window.renderSlotsRibbon?.();
+          }
+        } finally {
+          window.removeEventListener('error', onErr);
+        }
+      })()`);
+      assert.deepEqual(res.errors, [], `${cfg.jur}: zero JS errors during Settings "-" checks`);
+      assert.ok(res.capToday?.includes('(highest occupied: 6)'), `${cfg.jur}: today SOLD_OUT box 6 shows highest occupied 6`);
+      assert.equal(res.afterTodayBlocked, 6, `${cfg.jur}: today SOLD_OUT box 6 blocks "-"`);
+      assert.ok(res.toastTodayBlocked.includes('(highest occupied: 6)'), `${cfg.jur}: blocked toast shown via sfx.alert()`);
+      assert.ok(res.capEarlier?.includes('(highest occupied: 1)'), `${cfg.jur}: earlier-day SOLD_OUT box 4 ignored by caption floor`);
+      assert.equal(res.afterEarlierRemoved, 1, `${cfg.jur}: "-" removes empty box 5 & earlier-day SOLD_OUT box 4 down to active box 1`);
+      assert.equal(res.afterPendingBlocked, 3, `${cfg.jur}: NEEDS ACTIVATION box 3 blocks "-"`);
+      assert.ok(res.toastPendingBlocked.includes('(highest occupied: 3)'), `${cfg.jur}: NEEDS ACTIVATION toast shown`);
+    }
+  });
+
   console.log(`\nALL ${passed} OWNER RULES LOCK TESTS PASSED.`);
 } finally {
   for (const b of [gaBrowser, scBrowser]) {

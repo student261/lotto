@@ -2711,10 +2711,80 @@ export function toTitleCaseGameName(name) {
 
 
 
+/**
+ * Returns true if a SOLD_OUT slot sold out in the current shift or in a closed shift on today's
+ * local calendar date, and false only if it carried over from a closed shift on an earlier day.
+ */
+function isSoldOutSlotFromToday(slot, appState = state) {
+  if (!isBoxSoldOut(slot)) return false;
+  if (!slot.carriedOverSoldOut) return true;
+  const todayKey = getLocalBusinessDateKey(new Date());
+  if (!todayKey) return true;
+  if (slot.soldOutAtIso && getLocalBusinessDateKey(slot.soldOutAtIso) === todayKey) {
+    return true;
+  }
+  const slotBoxNum = Number(slot.boxNumber || 0);
+  const slotJur = slot.jurisdiction || appState?.lotteryJurisdiction;
+  const matchesSlotOrPack = (rec) => {
+    if (!rec) return false;
+    if (slotBoxNum > 0 && Number(rec.boxNumber || 0) !== slotBoxNum) return false;
+    if (slot.packNumber && rec.packNumber) {
+      return isSamePhysicalPackInStore(rec, slot, rec.jurisdiction || slotJur);
+    }
+    return slotBoxNum > 0 && Number(rec.boxNumber || 0) === slotBoxNum;
+  };
+  if (Array.isArray(appState?.soldOutThisShift)) {
+    const curHit = appState.soldOutThisShift.find(so => so && isTrueSoldOutRecord(so) && matchesSlotOrPack(so));
+    if (curHit && (!curHit.soldOutAtIso || getLocalBusinessDateKey(curHit.soldOutAtIso) === todayKey)) {
+      return true;
+    }
+  }
+  const history = Array.isArray(appState?.shiftHistory) ? appState.shiftHistory : [];
+  for (const h of history) {
+    if (!h) continue;
+    const histDay = getLocalBusinessDateKey(h.endedAt || h.startedAt);
+    if (histDay !== todayKey) continue;
+    if (Array.isArray(h.soldOutSnapshot)) {
+      const snapHit = h.soldOutSnapshot.find(so => {
+        if (!so || so.carriedOverSoldOut || !isTrueSoldOutRecord(so)) return false;
+        if (!matchesSlotOrPack(so)) return false;
+        if (so.soldOutAtIso) return getLocalBusinessDateKey(so.soldOutAtIso) === todayKey;
+        return true;
+      });
+      if (snapHit) return true;
+    }
+    if (Array.isArray(h.slotsSnapshot)) {
+      const slotSnapHit = h.slotsSnapshot.find(hs =>
+        hs && isBoxSoldOut(hs) && !hs.carriedOverSoldOut && matchesSlotOrPack(hs) &&
+        (!hs.soldOutAtIso || getLocalBusinessDateKey(hs.soldOutAtIso) === todayKey)
+      );
+      if (slotSnapHit) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Highest box number that blocks Settings "-" removal: active, pending activation, or sold out today.
+ */
+function getHighestBlockingBoxForMinus(appState = state) {
+  let highest = 0;
+  (appState?.slots || []).forEach(s => {
+    if (!s || !s.boxNumber) return;
+    const bn = Number(s.boxNumber);
+    if (bn <= highest) return;
+    if (isBoxActive(s) || isBoxPendingActivation(s) || (isBoxSoldOut(s) && isSoldOutSlotFromToday(s, appState))) {
+      highest = bn;
+    }
+  });
+  return highest;
+}
+
 function syncDispenserSlotsToTotal(targetTotal) {
   const counts = getDispenserBoxCounts(state);
-  const maxAllowed = Math.max(100, counts.highestOccupiedBox || 0);
-  const clampedTotal = Math.min(maxAllowed, Math.max(1, counts.highestOccupiedBox, Math.floor(Number(targetTotal) || counts.totalBoxes)));
+  const blockingBox = getHighestBlockingBoxForMinus(state);
+  const maxAllowed = Math.max(100, counts.highestOccupiedBox || 0, blockingBox);
+  const clampedTotal = Math.min(maxAllowed, Math.max(1, blockingBox, Math.floor(Number(targetTotal) || counts.totalBoxes)));
   if (!Array.isArray(state.slots)) state.slots = [];
   const byNum = new Map();
   state.slots.forEach(s => {
@@ -26834,7 +26904,8 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
 
     const captionNote = document.getElementById('settingsBoxesCaptionNote');
     if (captionNote) {
-      captionNote.textContent = `Boxes are numbered 1 to ${totalBoxes}. A box with a pack cannot be removed (highest occupied: ${counts.highestOccupiedBox}).`;
+      const blockingBox = getHighestBlockingBoxForMinus(state);
+      captionNote.textContent = `Boxes are numbered 1 to ${totalBoxes}. A box with a pack cannot be removed (highest occupied: ${blockingBox}).`;
     }
 
     const matrixEl = document.getElementById('settingsBoxesMatrix');
@@ -30313,7 +30384,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     sfx.keypad();
     const counts = getDispenserBoxCounts(state);
     if (counts.totalBoxes >= 100) {
-      sfx.error();
+      sfx.alert();
       showToast('Maximum 100 dispenser boxes supported.', 'warning');
       return;
     }
@@ -30329,12 +30400,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
   document.getElementById('btnSettingsBoxesMinus')?.addEventListener('click', () => {
     sfx.keypad();
     const counts = getDispenserBoxCounts(state);
-    const minAllowed = Math.max(1, counts.highestOccupiedBox);
+    const blockingBox = getHighestBlockingBoxForMinus(state);
+    const minAllowed = Math.max(1, blockingBox);
     if (counts.totalBoxes <= minAllowed) {
-      sfx.error();
+      sfx.alert();
       showToast(
-        counts.highestOccupiedBox > 0
-          ? `A box with a pack cannot be removed (highest occupied: ${counts.highestOccupiedBox}).`
+        blockingBox > 0
+          ? `A box with a pack cannot be removed (highest occupied: ${blockingBox}).`
           : 'Dispenser must keep at least 1 box.',
         'warning'
       );
@@ -30354,7 +30426,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     const input = document.getElementById('inputNewReportEmail');
     const val = input ? input.value.trim() : '';
     if (!val || !val.includes('@') || !val.includes('.')) {
-      sfx.error();
+      sfx.alert();
       showToast('Please enter a valid email address.', 'warning');
       return;
     }
