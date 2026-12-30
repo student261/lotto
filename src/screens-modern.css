@@ -2964,6 +2964,24 @@ dialog#endShiftConfirmModal.es-consolidated-dialog {
   }
 }
 
+/* Reports table: every column with the View button fits on a small tablet */
+@media (min-width: 700px) and (max-width: 900px) {
+  .rpt-table-clean th,
+  .rpt-table-clean td {
+    padding: 10px 6px !important;
+    font-size: 12px !important;
+  }
+
+  .rpt-table-clean th {
+    font-size: 10.5px !important;
+    letter-spacing: 0 !important;
+  }
+
+  .btn-rpt-view {
+    padding: 0 10px !important;
+  }
+}
+
 @media (max-width: 480px) {
   #endShiftConfirmModal {
     width: calc(100vw - 12px) !important;

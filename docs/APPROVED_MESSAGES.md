@@ -3,8 +3,8 @@
 Generated from the working folder for `tests/test-behavior-snapshot.test.mjs`.
 Do NOT add, remove, or change any user-visible popup, block, toast, banner, or voice message without owner approval.
 
-- Total entries locked: **376**
-- Added or changed since **16 Dec 2026** (post-`1c4393a`): **54**
+- Total entries locked: **377**
+- Added or changed since **16 Dec 2026** (post-`1c4393a`): **55**
 
 | Category | Location | Text | Behavior | Since |
 | --- | --- | --- | --- | --- |
@@ -74,7 +74,7 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | modal-error | src/main.js:7759 | fixPosErrorBanner | warns | pre-2026-12-17 |
 | modal-error | src/main.js:7512 | switchBoxErrorBanner | warns | pre-2026-12-17 |
 | popup-header | src/main.js:1388 | Shift Integrity Check | blocks/asks override | 2026-12-21 |
-| status-title | src/main.js:4222 | $2 Hit 100 | warns | pre-2026-12-17 |
+| status-title | src/main.js:4222 | $2 Hit 100 | warns | removed - owner final fix list 31 Dec 2026 (#45 made-up LAST SCAN) |
 | status-title | src/main.js:19539 | Already Scanned | warns | removed - owner decision 22 Dec 2026 |
 | status-title | src/main.js:20010 | This ticket is already scanned | warns | Owner answer, 22 Dec 2026 |
 | status-title | src/main.js:18517 | BARCODE EXCEEDS LIMIT | warns | pre-2026-12-17 |
@@ -325,6 +325,7 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | toast | src/main.js:28727 | Please enter at least a 4-digit PIN | warns | pre-2026-12-17 |
 | toast | src/main.js:26336 | Please enter or scan a pack number. | warns | pre-2026-12-17 |
 | toast | src/main.js:14071 | Please enter the Opening Ticket # before continuing. | warns | pre-2026-12-17 |
+| toast | src/main.js:14775 | Please enter the Ohio game name. | warns | 2026-12-30 |
 | toast | src/main.js:13781 | Please enter the South Carolina game name. | warns | pre-2026-12-17 |
 | toast | src/main.js:23423 | Please enter your password or PIN. | warns | pre-2026-12-17 |
 | toast | src/main.js:15806 | Please pick an empty box above or enter another box number. | warns | pre-2026-12-17 |
@@ -361,6 +362,7 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | toast | src/main.js:19058 | Ticket does not match Box #<expr>. | warns | pre-2026-12-17 |
 | toast | src/main.js:19046 | Ticket is not in any active dispenser box. | warns | 2026-12-22 (43638fc) |
 | toast | src/main.js:13806 | Tickets per pack is required. Check the ticket count on the back of the pack. | warns | pre-2026-12-17 |
+| toast | src/main.js:12521 | Loading store, please wait... | warns | Owner final fix list, 31 Dec 2026 |
 | toast | src/main.js:23244 | To reset your password, contact administration at support@jackpotlo.com. | warns | pre-2026-12-17 |
 | toast | src/main.js:27811 | Viewing <expr> report tab. | warns | pre-2026-12-17 |
 | toast | src/main.js:20026 | Viewing Audit Report for <expr>` : `Shift #<expr>`} | warns | pre-2026-12-17 |

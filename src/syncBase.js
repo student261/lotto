@@ -35,7 +35,7 @@ const LISTS = {
 export function buildSyncBase(state) {
   if (!state || !Array.isArray(state.slots)) return null;
   const lastClose = (Array.isArray(state.shiftHistory) ? state.shiftHistory : []).reduce((max, h) => Math.max(max, Date.parse(h?.endedAt || h?.startedAt || '') || 0), 0);
-  const base = { lastClose, shiftId: state.shiftId || null, status: state.shiftStatus || null, endedAt: state.shiftEndedAt || null, slots: {}, lists: {}, fields: {} };
+  const base = { lastClose, shiftId: state.shiftId || null, status: state.shiftStatus || null, endedAt: state.shiftEndedAt || null, totalSlots: Number(state.totalSlots) || 0, slots: {}, lists: {}, fields: {} };
   for (const s of state.slots) if (isLoaded(s)) base.slots[s.boxNumber] = slotSig(s);
   for (const [name, keyOf] of Object.entries(LISTS)) {
     base.lists[name] = {};

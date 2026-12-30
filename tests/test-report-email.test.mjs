@@ -382,12 +382,12 @@ try {
     const rOk = await fetch(`${srv.baseUrl}/api/reports/send-email`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gaOwnerTok}`, 'x-store-id': 'store_amigo' },
-      body: JSON.stringify({ reportType: 'SHIFT', shiftNumber: 4, targetEmail: 'resend@example.invalid' })
+      body: JSON.stringify({ reportType: 'SHIFT', shiftNumber: 4, targetEmail: 'ga-mgr1@example.invalid' })
     });
     const dOk = await rOk.json();
     assert.equal(rOk.status, 200);
     assert.equal(dOk.status, 'QUEUED');
-    assert.ok(await waitFor(() => mockRequests.some(q => q.body?.to?.[0]?.email === 'resend@example.invalid')));
+    assert.ok(await waitFor(() => mockRequests.some(q => q.body?.to?.[0]?.email === 'ga-mgr1@example.invalid')));
   });
 
   await test('Brevo 500 -> FAILED (retried after delay) then SENT after restart without blocking save', async () => {

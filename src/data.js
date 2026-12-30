@@ -5,6 +5,20 @@ import { applySyncBase, baseCountOf, baseKnowsBook, pickLocalFieldChanges, SHIFT
 const STORAGE_KEY = 'lotto_track_pos_data_v3';
 
 import {
+  isOhioRecord,
+  isOhioBackward,
+  resolveOhioDirection,
+  calculateOhioBackwardSold,
+  calculateOhioBackwardRemaining,
+  findOhioCatalogGame,
+  parseOhioLotteryBarcode,
+  matchOhioPack,
+  formatOhioPackNumber,
+  extractOhioGameNumber,
+  OHIO_GAMES,
+  OHIO_FIRST_TICKET_NUMBER
+} from './ohio.js';
+import {
   DEFAULT_FIRST_TICKET_NUMBER,
   normalizeLotteryJurisdiction,
   resolveJurisdictionUpdate,
@@ -143,15 +157,44 @@ export function saveStoresList(stores) {
   } catch (e) { }
 }
 
+/**
+ * All tabs of a browser share localStorage; sessionStorage belongs to one tab.
+ * Keeps this tab's own sign-in (who, and its own token) in the tab, so a sign-in or sign-out in another tab cannot change it.
+ */
+export function keepOwnTabSession() {
+  try {
+    if (sessionStorage.getItem('lotto_signed_out') === 'true' || localStorage.getItem('lotto_signed_out') === 'true') return;
+    const own = sessionStorage.getItem('lotto_session_user');
+    const raw = own || localStorage.getItem('lotto_session_user');
+    const sess = raw ? JSON.parse(raw) : null;
+    if (!sess) return;
+    const isAdm = Boolean(sess.isAdmin || sess.role === 'SUPER_ADMIN');
+    const tokenKey = isAdm ? 'lotto_admin_token' : 'lotto_store_token';
+    const token = (isAdm ? sess.adminToken : sess.storeToken) || (own ? '' : localStorage.getItem(tokenKey));
+    if (!own) sessionStorage.setItem('lotto_session_user', raw);
+    if (token && !sessionStorage.getItem(tokenKey)) sessionStorage.setItem(tokenKey, token);
+  } catch (e) { }
+}
+
+/** The store of THIS tab, from its own sign-in. '' = store unknown (never another store). */
 export function getCurrentStoreId() {
   try {
-    return (typeof localStorage !== 'undefined' && localStorage.getItem('lotto_current_store_id')) || 'store_amigo';
+    const tab = typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+    const sess = JSON.parse(tab?.getItem('lotto_session_user') || 'null');
+    const tabStoreId = tab?.getItem('lotto_current_store_id') || '';
+    if (sess && (sess.isAdmin || sess.role === 'SUPER_ADMIN')) return tabStoreId || sess.posStoreId || 'store_admin';
+    if (sess) return sess.storeId || tabStoreId;
+    // Not signed in: only ?bypass_login test pages get here, the app sends everyone else to the sign-in page
+    return (typeof localStorage !== 'undefined' && localStorage.getItem('lotto_current_store_id')) || '';
   } catch (e) {
-    return 'store_amigo';
+    return '';
   }
 }
 
 export function setCurrentStoreId(storeId) {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('lotto_current_store_id', storeId);
+  } catch (e) { }
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem('lotto_current_store_id', storeId);
   } catch (e) { }
@@ -611,6 +654,7 @@ export function getDispenserBoxCounts(state = null, explicitStoreId = null, expl
 
 /** Georgia and South Carolina ALWAYS count up (001->packSize). Only explicit DESC state configs allow countdown. */
 export function isCountUpOnly(recordOrContext = null, stateOrCtx = null) {
+  if (isOhioRecord(recordOrContext, stateOrCtx)) return !isOhioBackward(recordOrContext, stateOrCtx);
   const dirs = [
     recordOrContext?.stateConfig?.numberingDirection,
     recordOrContext?.numberingDirection,
@@ -645,6 +689,7 @@ export function isCountUpOnly(recordOrContext = null, stateOrCtx = null) {
 
 /** First ticket number for a new pack in the store's state (DEFAULT_FIRST_TICKET_NUMBER for count-up GA/SC/ASC, 0 for DESC unless configured). */
 export function getStateFirstTicketNumber(recordOrContext = null, stateOrCtx = null) {
+  if (isOhioRecord(recordOrContext, stateOrCtx)) return OHIO_FIRST_TICKET_NUMBER;
   const countUp = isCountUpOnly(recordOrContext, stateOrCtx);
   const candidates = [
     recordOrContext?.stateConfig?.firstTicketNumber,
@@ -670,6 +715,7 @@ export function isSlotCountdownDisplay(slot = null, stateOrCtx = null) {
 }
 
 export function determinePackDirection(packSize, startTicket, parsed = null, explicitIsCountdown = null, stateOrCtx = null) {
+  if (isOhioRecord(parsed, stateOrCtx)) return resolveOhioDirection(packSize, startTicket, explicitIsCountdown);
   if (isCountUpOnly(parsed, stateOrCtx)) return false;
   if (typeof explicitIsCountdown === 'boolean') return explicitIsCountdown;
   if (parsed?.inferredDetails && typeof parsed.inferredDetails.isCountdown === 'boolean') {
@@ -713,7 +759,7 @@ export function shouldBackfillSlotStartTicket(s, shiftStatus = 'IN_PROGRESS', st
   if (!s || s.status !== 'ACTIVE' || !s.packNumber) return false;
   if (s.startTicket === undefined || s.startTicket === null) return true;
   if (shiftStatus !== 'IN_PROGRESS') return false;
-  if (isCountUpOnly(s, stateOrCtx)) return false;
+  if (isCountUpOnly(s, stateOrCtx) || isOhioRecord(s, stateOrCtx)) return false;
   if (s.startTicket === 0 && !hasActiveSlotSalesProgress(s) && typeof s.currentTicket === 'number' && s.currentTicket > 0) {
     const std = getStandardPackDetails(s.price || 1);
     const packSize = Number(s.packSize || std.packSize || 100);
@@ -743,6 +789,9 @@ export function resolvePackSizeForRecord(record = null, customGames = [], jurisd
       const gaMatch = (gNum && findGeorgiaCatalogGameStrict(gNum, customGames))
         || (gid && findGeorgiaCatalogGameStrict(gid, customGames));
       if (gaMatch && Number(gaMatch.packSize) > 0) return Number(gaMatch.packSize);
+    } else if (effJur === 'OH') {
+      // Ohio: never guessed from the price, 0 = not known yet
+      return Number(findOhioCatalogGame(gNum || gid, customGames)?.packSize) || 0;
     }
     const price = Number(record.price || 1);
     return getStandardPackDetails(price).packSize;
@@ -780,6 +829,7 @@ export function calculateExpectedDrawerCash({
 
 export function calculateSlotSoldTickets(slot, closingTicket = null, closingSecurityCode = null, stateOrCtx = null) {
   if (!slot || slot.carriedOverSoldOut) return 0;
+  if (isOhioBackward(slot, stateOrCtx)) return calculateOhioBackwardSold(slot, closingTicket, resolvePackSizeForRecord(slot));
   const forceCountUp = isCountUpOnly(slot, stateOrCtx);
   const stateFirst = getStateFirstTicketNumber(slot, stateOrCtx);
   const start = (slot.startTicket !== undefined && slot.startTicket !== null)
@@ -952,6 +1002,7 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null, stateOr
   if (soldOverride !== null && soldOverride !== undefined) {
     return Math.max(0, packSize - Number(soldOverride));
   }
+  if (isOhioBackward(slot, stateOrCtx)) return calculateOhioBackwardRemaining(current, packSize);
   if (isCountdownPack(slot, start, current, packSize, stateOrCtx)) {
     if (start === 0 && current === packSize - 1) {
       return packSize;
@@ -963,7 +1014,7 @@ export function calculateSlotRemainingTickets(slot, soldOverride = null, stateOr
 }
 
 export function isStaleCountdownTerminalSoldOutRecord(rec, stateOrCtx = null) {
-  if (!rec || rec.carriedOverSoldOut || isCountUpOnly(rec, stateOrCtx)) return false;
+  if (!rec || rec.carriedOverSoldOut || isCountUpOnly(rec, stateOrCtx) || isOhioRecord(rec, stateOrCtx)) return false;
   const isPartial = Boolean(rec.isReturned || rec.isPartialTakeOut || rec.isDiscontinued || rec.isDamaged);
   if (isPartial || !(rec.status === 'SOLD_OUT' || rec.isSoldOut) || rec.isCountdown !== true) return false;
   if (Number(rec.packCumulativeSoldBase) > 0) return false;
@@ -1121,14 +1172,26 @@ export function resolveHistoricalShiftTotals(h) {
   };
 }
 
+// Takes away a ticket price in front of the name ("$5 JACKPOTS GALORE"), never a prize ("$1,000,000 TRIPLE MATCH", "$200 LOADED")
+export function stripLeadingTicketPrice(name) {
+  return String(name)
+    .replace(/^(\$+\s*(?:1|2|3|5|10|20|25|30|40|50)(?:\.\d+)?(?=\s|$)\s*)+/, '')
+    .replace(/^\$+(?=[^\d$]|$)/, '').trim();
+}
+
 export function cleanGameTitle(name) {
   if (!name) return '';
   let s = String(name).trim();
   s = s.replace(/\.+$/g, '').trim();
-  s = s.replace(/^(\$\s*\d*\s*)+/i, '').trim();
-  s = s.replace(/^\$+/i, '').trim();
+  s = stripLeadingTicketPrice(s);
   s = s.replace(/\.+$/g, '').trim();
   return s;
+}
+
+/** The name used only to compare two games: older saved books hold the name without the "$" amount in front. */
+export function gameNameKey(name) {
+  return String(name || '').trim().replace(/\.+$/g, '').trim()
+    .replace(/^(\$\s*\d*\s*)+/, '').replace(/^\$+/, '').trim().replace(/\.+$/g, '').trim().toLowerCase();
 }
 
 export function toTitleCaseGameName(name) {
@@ -1153,6 +1216,7 @@ export function isKnownGamePrefix(prefix, customGames = [], jurisdiction = null)
     const cleanJur = parseStrictJurisdictionCode(jurisdiction);
     if (cleanJur === 'SC') return Boolean(isSC);
     if (cleanJur === 'GA') return Boolean(isGA);
+    if (cleanJur === 'OH') return Boolean(findOhioCatalogGame(pStr, customGames));
     return false;
   }
   return Boolean(isGA || isSC);
@@ -1236,6 +1300,7 @@ export function inferPackDetailsFromCountdown(ticketNumber, securityCode) {
 export function parseLotteryBarcode(raw, customGames = [], jurisdiction = 'GA', options = {}) {
   const isAutoJur = jurisdiction === 'AUTO' || jurisdiction === null || jurisdiction === '';
   const targetJur = isAutoJur ? 'AUTO' : normalizeLotteryJurisdiction(jurisdiction);
+  if (targetJur === 'OH') return parseOhioLotteryBarcode(raw, customGames);
   const parsed = parseLotteryBarcodeCore(raw, customGames, jurisdiction, options);
   return enrichAndNormalizeParsed(parsed, customGames, targetJur, options);
 }
@@ -2306,6 +2371,7 @@ export function formatTicketDisplayBarcode(rawOrParsed, customGames = [], overri
     }
     return parsed.displayBarcode;
   }
+  if (parsed.jurisdiction === 'OH') return parsed.displayBarcode;
 
   const game = parsed.gameNumber || '1000';
   const showGaFullPack = parsed.jurisdiction !== 'SC' && (activeBookDigits === 7 || Boolean(options?.gaFullPack));
@@ -2464,6 +2530,10 @@ export function recoverSevenDigitPackFromSlot(slot, customGames = [], jurisdicti
     ? normalizeLotteryJurisdiction(slot.jurisdiction)
     : normalizeLotteryJurisdiction(jurisdiction || 'GA');
   if (effectiveJur === 'SC') return '';
+  if (effectiveJur === 'OH') {
+    const ohioBook = formatOhioPackNumber(slot, '');
+    return /^\d{7}$/.test(ohioBook) ? ohioBook : '';
+  }
   const direct = getZeroPaddedFullPackNumber(slot.packNumber, customGames)
     || getZeroPaddedFullPackNumber(slot.packCombined, customGames)
     || getZeroPaddedFullPackNumber(slot.pack, customGames)
@@ -2518,6 +2588,7 @@ function extractGaGameNumberFromStr(raw) {
 
 export function extractRecordGameNumber(rec, customGames = [], jurisdiction = null) {
   if (!rec) return '';
+  if (isOhioRecord(typeof rec === 'object' ? rec : null, jurisdiction)) return extractOhioGameNumber(rec, customGames);
   if (typeof rec === 'string') return extractGaGameNumberFromStr(rec);
   if (typeof rec !== 'object') return '';
   const directPrefix = String(rec.barcodePrefix || rec.gameCode || '').replace(/\D/g, '');
@@ -2681,6 +2752,7 @@ export function isStrictPackCollision(record, targetPackOrObj, customGames = [],
   if (effectiveJur === 'SC') {
     return matchSouthCarolinaPack(record, targetPackOrObj, customGames);
   }
+  if (effectiveJur === 'OH') return matchOhioPack(record, targetPackOrObj, customGames);
   if (!effectiveJur) {
     // Unknown/unconfigured jurisdiction: compare raw normalized pack identifiers without assuming Georgia 7-digit format
     const rawA = typeof record === 'string'
@@ -2792,6 +2864,7 @@ export function formatDisplayPackNumber(packOrItem, fallback = '') {
   if (itemJur === 'SC') {
     return formatSouthCarolinaPackNumber(packOrItem, fallback);
   }
+  if (itemJur === 'OH') return formatOhioPackNumber(packOrItem, fallback);
   const isGaOnlyInSc = activeBookDigits === 6 && typeof packOrItem === 'object' && (() => {
     const gNum = extractRecordGameNumber(packOrItem, [], null)
       || String(findGeorgiaCatalogGameByName(packOrItem.gameName)?.barcodePrefix || '');
@@ -2832,6 +2905,7 @@ export function findGameByBarcode(rawCode, customGames = [], jurisdiction = 'GA'
   const digits = s.replace(/[^0-9]/g, '');
   const cleanJur = normalizeLotteryJurisdiction(jurisdiction);
   const parsed = parseLotteryBarcode(rawCode, customGames, cleanJur);
+  if (cleanJur === 'OH') return findOhioCatalogGame(parsed?.gameNumber, customGames);
 
   if (cleanJur === 'SC' || (parsed && parsed.isValid && parsed.jurisdiction === 'SC')) {
     if (parsed && parsed.gameNumber) {
@@ -3093,14 +3167,14 @@ export function loadState(targetStoreId = null) {
 
           // Auto-link barcodePrefix and gameId strictly within the store's own jurisdiction catalog
           if (!s.barcodePrefix && s.gameName) {
-            const cleanName = cleanGameTitle(s.gameName).toLowerCase();
+            const cleanName = gameNameKey(s.gameName);
             const slotJur = parseStrictJurisdictionCode(s.jurisdiction) || (strictLoadedJur.ok ? strictLoadedJur.jurisdiction : null);
             const cat = slotJur === 'SC'
               ? [...SCEL_GAMES, ...(parsed.customGames || []).filter(cg => parseStrictJurisdictionCode(cg?.jurisdiction) === 'SC')]
               : (slotJur === 'GA'
                 ? [...SAMPLE_GAMES.filter(g => !SCEL_ONLY_GAME_NUMBERS.has(g.barcodePrefix)), ...GA_SUPPLEMENTAL_GAMES, ...(parsed.customGames || []).filter(cg => parseStrictJurisdictionCode(cg?.jurisdiction) !== 'SC')]
-                : (parsed.customGames || []));
-            const matched = cat.find(g => g && cleanGameTitle(g.name).toLowerCase() === cleanName);
+                : (slotJur === 'OH' ? [...OHIO_GAMES, ...(parsed.customGames || [])] : (parsed.customGames || [])));
+            const matched = cat.find(g => g && gameNameKey(g.name) === cleanName);
             if (matched && matched.barcodePrefix) {
               s.barcodePrefix = matched.barcodePrefix;
               if (!s.gameId) s.gameId = matched.id;
@@ -3218,7 +3292,7 @@ export function loadState(targetStoreId = null) {
   const dispName = cleanId.charAt(0).toUpperCase() + cleanId.slice(1);
   const storeMeta = stores.find(st => st.id === storeId || st.storeId === storeId) || {
     id: storeId,
-    name: (storeId === 'store_amigo') ? 'AMIGO FOOD MART' : (storeId === 'store_anish' ? 'ANISH STORE' : `${dispName.toUpperCase()} STORE`),
+    name: (storeId === 'store_amigo') ? 'AMIGO FOOD MART' : (storeId === 'store_anish' ? 'ANISH STORE' : (dispName ? `${dispName.toUpperCase()} STORE` : '')),
     address: (storeId === 'store_amigo') ? '2300 MOODY RD WARNER ROBINS, GA, 31088' : (storeId === 'store_anish' ? 'South Carolina, USA' : ''),
     retailerNumber: (storeId === 'store_amigo') ? 'GA-89412' : (storeId === 'store_anish' ? 'SC-ANISH01' : ''),
     phone: (storeId === 'store_amigo') ? '(478) 923-4567' : '',
@@ -3255,7 +3329,7 @@ export function getSlotCarryoverMeta(slot = {}, start = 0, sold = 0, stateOrCtx 
     ? Number(slot.packStartTicket)
     : Number(start || 0);
   const countUpOnly = isCountUpOnly(slot, stateOrCtx);
-  const priorBase = (slot?.packCumulativeSoldBase !== undefined && slot?.packCumulativeSoldBase !== null)
+  const priorBase = isOhioBackward(slot, stateOrCtx) ? Math.max(0, packStart - Number(start || 0)) : (slot?.packCumulativeSoldBase !== undefined && slot?.packCumulativeSoldBase !== null)
     ? Number(slot.packCumulativeSoldBase)
     : (Number(start) > packStart && (countUpOnly || !isCountdownPack(slot, null, null, null, stateOrCtx)) ? Math.max(0, Number(start) - packStart) : 0);
   return {
@@ -3383,7 +3457,7 @@ export function mergePreservedClientFields(localState = {}, serverState = {}) {
     }
     merged.customGames = curGames;
   }
-  if ((!Array.isArray(merged.settingsReportEmails) || merged.settingsReportEmails.length === 0) &&
+  if ((!Array.isArray(merged.settingsReportEmails) || merged.settingsReportEmails.length === 0) && !merged.settingsReportEmailsCleared &&
     Array.isArray(localState?.settingsReportEmails) && localState.settingsReportEmails.length > 0) {
     merged.settingsReportEmails = [...localState.settingsReportEmails];
   }
@@ -3737,6 +3811,16 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   const customGames = Array.isArray(merged.customGames) ? merged.customGames : [];
   const jur = merged.lotteryJurisdiction || serverState?.lotteryJurisdiction || localState?.lotteryJurisdiction || null;
   const isOccupied = (s) => Boolean(s && s.packNumber && s.packNumber !== '---' && s.status !== 'EMPTY');
+  // The number of boxes changed on one device only since both last agreed: that change stays (boxes removed with "-" never come back from an old copy)
+  const agreedTotal = Number(syncBase?.totalSlots) || 0;
+  const mineTotal = Number(localState?.totalSlots) || 0;
+  const theirTotal = Number(serverState?.totalSlots) || 0;
+  const changedTotal = agreedTotal && mineTotal && theirTotal
+    ? (mineTotal === agreedTotal ? theirTotal : (theirTotal === agreedTotal ? mineTotal : 0)) : 0;
+  const cutToChangedTotal = (slots) => {
+    const last = Math.max(changedTotal, ...slots.filter(s => isOccupied(s) || s?.needsActivation).map(s => Number(s.boxNumber) || 0));
+    return slots.filter(s => (Number(s?.boxNumber) || 0) <= last);
+  };
   const auditList = Array.isArray(merged.auditTrail) ? [...merged.auditTrail] : [];
   const recordAudit = (action, boxNumber, packNumber, reason, localSlot, serverSlot) => {
     auditList.unshift({
@@ -3803,8 +3887,8 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
         else addedElsewhere.push({ ...os, status: 'IN_STOCK', boxNumber: null, box: null, needsActivation: false });
       }
     }
-    merged.slots = newerSlots;
-    merged.totalSlots = Math.max(Number(newer?.totalSlots) || 0, newerSlots.length);
+    merged.slots = changedTotal && shiftCmp > 0 ? cutToChangedTotal(newerSlots) : newerSlots;
+    merged.totalSlots = changedTotal && shiftCmp > 0 ? Math.max(changedTotal, merged.slots.length) : Math.max(Number(newer?.totalSlots) || 0, newerSlots.length);
     merged.shiftId = newer?.shiftId || generateShiftId(newer?.storeId || merged.storeId || 'store', newer?.shiftStartedAt);
     merged.shiftStartedAt = newer?.shiftStartedAt || merged.shiftStartedAt || null;
     merged.shiftEndedAt = newer?.shiftEndedAt || null;
@@ -3922,7 +4006,8 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
         const priorAct = priorClosed.findLastActive(srv);
         const srvStart = srv.startTicket !== undefined && srv.startTicket !== null ? Number(srv.startTicket) : null;
         const locStart = loc.startTicket !== undefined && loc.startTicket !== null ? Number(loc.startTicket) : null;
-        const authStart = (priorAct && countUp && srvStart !== locStart)
+        const ohioBack = isOhioBackward(srv, { jurisdiction: jur });
+        const authStart = (priorAct && (countUp || ohioBack) && srvStart !== locStart)
           ? priorAct.closeTicket
           : (srvStart !== null ? srvStart : (locStart ?? 0));
         const srvCur = Number(srv.currentTicket ?? authStart);
@@ -3933,7 +4018,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
         const nextSlot = {
           ...base,
           startTicket: authStart,
-          currentTicket: eitherSoldOut ? Math.max(srvCur, locCur) : mergedCur,
+          currentTicket: eitherSoldOut && !ohioBack ? Math.max(srvCur, locCur) : mergedCur,
           ...(eitherSoldOut ? { status: 'SOLD_OUT', isSoldOut: true } : {}),
           scannedInEndShift: Boolean(srv.scannedInEndShift || loc.scannedInEndShift)
         };
@@ -4029,19 +4114,20 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   });
   // A ticket scanned on one device while the other moved the book: the scanned count is kept
   if (syncBase) nextSlots.forEach(s => {
-    if (!isOccupied(s) || s.status !== 'ACTIVE' || (closer && holds(closerByBox, s)) || !(isCountUpOnly(s, { jurisdiction: s.jurisdiction || jur, customGames }) || !s.isCountdown)) return;
+    const ohioBack = isOhioBackward(s, { jurisdiction: jur });
+    if (!isOccupied(s) || s.status !== 'ACTIVE' || (closer && holds(closerByBox, s)) || !(ohioBack || isCountUpOnly(s, { jurisdiction: s.jurisdiction || jur, customGames }) || !s.isCountdown)) return;
     const known = baseCountOf(syncBase, s);
     const scanned = [rawServer, rawLocal].flatMap(st => (st?.slots || []).filter(x => isOccupied(x) && x.status === 'ACTIVE' && isStrictPackCollision(x, s, customGames, jur)))
       .map(x => Number(x.currentTicket) || 0).filter(n => n !== known);
-    const furthest = Math.max(...scanned, -1);
-    if (furthest <= (Number(s.currentTicket) || 0)) return;
+    const furthest = ohioBack ? Math.min(...scanned, Infinity) : Math.max(...scanned, -1);
+    if (ohioBack ? !(furthest < Number(s.currentTicket)) : furthest <= (Number(s.currentTicket) || 0)) return;
     s.currentTicket = furthest;
     s.ticketsSold = calculateSlotSoldTickets(s, null, null, { jurisdiction: s.jurisdiction || jur, customGames });
   });
   // A book added to a shift that is already closed was not counted in that close
   if (closer) nextSlots.forEach(s => { if (isOccupied(s) && s.status === 'ACTIVE' && !isOccupied(closerByBox.get(Number(s.boxNumber)))) { s.scannedInEndShift = false; s.ticketsSold = 0; } });
-  merged.slots = nextSlots;
-  merged.totalSlots = Math.max(total, nextSlots.length);
+  merged.slots = changedTotal ? cutToChangedTotal(nextSlots) : nextSlots;
+  merged.totalSlots = changedTotal ? Math.max(changedTotal, merged.slots.length) : Math.max(total, nextSlots.length);
   if (auditList.length > 0 || Array.isArray(merged.auditTrail)) {
     merged.auditTrail = auditList.slice(0, 500);
   }
@@ -4192,7 +4278,7 @@ export function saveState(state, targetStoreId = null, options = {}) {
 
 export function getCleanEmptyState(existingState = null) {
   const slots = [];
-  const storeId = (typeof existingState === 'string' ? existingState : existingState?.storeId) || 'store_amigo';
+  const storeId = (typeof existingState === 'string' ? existingState : existingState?.storeId) || '';
   const storeMeta = (getStoresList() || []).find(s => s.id === storeId) || DEFAULT_STORES.find(s => s.id === storeId);
   const TOTAL_SLOTS = getConfiguredTotalBoxes(existingState, storeId);
 

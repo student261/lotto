@@ -333,6 +333,27 @@ try {
     body: JSON.stringify({ decision: 'APPROVE', notes: 'Try without state' })
   });
   assert.equal(approveNoStateRes.status, 400, 'Approval without state must be rejected with 400');
+
+  // Ohio: the public sign-up never offers or accepts it, the admin can open the store
+  const publicStates = (await (await fetch(`${API_URL}/api/lottery-states`)).json()).states.map(s => s.code);
+  assert.deepEqual(publicStates, ['GA', 'SC'], 'The public list has no Ohio');
+  for (const route of ['/api/store-applications', '/api/subscriptions/checkout-and-register']) {
+    const ohPublic = await fetch(`${API_URL}${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ planId: 'starter', billingCycle: 'monthly', paymentRef: 'pay_test_oh', storeName: 'Public Ohio', applicantName: 'Owner', applicantEmail: 'publicoh@iso.test', applicantPhone: '614-555-0111', address: '1 High St', password: pwSignupGa, lotteryState: 'OH' })
+    });
+    assert.equal(ohPublic.status, 400, `${route} refuses Ohio`);
+  }
+  const approveOhRes = await fetch(`${API_URL}/api/admin/applications/999001/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': adminToken },
+    body: JSON.stringify({ decision: 'APPROVE', notes: 'Ohio store', lotteryState: 'OH' })
+  });
+  assert.equal(approveOhRes.status, 200, 'The admin can open an Ohio store');
+  const ohStore = JSON.parse(fs.readFileSync(path.join(tempDataDir, 'admin_state.json'), 'utf8')).stores.find(s => s.storeId === 'store_no_state_app_999');
+  assert.deepEqual([ohStore?.lotteryJurisdiction, ohStore?.lotteryState], ['OH', 'OH']);
+  pass('Ohio is refused on the public sign-up and opened by the admin only');
   pass('API rejects missing/invalid state across store-applications, checkout-and-register, and admin approve');
 
   // Launch Chrome CDP

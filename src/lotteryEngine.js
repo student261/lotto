@@ -10,8 +10,15 @@ import {
   formatSouthCarolinaPackNumber,
   extractSouthCarolinaPackNumber,
   extractSouthCarolinaCanonicalPackIdentity,
-  matchSouthCarolinaPack
+  matchSouthCarolinaPack,
+  computeScCheckDigit
 } from './scel.js';
+import {
+  OHIO_LOTTERY_ENGINE,
+  getOhioCatalogTicket,
+  matchOhioForm,
+  unpadOtherStateScan
+} from './ohio.js';
 import {
   GEORGIA_LOTTERY_ENGINE,
   parseGeorgiaLotteryBarcode,
@@ -28,6 +35,7 @@ import {
 export {
   GEORGIA_LOTTERY_ENGINE,
   SOUTH_CAROLINA_LOTTERY_ENGINE,
+  OHIO_LOTTERY_ENGINE,
   AUTHORITATIVE_STORE_JURISDICTIONS,
   parseStrictJurisdictionCode,
   resolveStrictStoreJurisdiction,
@@ -45,9 +53,12 @@ export {
   matchSouthCarolinaPack
 };
 
+export { OHIO_FIRST_TICKET_NUMBER, isOhioGameName, isOhioRecord, isOhioBackward, matchOhioForm, findOhioCatalogGame, formatOhioPackNumber } from './ohio.js';
+
 export const LOTTERY_ENGINES = Object.freeze({
   GA: GEORGIA_LOTTERY_ENGINE,
-  SC: SOUTH_CAROLINA_LOTTERY_ENGINE
+  SC: SOUTH_CAROLINA_LOTTERY_ENGINE,
+  OH: OHIO_LOTTERY_ENGINE
 });
 
 /**
@@ -134,6 +145,37 @@ export function requireLotteryEngine(opts = {}) {
   return res.engine;
 }
 
+const STATE_NAMES = Object.freeze({ GA: 'Georgia', SC: 'South Carolina', OH: 'Ohio' });
+
+// Same message as the Georgia / South Carolina wrong-state scans, for the pairs with Ohio in them.
+function buildOhioWrongStateReject(raw, storeJur, ticketJur, gameNumber) {
+  return {
+    isValid: false,
+    isNonLotteryBarcode: true,
+    isRetailProduct: false,
+    wrongJurisdiction: true,
+    expectedJurisdiction: storeJur,
+    detectedJurisdiction: ticketJur,
+    gameNumber,
+    error: `Invalid Ticket: ${STATE_NAMES[ticketJur]} game #${gameNumber} is not valid for ${storeJur === 'OH' ? 'an' : 'a'} ${STATE_NAMES[storeJur]} store.`,
+    raw,
+    engine: storeJur
+  };
+}
+
+// Which known Georgia or South Carolina game is this barcode? null = none (used by Ohio stores only).
+function findOtherStateGame(raw) {
+  const code = unpadOtherStateScan(raw);
+  if (!code) return null;
+  const sc = parseSouthCarolinaLotteryBarcode(code, []);
+  const ga = parseGeorgiaLotteryBarcode(code, []);
+  const gaGame = ga?.isValid && findGeorgiaCatalogGameStrict(ga.gameNumber) ? ga.gameNumber : null;
+  const scGame = sc?.isValid && findSouthCarolinaCatalogGame(sc.gameNumber) ? sc.gameNumber : null;
+  // A game number both states use: the South Carolina check digit tells them apart
+  if (scGame && (!gaGame || String(sc.checkDigit) === computeScCheckDigit(sc.packNumber))) return { jurisdiction: 'SC', gameNumber: scGame };
+  return gaGame ? { jurisdiction: 'GA', gameNumber: gaGame } : null;
+}
+
 export function parseStoreLotteryBarcode(raw, customGames = [], jurisdiction = null, storeId = null, storesList = []) {
   const res = resolveStoreLotteryEngine({ storeId, jurisdiction, storesList });
   if (!res.ok || !res.engine) {
@@ -148,6 +190,14 @@ export function parseStoreLotteryBarcode(raw, customGames = [], jurisdiction = n
     };
   }
   const parsed = res.engine.parseBarcode(raw, customGames);
+  if (res.jurisdiction === 'OH') {
+    if (parsed.isValid) return parsed;
+    const other = findOtherStateGame(raw);
+    return other ? buildOhioWrongStateReject(raw, 'OH', other.jurisdiction, other.gameNumber) : parsed;
+  }
+  // An Ohio ticket (exact Ohio form and a game of the Ohio list) in a Georgia or South Carolina store
+  const ohioTicket = getOhioCatalogTicket(raw);
+  if (ohioTicket && !(parsed?.isValid && parsed.game)) return buildOhioWrongStateReject(raw, res.jurisdiction, 'OH', ohioTicket.gameNumber);
   // Cross-state guard: an SC store must reject GA-catalog games with a clear Invalid Ticket error.
   if (
     res.jurisdiction === 'SC' &&
@@ -185,6 +235,7 @@ export function resolveInventoryRecordGameNumber(record, customGames = [], juris
   if (typeof record !== 'object') return '';
   const direct = extractRecordGameNumber(record, customGames, jurisdiction);
   if (/^\d{3,5}$/.test(direct)) return direct;
+  if (parseStrictJurisdictionCode(record.jurisdiction || jurisdiction) === 'OH') return '';
   if (record.gameName) {
     const cleanName = String(record.gameName).replace(/^\$\d+(?:\.\d+)?\s*/, '').replace(/\.\.+$/, '').trim().toLowerCase();
     if (cleanName) {
@@ -229,6 +280,7 @@ export function formatStorePackNumber(packOrItem, fallback = '', jurisdiction = 
     }
     return SOUTH_CAROLINA_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
   }
+  if (storeRes.ok && storeRes.jurisdiction === 'OH') return OHIO_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
   if (storeRes.ok && storeRes.jurisdiction === 'GA') {
     if (itemJur === 'SC') return SOUTH_CAROLINA_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
     return GEORGIA_LOTTERY_ENGINE.formatPackNumber(packOrItem, fallback);
@@ -255,6 +307,7 @@ export function isCustomGameAllowedForEngine(game, jurisdiction) {
   if (!engineJur || !game) return false;
   const gameJur = parseStrictJurisdictionCode(game.jurisdiction);
   if (engineJur === 'SC') return gameJur === 'SC';
+  if (engineJur === 'OH') return gameJur === 'OH';
   return gameJur !== 'SC';
 }
 
@@ -325,7 +378,7 @@ export function isLegacySixDigitWarningCandidate(legacyRecord, completeTarget, {
  * excluding returns and partial removals (damaged/discontinued).
  */
 export function isTrueSoldOutRecord(so) {
-  if (!so || so.isReturned || so.isPartialTakeOut || so.isDiscontinued || so.isDamaged) return false;
+  if (!so || so.isReturned || so.isPartialTakeOut || so.isDiscontinued || so.isDamaged || so.putBackLater) return false;
   if (so.isSoldOut) return true;
   const sold = Number(so.ticketsSold);
   if (!isNaN(sold) && sold > 0) return true;
@@ -385,6 +438,7 @@ export function isSameSoldOutPackForBoxReport(
     if (!gA || !gB || gA === gB) return true;
   }
   const canonJur = recordJur || effJur;
+  if (canonJur === 'OH') return false;
 
   if (canonJur === 'SC') {
     const idA = extractSouthCarolinaCanonicalPackIdentity(recA, customGames);

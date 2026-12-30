@@ -9,6 +9,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { AsyncLocalStorage } from 'async_hooks';
+import { isOhioBackward } from './src/ohio.js';
 
 const lockStorage = new AsyncLocalStorage();
 const txStorage = new AsyncLocalStorage();
@@ -1939,7 +1940,9 @@ export async function migrateExistingInventoryData({
         const currentTicket = Number(slot.currentTicket);
         const startTicket = Number(slot.startTicket) || 0;
         const endTicket = startTicket + packSize - 1;
-        const ticketsSold = Math.max(0, currentTicket - startTicket);
+        const ticketsSold = isOhioBackward(slot, stateData)
+          ? Math.max(0, startTicket - currentTicket)
+          : Math.max(0, currentTicket - startTicket);
         const remainingTickets = Math.max(0, packSize - ticketsSold);
 
         if (!dryRun) {

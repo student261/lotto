@@ -1,7 +1,7 @@
 // History & Past Days Screen Data Model & Reconciler
 // Matches LottoTrack Reference UI Specification
 
-import { isSameBusinessDay, getCorrectionsForDate } from './dayReportData.js';
+import { isSameBusinessDay, getCorrectionsForShift, getPutBackSoldOuts, getPutBackOvercount } from './dayReportData.js';
 import {
   calculateSlotSoldTickets,
   calculateSoldOutRecordTickets,
@@ -367,7 +367,7 @@ function buildCurrentClosedShiftRecord(state) {
 
   let totalSold = 0;
   let totalRevenue = 0;
-  const corrsToday = getCorrectionsForDate(state, state.shiftEndedAt || state.shiftStartedAt || new Date());
+  const corrsToday = getCorrectionsForShift(state, { startedAt: state.shiftStartedAt, endedAt: state.shiftEndedAt });
   const findShiftCorr = (boxNum, packNum, isFbs = false) => corrsToday.find(c => {
     const cFbs = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
     if (isFbs || cFbs) return isFbs && cFbs && (!packNum || !c.packNumber || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber));
@@ -561,12 +561,16 @@ export function getHistoryScreenData(state) {
       storeId: h.storeId || state?.storeId || null,
       reportEmail: h.reportEmail || state?.settingsReportEmails?.[0] || state?.reportEmail || '',
       lotteryJurisdiction: h.lotteryJurisdiction || state?.lotteryJurisdiction || null,
-      isDayClose: Boolean(h.isDayClose)
+      isDayClose: Boolean(h.isDayClose),
+      shiftTimes: { startedAt: h.startedAt, endedAt: h.endedAt }
     };
   });
 
-  const totalSales = shifts.reduce((acc, s) => acc + (Number(s.sales) || 0), 0);
-  const ticketsSold = shifts.reduce((acc, s) => acc + (Number(s.tickets) || 0), 0);
+  // Totals count a book that was put back after a mistaken Sold Out once; each closed shift's own line stays as saved
+  const putBacks = getPutBackSoldOuts(state);
+  const over = getPutBackOvercount(shifts, putBacks);
+  const totalSales = shifts.reduce((acc, s) => acc + (Number(s.sales) || 0), 0) - over.sales;
+  const ticketsSold = shifts.reduce((acc, s) => acc + (Number(s.tickets) || 0), 0) - over.tickets;
   const closedShiftsCount = shifts.length;
 
   // Group by day for charts and day metrics
@@ -588,8 +592,9 @@ export function getHistoryScreenData(state) {
       });
     }
     const dayObj = dayMap.get(dKey);
-    dayObj.tickets += s.tickets;
-    dayObj.sales += s.sales;
+    const shiftOver = getPutBackOvercount([s], putBacks);
+    dayObj.tickets += s.tickets - shiftOver.tickets;
+    dayObj.sales += s.sales - shiftOver.sales;
     dayObj.newPacksCount += Number(s.activationsCount || 0);
     if (Array.isArray(s.soldOutSnapshot)) {
       const uniqueSnapSoldOut = deduplicateSoldOutRecords(s.soldOutSnapshot, {
@@ -599,7 +604,7 @@ export function getHistoryScreenData(state) {
         storeId: s.storeId || state?.storeId || null,
         storesList: state?.storesList || []
       });
-      dayObj.soldOutCount += uniqueSnapSoldOut.filter(isTrueSoldOutRecord).length;
+      dayObj.soldOutCount += uniqueSnapSoldOut.filter(so => isTrueSoldOutRecord(so) && !putBacks.has(so)).length;
     }
   });
 
@@ -659,8 +664,9 @@ export function getDailyReportData(state, selectedDate = 'Today') {
 
   const filtered = shifts.filter(isMatching);
 
-  const totalTickets = filtered.reduce((acc, s) => acc + (Number(s.tickets) || 0), 0);
-  const totalSales = filtered.reduce((acc, s) => acc + (Number(s.sales) || 0), 0);
+  const over = getPutBackOvercount(filtered, getPutBackSoldOuts(state));
+  const totalTickets = filtered.reduce((acc, s) => acc + (Number(s.tickets) || 0), 0) - over.tickets;
+  const totalSales = filtered.reduce((acc, s) => acc + (Number(s.sales) || 0), 0) - over.sales;
   const closedCount = filtered.length;
 
   return {

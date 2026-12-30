@@ -224,7 +224,7 @@ try {
   await test('Test stores auto-created (GA + SC), sorted first, excluded from client totals, hidden from client sessions', async () => {
     const ov = await (await fetch(`${baseUrl}/api/admin/overview`, { headers: { Authorization: `Bearer ${adminTok}` } })).json();
     assert.equal(ov.stats.totalStores, 2, `Expected 2 real client stores in overview, got ${ov.stats.totalStores}`);
-    assert.equal(ov.stats.testStoresCount, 2);
+    assert.equal(ov.stats.testStoresCount, 3);
 
     const storesRes = await (await fetch(`${baseUrl}/api/admin/stores`, { headers: { Authorization: `Bearer ${adminTok}` } })).json();
     assert.equal(storesRes.stores[0].isTestStore, true);
@@ -237,6 +237,8 @@ try {
     assert.equal(gaT.retailerAuthStatus, 'VALID');
     assert.equal(scT.lotteryJurisdiction, 'SC');
     assert.equal(scT.retailerAuthStatus, 'VALID');
+    const ohT = storesRes.stores.find(s => s.storeId === 'store_admin_test_oh');
+    assert.deepEqual([ohT.lotteryJurisdiction, ohT.lotteryState, ohT.retailerAuthStatus, ohT.isTestStore], ['OH', 'OH', 'VALID', true]);
 
     // Client session cannot read test store state
     const crossRead = await fetch(`${baseUrl}/api/load-pos-state?storeId=store_admin_test_sc`, {
@@ -428,7 +430,7 @@ try {
     const chooserOpen = await evalJs(`Boolean(document.getElementById('adminSwitchPosChooserModal')?.open)`);
     assert.equal(chooserOpen, true, 'Top Switch to Store POS opens chooser modal');
     const chooserText = await evalJs(`document.getElementById('adminSwitchPosChooserModal')?.textContent || ''`);
-    assert.ok(chooserText.includes('Test GA store') && chooserText.includes('Test SC store'));
+    assert.ok(chooserText.includes('Test GA store') && chooserText.includes('Test SC store') && chooserText.includes('Test OH store'));
     await evalJs(`document.getElementById('btnCloseAdminPosChooser')?.click()`);
 
     // Email status tab loads outbox & sends real test email

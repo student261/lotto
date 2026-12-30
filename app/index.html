@@ -4694,6 +4694,7 @@
                   <select id="adminStateRuleSelect" class="admin-form-select">
                     <option value="GA">Georgia style</option>
                     <option value="SC">South Carolina style</option>
+                    <option value="OH">Ohio style</option>
                   </select>
                 </div>
                 <label class="admin-state-checkbox-label" for="adminStateActiveCheckbox">
@@ -4718,11 +4719,12 @@
                   <select id="adminPreviewStateSelect" class="admin-form-select">
                     <option value="GA">Georgia (GA) · 7-digit book</option>
                     <option value="SC">South Carolina (SC) · 6-digit pack + check digit</option>
+                    <option value="OH">Ohio (OH) · 7-digit book</option>
                   </select>
                 </div>
                 <div class="admin-state-field">
                   <label class="admin-form-label" for="adminPreviewBarcodeInput">Sample barcode / pack to test (read-only)</label>
-                  <input id="adminPreviewBarcodeInput" class="admin-form-input" type="text" placeholder="Enter GA or SC sample barcode" autocomplete="off" spellcheck="false">
+                  <input id="adminPreviewBarcodeInput" class="admin-form-input" type="text" placeholder="Enter GA, SC or OH sample barcode" autocomplete="off" spellcheck="false">
                 </div>
                 <div class="admin-state-preview-actions">
                   <button type="button" id="btnAdminPreviewSampleReset" class="btn-action-sm btn-secondary">Load Valid Example</button>
@@ -4799,6 +4801,9 @@
       </button>
       <button type="button" id="btnChooseTestStoreSc" class="btn-action-sm btn-info" style="padding:12px; text-align:left; font-size:0.9rem;">
         <strong>Test SC store</strong><br><span style="font-size:0.78rem; opacity:0.85;">Admin Test Store (SC) · 6-digit pack</span>
+      </button>
+      <button type="button" id="btnChooseTestStoreOh" class="btn-action-sm btn-approve" style="padding:12px; text-align:left; font-size:0.9rem;">
+        <strong>Test OH store</strong><br><span style="font-size:0.78rem; opacity:0.85;">Admin Test Store (OH) · 7-digit book</span>
       </button>
     </div>
   </dialog>

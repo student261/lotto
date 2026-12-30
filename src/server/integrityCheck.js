@@ -283,11 +283,15 @@ export async function runNightlyIntegrityCheck({
 }) {
   const allIssues = [];
   for (const s of (Array.isArray(stores) ? stores : [])) {
-    if (!s || !s.storeId || s.isTestStore || s.storeId === 'store_admin_test_ga' || s.storeId === 'store_admin_test_sc') continue;
-    const posState = await loadPosStateFn(s.storeId);
-    if (!posState) continue;
-    const storeIssues = checkStoreIntegrity(s.storeId, s.storeName, posState);
-    allIssues.push(...storeIssues);
+    if (!s || !s.storeId || s.isTestStore || s.storeId === 'store_admin_test_ga' || s.storeId === 'store_admin_test_sc' || s.storeId === 'store_admin_test_oh') continue;
+    try {
+      const posState = await loadPosStateFn(s.storeId);
+      if (!posState) continue;
+      allIssues.push(...checkStoreIntegrity(s.storeId, s.storeName, posState));
+    } catch (err) {
+      // One bad store file never stops the check of the other stores
+      console.warn(`[IntegrityCheck] Store ${s.storeId} could not be checked:`, err.message);
+    }
   }
 
   let persistedToDb = false;
@@ -333,7 +337,9 @@ export async function runNightlyIntegrityCheck({
   let emailSent = false;
   const copyAddr = String(ownerCopyEmail || '').trim();
   if (allIssues.length > 0 && copyAddr && typeof sendMailFn === 'function') {
-    const lines = allIssues.slice(0, 30).map(i =>
+    // Newest first, so old problems never hide new ones
+    const newestFirst = [...allIssues].sort((a, b) => String(b.shiftDate || '').localeCompare(String(a.shiftDate || '')));
+    const lines = newestFirst.slice(0, 30).map(i =>
       `<li><strong>${escapeHtml(i.storeName || i.storeId)}</strong> — ${escapeHtml(i.issueType)}: ${escapeHtml(i.message)}</li>`
     ).join('');
     const res = await sendMailFn({
@@ -345,7 +351,7 @@ export async function runNightlyIntegrityCheck({
   }
 
   return {
-    checkedStores: (Array.isArray(stores) ? stores : []).filter(s => s && !s.isTestStore && s.storeId !== 'store_admin_test_ga' && s.storeId !== 'store_admin_test_sc').length,
+    checkedStores: (Array.isArray(stores) ? stores : []).filter(s => s && !s.isTestStore && s.storeId !== 'store_admin_test_ga' && s.storeId !== 'store_admin_test_sc' && s.storeId !== 'store_admin_test_oh').length,
     issuesFound: allIssues.length,
     issues: allIssues,
     persistedToDb,

@@ -350,7 +350,7 @@ function isClientCandidateForTour(sess) {
     if (role === 'SUPER_ADMIN' || role === 'ADMIN') return false;
     if (['CASHIER', 'MANAGER', 'SHIFT_MANAGER', 'AUDITOR', 'CLERK', 'STAFF'].includes(role)) return false;
     const sid = String(sess.storeId || window.state?.storeId || '').trim();
-    if (!sid || sid === 'store_admin' || sid === 'store_admin_test_ga' || sid === 'store_admin_test_sc') return false;
+    if (!sid || sid === 'store_admin' || sid === 'store_admin_test_ga' || sid === 'store_admin_test_sc' || sid === 'store_admin_test_oh') return false;
     const isOwner = Boolean(sess.isStoreOwner) || role === 'OWNER' || role === 'STORE_OWNER';
     return isOwner;
   } catch (_) {

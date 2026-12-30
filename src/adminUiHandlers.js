@@ -37,6 +37,7 @@ import {
   sendAdminTestEmail
 } from './adminStoreSync.js';
 import { DEFAULT_FIRST_TICKET_NUMBER } from './scel.js';
+import { OHIO_FIRST_TICKET_NUMBER } from './ohio.js';
 import {
   getLotteryEngine,
   parseStrictJurisdictionCode,
@@ -50,12 +51,14 @@ import { getStoresList, saveStoresList } from './data.js';
 // States & ticket formats managed in the admin "States & Formats" tab (server: /api/admin/lottery-states)
 let cachedLotteryStates = [
   { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true },
-  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true }
+  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true },
+  { code: 'OH', name: 'Ohio', bookDigits: 7, barcodeRule: 'OH', firstTicketNumber: OHIO_FIRST_TICKET_NUMBER, isActive: true }
 ];
 
 const STATE_PREVIEW_DEFAULT_SAMPLES = Object.freeze({
   GA: '16480183788000',
-  SC: '1705-002921-5-069'
+  SC: '1705-002921-5-069',
+  OH: '1108-0157745-029-0'
 });
 
 const STATE_PREVIEW_SPEC = Object.freeze({
@@ -131,6 +134,7 @@ function populatePreviewStateOptions() {
   for (const base of [
     { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA' },
     { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC' },
+    { code: 'OH', name: 'Ohio', bookDigits: 7, barcodeRule: 'OH' },
     ...cachedLotteryStates
   ]) {
     const code = String(base?.code || '').trim().toUpperCase();
@@ -273,10 +277,11 @@ function lotteryStateOptions(selectedCode) {
     .join('');
 }
 
-async function refreshActiveLotteryStatesSelect(selectEl, selectedCode = '', placeholder = 'Select state…') {
+async function refreshActiveLotteryStatesSelect(selectEl, selectedCode = '', placeholder = 'Select state…', { admin = false } = {}) {
   if (!selectEl) return [];
   const renderOpts = (statesList) => {
-    const active = (Array.isArray(statesList) ? statesList : []).filter(st => st && st.isActive !== false && st.code);
+    // Ohio stores are opened by the admin only: the public form never lists Ohio
+    const active = (Array.isArray(statesList) ? statesList : []).filter(st => st && st.isActive !== false && st.code && (admin || (st.code !== 'OH' && st.barcodeRule !== 'OH')));
     const normSel = String(selectedCode || '').trim().toUpperCase();
     selectEl.innerHTML = `<option value="">${escAdminHtml(placeholder)}</option>` + active
       .map(st => `<option value="${escAdminHtml(st.code)}" ${st.code === normSel ? 'selected' : ''}>${escAdminHtml(st.name)} (${escAdminHtml(st.code)}) · ${Number(st.bookDigits) === 6 ? '6-digit pack' : '7-digit book'}</option>`)
@@ -285,6 +290,7 @@ async function refreshActiveLotteryStatesSelect(selectEl, selectedCode = '', pla
     return active;
   };
   let list = renderOpts(cachedLotteryStates);
+  if (admin) return renderOpts(await refreshLotteryStatesCache());
   try {
     const res = await fetch('/api/lottery-states');
     const data = await res.json().catch(() => null);
@@ -325,8 +331,8 @@ async function renderLotteryStatesPane() {
             <td class="col-state-code"><strong>${escAdminHtml(st.code)}</strong></td>
             <td class="col-state-name">${escAdminHtml(st.name)}</td>
             <td class="col-state-digits">${Number(st.bookDigits)} digits</td>
-            <td class="col-state-rule">${st.barcodeRule === 'SC' ? 'South Carolina style (6-digit pack + check digit)' : 'Georgia style (7-digit book)'}</td>
-            <td class="col-state-signup">${st.isActive !== false ? 'Shown' : 'Hidden'}</td>
+            <td class="col-state-rule">${st.barcodeRule === 'OH' ? 'Ohio style' : (st.barcodeRule === 'SC' ? 'South Carolina style (6-digit pack + check digit)' : 'Georgia style (7-digit book)')}</td>
+            <td class="col-state-signup">${st.isActive !== false && st.barcodeRule !== 'OH' ? 'Shown' : 'Hidden'}</td>
             <td class="col-state-actions"><button type="button" class="btn-action-sm btn-info" data-edit-state="${escAdminHtml(st.code)}">Edit</button></td>
           </tr>`).join('')}
         </tbody>
@@ -782,6 +788,11 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
     if (posChooserModal?.open && typeof posChooserModal.close === 'function') posChooserModal.close();
     else posChooserModal?.removeAttribute('open');
     switchAdminToStorePos('store_admin_test_sc');
+  });
+  document.getElementById('btnChooseTestStoreOh')?.addEventListener('click', () => {
+    if (posChooserModal?.open && typeof posChooserModal.close === 'function') posChooserModal.close();
+    else posChooserModal?.removeAttribute('open');
+    switchAdminToStorePos('store_admin_test_oh');
   });
 
   // Return to Store POS button from Ticket Request page
@@ -1634,7 +1645,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       const pendingApps = st.applications.filter(a => a.status === 'PENDING').length;
       const pendingReqs = st.ticketRequests.filter(r => r.status === 'PENDING').length;
       const pendingFeedback = (st.feedback || []).filter(f => f.status === 'PENDING').length;
-      const clientStoresCount = (st.stores || []).filter(s => !s?.isTestStore && s?.storeId !== 'store_admin_test_ga' && s?.storeId !== 'store_admin_test_sc').length;
+      const clientStoresCount = (st.stores || []).filter(s => !s?.isTestStore && s?.storeId !== 'store_admin_test_ga' && s?.storeId !== 'store_admin_test_sc' && s?.storeId !== 'store_admin_test_oh').length;
 
       const bApps = document.getElementById('adminCountPendingAppsBadge');
       if (bApps) bApps.textContent = String(pendingApps);
@@ -2080,7 +2091,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       if (retValidChk) retValidChk.checked = app.retailerAuthStatus === 'VALID';
       const stateSel = document.getElementById('adminAppStateSelect');
       const initialAppState = app.lotteryState || parseStrictJurisdictionCode(app.lotteryJurisdiction) || '';
-      void refreshActiveLotteryStatesSelect(stateSel, initialAppState, 'Select state (required)…');
+      void refreshActiveLotteryStatesSelect(stateSel, initialAppState, 'Select state (required)…', { admin: true });
 
       const files = Array.isArray(app.licenseFiles) ? app.licenseFiles : [];
       const switcher = document.getElementById('adminAppLicenseSwitcher');
@@ -2353,7 +2364,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       const tbody = document.getElementById('adminStoresTableBody');
       if (!tbody) return;
 
-      const isTestStore = (s) => Boolean(s?.isTestStore || s?.storeId === 'store_admin_test_ga' || s?.storeId === 'store_admin_test_sc');
+      const isTestStore = (s) => Boolean(s?.isTestStore || s?.storeId === 'store_admin_test_ga' || s?.storeId === 'store_admin_test_sc' || s?.storeId === 'store_admin_test_oh');
       const orderedStores = [...(st.stores || [])].sort((a, b) => Number(isTestStore(b)) - Number(isTestStore(a)));
 
       tbody.innerHTML = orderedStores.map(s => {
@@ -2372,10 +2383,10 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
         const jurInfo = getStrictStoreJurisdictionInfo(s);
         const stateCode = s.lotteryState || (jurInfo.ok ? jurInfo.jurisdiction : '');
         const jurCellHtml = jurInfo.ok
-          ? `<span class="badge-status ${jurInfo.jurisdiction === 'SC' ? 'info' : 'active'}" title="Lottery Jurisdiction: ${jurInfo.jurisdiction === 'SC' ? 'South Carolina (SC)' : 'Georgia (GA)'}">${escapeHtml(jurInfo.jurisdiction)}</span>
-             <div style="font-size:0.72rem; color:#94a3b8; margin-top:3px;">${jurInfo.jurisdiction === 'SC' ? 'South Carolina · 6d pack' : 'Georgia · 7d book'}${stateCode && stateCode !== jurInfo.jurisdiction ? ` (${escapeHtml(stateCode)})` : ''}</div>`
+          ? `<span class="badge-status ${jurInfo.jurisdiction === 'SC' ? 'info' : 'active'}" title="Lottery Jurisdiction: ${jurInfo.jurisdiction === 'OH' ? 'Ohio (OH)' : (jurInfo.jurisdiction === 'SC' ? 'South Carolina (SC)' : 'Georgia (GA)')}">${escapeHtml(jurInfo.jurisdiction)}</span>
+             <div style="font-size:0.72rem; color:#94a3b8; margin-top:3px;">${jurInfo.jurisdiction === 'OH' ? 'Ohio · 7d book' : (jurInfo.jurisdiction === 'SC' ? 'South Carolina · 6d pack' : 'Georgia · 7d book')}${stateCode && stateCode !== jurInfo.jurisdiction ? ` (${escapeHtml(stateCode)})` : ''}</div>`
           : `<span class="badge-status pending">Unconfigured</span>
-             <div style="font-size:0.72rem; color:#94a3b8; margin-top:3px;">Set GA or SC</div>`;
+             <div style="font-size:0.72rem; color:#94a3b8; margin-top:3px;">Set GA, SC or OH</div>`;
 
         const planLabel = testFlag ? 'Admin Sandbox' : (s.subscription ? `${s.subscription.planName} ($${s.subscription.amountPaid || 0})` : 'Standard');
         const docsLabel = s.licenseFilesCount ? `${s.licenseFilesCount} file(s)` : '';

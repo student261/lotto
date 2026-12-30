@@ -10,6 +10,7 @@ import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import * as inventoryService from './inventoryService.js';
 import { normalizeLotteryJurisdiction, resolveJurisdictionUpdate, parseStrictJurisdictionCode, resolveStrictStoreJurisdiction, DEFAULT_FIRST_TICKET_NUMBER } from './src/scel.js';
+import { OHIO_FIRST_TICKET_NUMBER, isOhioBackward } from './src/ohio.js';
 import { deduplicateSoldOutRecords, isSameSoldOutPackForBoxReport } from './src/lotteryEngine.js';
 import {
   computeReportBoxSoldCount,
@@ -27,7 +28,7 @@ import {
   findShiftIntegrityViolations,
   dropRemovedShifts
 } from './src/data.js';
-import { getCorrectionsForDate } from './src/dayReportData.js';
+import { getCorrectionsForShift, getScreenDayReportData, isSameBusinessDay } from './src/dayReportData.js';
 import { sendMail, isMailConfigured, getMailConfigStatus, normalizeRecipients, MAX_REPORT_RECIPIENTS } from './src/server/mailer.js';
 import { runNightlyIntegrityCheck, startNightlyIntegrityScheduler } from './src/server/integrityCheck.js';
 
@@ -88,16 +89,32 @@ const parseIntSafe = (val, defaultVal = 0) => {
   return isNaN(n) ? defaultVal : n;
 };
 
-// Format a timestamp/ISO string into the store host's local YYYY-MM-DD business date
+// Store time: Georgia, South Carolina and Ohio are all US Eastern. Reports and emails use this clock,
+// whatever the clock of the server computer is.
+const STORE_TIME_ZONE = 'America/New_York';
+const SERVER_TIME_ZONE = process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
+const STORE_DATE_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: STORE_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+// Runs the shared (browser) report code on the store's clock. fn must be synchronous: the server's own zone is put back at once.
+const withStoreTime = (fn) => {
+  process.env.TZ = STORE_TIME_ZONE;
+  try {
+    return fn();
+  } finally {
+    process.env.TZ = SERVER_TIME_ZONE;
+  }
+};
+
+// Format a timestamp/ISO string into the store's local YYYY-MM-DD business date
 // (avoids UTC midnight rollover pushing late-evening sales to the next calendar day).
 const formatLocalBusinessDate = (val = null) => {
   if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return val.trim();
   const d = val ? new Date(val) : new Date();
-  if (isNaN(d.getTime())) {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (isNaN(d.getTime())) return STORE_DATE_FORMAT.format(new Date());
+  // A plain day without a time ("12/30/2026") is already the store's day
+  if (typeof val === 'string' && !val.includes(':')) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return STORE_DATE_FORMAT.format(d);
 };
 
 const buildShiftReportPersistencePayload = (h = {}, targetStoreId = 'store_amigo', fallbackStoreJur = null) => {
@@ -511,6 +528,25 @@ const ADMIN_TEST_STORES = [
     softwareAccessStatus: 'ACTIVE',
     lotteryJurisdiction: 'SC',
     lotteryState: 'SC',
+    isTestStore: true
+  },
+  {
+    storeId: 'store_admin_test_oh',
+    storeName: 'Admin Test Store (OH)',
+    ownerUsername: 'admin',
+    retailerNumber: 'OH-TEST',
+    address: '',
+    phone: '',
+    reportEmail: '',
+    totalBoxes: 65,
+    authorizationStatus: 'APPROVED',
+    operationalStatus: 'ACTIVE',
+    subscriptionStatus: 'ACTIVE',
+    documentStatus: 'APPROVED',
+    retailerAuthStatus: 'VALID',
+    softwareAccessStatus: 'ACTIVE',
+    lotteryJurisdiction: 'OH',
+    lotteryState: 'OH',
     isTestStore: true
   }
 ];
@@ -1109,6 +1145,11 @@ async function migrateCleanData(db) {
     } catch (cleanErr) {
       console.warn('Notice cleaning expired revoked admin tokens on startup:', cleanErr.message);
     }
+    // Logins that were logged out before this restart
+    try {
+      const [revokedRows] = await db.query('SELECT jti FROM revoked_admin_tokens');
+      for (const row of (Array.isArray(revokedRows) ? revokedRows : [])) if (row?.jti) revokedAdminTokens.add(row.jti);
+    } catch (_) { }
 
     // Separated store subscription, document, retailer authorization, software access, suspension & token_version columns
     const storeMigrations = [
@@ -1301,7 +1342,8 @@ async function migrateCleanData(db) {
            ('store_downtown', 'DOWNTOWN QUICK MART', 'downtown_owner', 'GA-94103', '104 N COMMERCIAL BLVD, WARNER ROBINS, GA, 31088', '(478) 953-8821', 60, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'GA', 'GA'),
            ('store_anish', 'ANISH STORE', 'anish', 'SC-88510', 'South Carolina, USA', '(478) 555-0188', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'SC', 'SC'),
            ('store_admin_test_ga', 'Admin Test Store (GA)', 'admin', 'GA-TEST', '', '', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'GA', 'GA'),
-           ('store_admin_test_sc', 'Admin Test Store (SC)', 'admin', 'SC-TEST', '', '', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'SC', 'SC')`
+           ('store_admin_test_sc', 'Admin Test Store (SC)', 'admin', 'SC-TEST', '', '', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'SC', 'SC'),
+           ('store_admin_test_oh', 'Admin Test Store (OH)', 'admin', 'OH-TEST', '', '', 65, 'APPROVED', 'ACTIVE', 'ACTIVE', 'APPROVED', 'VALID', 'ACTIVE', 'OH', 'OH')`
       );
       for (const ts of ADMIN_TEST_STORES) {
         await db.query(
@@ -1595,8 +1637,8 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
       }
     }
 
-    await conn.commit();
-    void enqueueSavedDayReportEmail({
+    // Queued together with the report, so a server stop right after the save never loses the email
+    await queueWithReport(() => enqueueSavedDayReportEmail({
       storeId: targetStoreId,
       storeName: d.storeName || dayStoreRecord?.storeName || targetStoreId,
       reportId: clientReportId || String(reportId),
@@ -1605,8 +1647,11 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
       boxes: Array.isArray(d.boxes) ? d.boxes : [],
       totalLotterySales: scratchSales,
       expectedCash: parseNum(d.expectedCash, net),
-      overShort: parseNum(d.drawerOverShort, 0)
-    }).catch(e => console.warn('Day report email enqueue warning:', e.message));
+      overShort: parseNum(d.drawerOverShort, 0),
+      db: conn
+    }), 'Day report');
+    await conn.commit();
+    kickEmailOutboxWorker();
     res.json({ success: true, persistedToDb: true, insertId: reportId, emailConfigured: isMailConfigured(), message: 'Daily report saved with date and active boxes!' });
   } catch (err) {
     if (conn) {
@@ -1614,7 +1659,7 @@ app.post('/api/save-day-report', requireStoreActive, async (req, res) => {
     }
     if (err?.code === 'ER_DUP_ENTRY' && (d.clientReportId || d.id)) {
       try {
-        const dupStore = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : (d.storeId || req.authorizedStoreId || 'store_amigo');
+        const dupStore = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : (d.storeId || req.authorizedStoreId);
         const cid = String(d.clientReportId || d.id).trim().slice(0, 120);
         const [ex] = await pool.query('SELECT id FROM daily_reports WHERE store_id = ? AND client_report_id = ? LIMIT 1', [dupStore, cid]);
         if (ex && ex.length > 0) {
@@ -1641,7 +1686,7 @@ app.get('/api/day-reports', requireStoreActive, async (req, res) => {
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.authorizedStoreId);
     const [rows] = await pool.query('SELECT * FROM daily_reports WHERE store_id = ? ORDER BY id DESC LIMIT 100', [scopedStoreId]);
     res.json({ success: true, reports: rows });
   } catch (err) {
@@ -1655,7 +1700,7 @@ app.get('/api/day-report/:id/boxes', requireStoreActive, async (req, res) => {
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.authorizedStoreId);
     const [rows] = await pool.query(
       'SELECT b.* FROM day_box_sales b INNER JOIN daily_reports r ON b.report_id = r.id WHERE b.report_id = ? AND r.store_id = ? ORDER BY COALESCE(b.box_number, 999999)',
       [req.params.id, scopedStoreId]
@@ -1843,7 +1888,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
 
     // Insert Itemized Shift Box Sales (NO EMPTY BOXES, includes sold-out/replaced rolls & Not in box full-book sales once)
     const shiftStateConfig = getStoreLotteryFormat(getAdminState(), shiftStoreRecord);
-    const shiftCorrs = getCorrectionsForDate({ dayReportCorrections: Array.isArray(h.dayReportCorrections) ? h.dayReportCorrections : [] }, shiftDate);
+    const shiftCorrs = withStoreTime(() => getCorrectionsForShift({ dayReportCorrections: Array.isArray(h.dayReportCorrections) ? h.dayReportCorrections : [], shiftHistory: [h] }, h));
     const findCorrForShiftItem = (boxNum, packNum, isFbs = false) => shiftCorrs.find(c => {
       const cFbs = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
       if (isFbs || cFbs) return isFbs && cFbs && (!packNum || !c.packNumber || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber));
@@ -1919,8 +1964,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       }
     }
 
-    await conn.commit();
-    void enqueueSavedShiftReportEmail({
+    await queueWithReport(() => enqueueSavedShiftReportEmail({
       storeId: targetStoreId,
       storeName: h.storeName || shiftStoreRecord?.storeName || targetStoreId,
       reportId: rawClientId || String(shiftId),
@@ -1932,8 +1976,11 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       rows: shiftBoxRowsForEmail,
       totalLotterySales: lottoSales,
       expectedCash,
-      overShort
-    }).catch(e => console.warn('Shift report email enqueue warning:', e.message));
+      overShort,
+      db: conn
+    }), 'Shift report');
+    await conn.commit();
+    kickEmailOutboxWorker();
     res.json({ success: true, persistedToDb: true, insertId: shiftId, expectedCash, shiftDate, emailConfigured: isMailConfigured(), message: 'Shift report saved with date and active boxes!' });
   } catch (err) {
     if (conn) {
@@ -1966,7 +2013,7 @@ app.get('/api/shift-reports', requireStoreActive, async (req, res) => {
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.authorizedStoreId);
     const [rows] = await pool.query('SELECT * FROM shift_reports WHERE store_id = ? ORDER BY shift_number DESC LIMIT 100', [scopedStoreId]);
     res.json({ success: true, shifts: rows });
   } catch (err) {
@@ -1980,7 +2027,7 @@ app.get('/api/shift-report/:id/boxes', requireStoreActive, async (req, res) => {
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.authorizedStoreId);
     const [rows] = await pool.query(
       'SELECT b.* FROM shift_box_sales b INNER JOIN shift_reports r ON b.shift_id = r.id WHERE b.shift_id = ? AND r.store_id = ? ORDER BY COALESCE(b.box_number, 999999)',
       [req.params.id, scopedStoreId]
@@ -2027,6 +2074,12 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
     const posState = await loadExistingPosState(storeId, getPosStateFilePath(storeId));
     const st = getAdminState();
     const storeRec = (st.stores || []).find(s => s.storeId === storeId);
+    // Only the store's own recipients: any other address is dropped and the store's own list is used
+    if (explicitRecipients) {
+      const own = resolveReportRecipients(storeId, posState, storeRec, { includeDisabledAutoSend: true });
+      explicitRecipients = explicitRecipients.filter(e => own.includes(e));
+      if (explicitRecipients.length === 0) explicitRecipients = null;
+    }
     const storeName = storeRec?.storeName || posState?.storeName || storeId;
     const recipients = isTestStoreRecord(storeRec, storeId)
       ? resolveReportRecipients(storeId, posState, storeRec)
@@ -2045,13 +2098,17 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
     const hideCopyInSendResp = !req.adminSession && Boolean(rawCopyEmailSend) && !storeOwnEmailsSend.includes(rawCopyEmailSend) && !explicitRecipients?.includes(rawCopyEmailSend);
     const visibleSendRecipients = hideCopyInSendResp ? recipients.filter(r => r !== rawCopyEmailSend) : recipients;
 
+    const dDate = resolveReportEmailDay(posState, reportDate);
     const reportId = String(rawReportId || (reportType === 'DAY'
-      ? `day_${storeId}_${formatLocalBusinessDate(reportDate)}`
+      ? `day_${storeId}_${dDate}`
       : `shift_${storeId}_${parseIntSafe(shiftNumber || posState?.shiftNumber, 1)}_${posState?.shiftEndedAt || formatLocalBusinessDate(reportDate)}`)).trim().slice(0, 120);
 
     let msg;
     if (reportType === 'SHIFT') {
-      const built = buildShiftEmailDataFromPosState(storeId, posState, storeRec, { shiftNumber, reportDate });
+      const savedShift = findSavedShiftForEmail(posState, rawReportId, shiftNumber);
+      const built = savedShift
+        ? buildShiftEmailDataFromPosState(storeId, savedShift, storeRec, { correctionState: posState })
+        : buildShiftEmailDataFromPosState(storeId, posState, storeRec, { shiftNumber, reportDate: posState?.shiftStatus === 'SHIFT_ENDED' && posState?.shiftEndedAt ? null : reportDate });
       msg = buildReportEmailMessage({
         storeName,
         reportType: 'SHIFT',
@@ -2068,7 +2125,6 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
         correctionReason: reason || ''
       });
     } else {
-      const dDate = formatLocalBusinessDate(reportDate);
       const built = buildDayEmailDataFromPosState(storeId, posState, storeRec, dDate);
       msg = buildReportEmailMessage({
         storeName,
@@ -2832,9 +2888,12 @@ function mergePreservedPosState(existingObj, incomingObj) {
     }
     incomingObj.customGames = curGames;
   }
-  if ((!Array.isArray(incomingObj.settingsReportEmails) || incomingObj.settingsReportEmails.length === 0) &&
-    Array.isArray(existingObj.settingsReportEmails) && existingObj.settingsReportEmails.length > 0) {
-    incomingObj.settingsReportEmails = [...existingObj.settingsReportEmails];
+  if ((!Array.isArray(incomingObj.settingsReportEmails) || incomingObj.settingsReportEmails.length === 0) && !incomingObj.settingsReportEmailsCleared) {
+    if (Array.isArray(existingObj.settingsReportEmails) && existingObj.settingsReportEmails.length > 0) {
+      incomingObj.settingsReportEmails = [...existingObj.settingsReportEmails];
+    } else if (existingObj.settingsReportEmailsCleared) {
+      incomingObj.settingsReportEmailsCleared = true; // the owner removed the last report email
+    }
   }
   if ((incomingObj.settingsReportEmailAutoSend === undefined || incomingObj.settingsReportEmailAutoSend === null || typeof incomingObj.settingsReportEmailAutoSend !== 'object' || Array.isArray(incomingObj.settingsReportEmailAutoSend)) &&
     existingObj.settingsReportEmailAutoSend && typeof existingObj.settingsReportEmailAutoSend === 'object' && !Array.isArray(existingObj.settingsReportEmailAutoSend)) {
@@ -2949,8 +3008,12 @@ function mergePreservedPosState(existingObj, incomingObj) {
   if (!isNewShiftWindow && !hasResetShiftSalesMut && Array.isArray(existingObj.soldOutThisShift) && existingObj.soldOutThisShift.length > 0) {
     const soKey = (so) => so ? `${so.isFullBookSale ? 'FBS' : Number(so.boxNumber || 0)}|${String(so.basePackNumber || so.packNumber || '').replace(/\D/g, '')}|${Boolean(so.isReturned)}|${Number(so.startTicket ?? 0)}|${Number(so.closeTicket ?? so.currentTicket ?? 0)}` : '';
     const seenSo = new Set(incSoldOut.map(soKey).filter(Boolean));
+    // Marked Sold Out by mistake and put back in its box later in this shift: the old Sold Out record is gone for good
+    const isPutBackSince = (so) => incSlots.some(s => s && s.recoveredFromSoldOut && s.status === 'ACTIVE' && packMatch(so, s) &&
+      new Date(s.activatedAtIso || 0) > new Date(so.soldOutAtIso || NaN));
     for (const exSo of existingObj.soldOutThisShift) {
       if (!exSo || !exSo.packNumber) continue;
+      if (isPutBackSince(exSo)) continue;
       if (!isEntryInShiftWindow(exSo, incomingObj, null, { allowLegacyUnstamped: true })) continue;
       if (priorClosed.findClosedForever(exSo)) continue;
       const k = soKey(exSo);
@@ -2979,7 +3042,8 @@ function mergePreservedPosState(existingObj, incomingObj) {
         else nextSlots.push(exSlot);
         pushAudit('SERVER_PRESERVED_MISSING_BOX', exSlot, `Preserved Box #${bNum} pack ${exSlot.packNumber} missing from incoming sync.`);
       } else {
-        const hadSales = exSlot.status === 'SOLD_OUT' || exSlot.isSoldOut || Number(exSlot.ticketsSold || 0) > 0 || Number(exSlot.currentTicket || 0) > Number(exSlot.startTicket || 0);
+        const hadSales = exSlot.status === 'SOLD_OUT' || exSlot.isSoldOut || Number(exSlot.ticketsSold || 0) > 0 || Number(exSlot.currentTicket || 0) > Number(exSlot.startTicket || 0)
+          || (isOhioBackward(exSlot, { jurisdiction: jur }) && Number(exSlot.currentTicket || 0) < Number(exSlot.startTicket || 0));
         if (hadSales && !isPresentInList(exSlot, incSoldOut)) {
           incSoldOut.push({ ...exSlot, closeTicket: exSlot.closeTicket ?? exSlot.currentTicket ?? 0 });
         } else if (!hadSales && !isPresentInList(exSlot, incInStock)) {
@@ -3064,7 +3128,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
     // Allow closing/ending an already-open shift even if Retailer Auth changed to PENDING mid-shift; block non-close sales syncs
     const isShiftCloseSync = stateObj.shiftStatus === 'SHIFT_ENDED' || stateObj.shiftStatus === 'SCANNING_END_SHIFT';
     const hasSyncedLotterySales =
-      (Array.isArray(stateObj.slots) && stateObj.slots.some(s => s && ((Number(s.ticketsSold) || 0) > 0 || ((Number(s.currentTicket) || 0) > (Number(s.startTicket) || 0))))) ||
+      (Array.isArray(stateObj.slots) && stateObj.slots.some(s => s && ((Number(s.ticketsSold) || 0) > 0 || ((Number(s.currentTicket) || 0) > (Number(s.startTicket) || 0)) || (isOhioBackward(s, stateObj) && (Number(s.currentTicket) || 0) < (Number(s.startTicket) || 0))))) ||
       (Array.isArray(stateObj.soldBarcodes) && stateObj.soldBarcodes.length > 0) ||
       (Array.isArray(stateObj.soldOutThisShift) && stateObj.soldOutThisShift.some(x => (Number(x?.ticketsSold) || 0) > 0)) ||
       (Array.isArray(stateObj.shiftHistory) && stateObj.shiftHistory.some(sh => (Number(sh?.totalTicketsSold) || 0) > 0 || (Number(sh?.totalSalesRevenue) || 0) > 0)) ||
@@ -3274,7 +3338,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
                ON DUPLICATE KEY UPDATE state_data = VALUES(state_data), updated_at = CURRENT_TIMESTAMP`,
               [storeId, stateJson]
             );
-            if (storeId === 'store_amigo' || !storeId) {
+            if (storeId === 'store_amigo') {
               await dbExec.query(
                 `INSERT INTO pos_state (id, state_data) VALUES (1, ?)
                  ON DUPLICATE KEY UPDATE state_data = VALUES(state_data)`,
@@ -3363,7 +3427,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
           const newCorrs = (Array.isArray(stateObj.dayReportCorrections) ? stateObj.dayReportCorrections : []).filter(c => c && c.id && !existingCorrIds.has(c.id));
           if (newCorrs.length > 0) {
             const latestCorr = newCorrs[newCorrs.length - 1];
-            const cDate = formatLocalBusinessDate(latestCorr.targetDate || latestCorr.dateKey || stateObj.shiftEndedAt || null);
+            const cDate = formatLocalBusinessDate(latestCorr.targetDate || latestCorr.dateKey || latestCorr.date || stateObj.shiftEndedAt || null);
             const built = buildDayEmailDataFromPosState(storeId, stateObj, storeRecForMail, cDate);
             const msg = buildReportEmailMessage({
               storeName: storeRecForMail?.storeName || stateObj.storeName || storeId,
@@ -3418,7 +3482,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
 // 9. Load POS State from MySQL or fallback JSON store (Isolated per storeId)
 app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
   try {
-    const requestedStoreId = req.query.storeId || 'store_amigo';
+    const requestedStoreId = req.query.storeId || req.authorizedStoreId;
     const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
     const targetFile = getPosStateFilePath(storeId);
 
@@ -3512,7 +3576,7 @@ app.post('/api/clear-pos-state', requireStoreActive, async (req, res) => {
 // 9a-1. Capture an explicit pre-action POS backup snapshot (Delete Book, Reset Sales, Discontinued/Damaged)
 app.post('/api/pos-backups/snapshot', requireStoreActive, async (req, res) => {
   try {
-    const requestedStoreId = req.query.storeId || req.body?.storeId || 'store_amigo';
+    const requestedStoreId = req.query.storeId || req.body?.storeId || req.authorizedStoreId;
     const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
     const reason = String(req.body?.reason || 'manual_snapshot').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'manual_snapshot';
     const targetFile = getPosStateFilePath(storeId);
@@ -3531,7 +3595,7 @@ app.post('/api/pos-backups/snapshot', requireStoreActive, async (req, res) => {
 // 9a-2. List Available POS Backup Snapshots (MySQL + Disk, isolated per storeId)
 app.get('/api/pos-backups', requireStoreActive, async (req, res) => {
   try {
-    const requestedStoreId = req.query.storeId || 'store_amigo';
+    const requestedStoreId = req.query.storeId || req.authorizedStoreId;
     const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
     const byId = new Map();
     if (isDbConnected && pool) {
@@ -3561,7 +3625,7 @@ app.get('/api/pos-backups', requireStoreActive, async (req, res) => {
     }
     const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
     if (fs.existsSync(backupDir)) {
-      const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const cleanId = String(storeId).replace(/[^a-zA-Z0-9_-]/g, '_');
       for (const fname of fs.readdirSync(backupDir)) {
         if (!fname.startsWith(`pos_state_${cleanId}_`) || !fname.endsWith('.json')) continue;
         try {
@@ -3596,7 +3660,7 @@ app.get('/api/pos-backups', requireStoreActive, async (req, res) => {
 app.post('/api/restore-pos-backup', requireStoreActive, async (req, res) => {
   try {
     const { backupId, storeId: bodyStoreId } = req.body || {};
-    const requestedStoreId = req.query.storeId || bodyStoreId || 'store_amigo';
+    const requestedStoreId = req.query.storeId || bodyStoreId || req.authorizedStoreId;
     const storeId = (req.storeSession && !req.adminSession) ? req.storeSession.storeId : requestedStoreId;
     if (!backupId) return res.status(400).json({ success: false, message: 'backupId is required.' });
 
@@ -3613,7 +3677,7 @@ app.post('/api/restore-pos-backup', requireStoreActive, async (req, res) => {
     if (!restoredState) {
       const backupDir = path.join(DATA_DIR, 'pre_clear_backups');
       if (fs.existsSync(backupDir)) {
-        const cleanId = String(storeId || 'store_amigo').replace(/[^a-zA-Z0-9_-]/g, '_');
+        const cleanId = String(storeId).replace(/[^a-zA-Z0-9_-]/g, '_');
         for (const fname of fs.readdirSync(backupDir)) {
           if (!fname.startsWith(`pos_state_${cleanId}_`) || !fname.endsWith('.json')) continue;
           try {
@@ -3711,7 +3775,7 @@ app.post('/api/sync-users', requireStoreActive, async (req, res) => {
   try {
     const storeId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.body?.storeId || req.headers['x-store-id'] || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.body?.storeId || req.headers['x-store-id'] || req.authorizedStoreId);
     const rawBody = req.body;
     const rawUsers = Array.isArray(rawBody) ? rawBody : (Array.isArray(rawBody?.users) ? rawBody.users : null);
     if (!rawUsers) {
@@ -3771,7 +3835,7 @@ app.get('/api/load-users', requireStoreActive, async (req, res) => {
   try {
     const storeId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.headers['x-store-id'] || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.headers['x-store-id'] || req.authorizedStoreId);
     const storeUsersFile = getStoreUsersFilePath(storeId);
     if (isDbConnected && pool) {
       try {
@@ -3812,7 +3876,7 @@ app.get('/api/load-users', requireStoreActive, async (req, res) => {
 app.get('/api/active-dispensers', requireStoreActive, async (req, res) => {
   const scopedStoreId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   if (scopedStoreId !== 'store_amigo') {
     try {
       const storeFile = getPosStateFilePath(scopedStoreId);
@@ -3838,7 +3902,7 @@ app.get('/api/inventory', requireStoreActive, async (req, res) => {
   try {
     const scopedStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.authorizedStoreId);
     const [rows] = await pool.query('SELECT * FROM store_inventory WHERE store_id = ? ORDER BY location, id DESC', [scopedStoreId]);
     res.json({ success: true, inventory: rows });
   } catch (err) {
@@ -3855,7 +3919,7 @@ app.post('/api/log-scan', requireStoreActive, async (req, res) => {
     const timeStr = now.toLocaleTimeString('en-US');
     const storeId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (s.storeId || req.headers['x-store-id'] || 'store_amigo');
+      : (s.storeId || req.headers['x-store-id'] || req.authorizedStoreId);
     const cleanPack = (s.packNumber && s.packNumber !== '---') ? String(s.packNumber).trim() : null;
 
     if (!s.action || s.action === 'SOLD') {
@@ -3934,7 +3998,7 @@ app.post('/api/log-scan', requireStoreActive, async (req, res) => {
             s.gameName || 'Scratch Off', s.packNumber || '---',
             parseIntSafe(s.ticketNumber, 0), parseNum(s.price, 0),
             s.cashier || 'master', parseIntSafe(s.shiftNumber, 1),
-            storeId || 'store_amigo'
+            storeId
           ]
         );
         scanDbOk = true;
@@ -4168,6 +4232,22 @@ function verifyJWT(token) {
 const activeAdminSessions = new Map();
 const revokedAdminTokens = new Set();
 
+// Logged-out logins are also kept in the admin state file, so a restart does not forget them
+function rememberRevokedToken(st, token) {
+  const payload = verifyJWT(token);
+  if (!payload?.jti) return false;
+  const now = Math.floor(Date.now() / 1000);
+  st.revokedTokens = (Array.isArray(st.revokedTokens) ? st.revokedTokens : []).filter(r => r && r.exp > now && r.jti !== payload.jti).slice(-1999);
+  st.revokedTokens.push({ jti: payload.jti, exp: payload.exp || now + 86400 });
+  return true;
+}
+
+function isRevokedBeforeRestart(jti) {
+  if (!jti) return false;
+  if (revokedAdminTokens.has(jti)) return true;
+  return (getAdminState().revokedTokens || []).some(r => r && r.jti === jti);
+}
+
 async function isTokenRevokedAsync(token, dbOverride = null) {
   if (!token || typeof token !== 'string') return true;
   const cleanToken = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
@@ -4276,7 +4356,7 @@ async function getActiveAdminSessionAsync(token, dbOverride = null) {
   if (cleanToken.split('.').length === 3) {
     const jwtPayload = verifyJWT(cleanToken);
     // Admin requirement: require valid session identifier (jti)
-    if (!jwtPayload || !jwtPayload.jti) {
+    if (!jwtPayload || !jwtPayload.jti || isRevokedBeforeRestart(jwtPayload.jti)) {
       return null;
     }
     if (jwtPayload && (jwtPayload.isAdmin || jwtPayload.role === 'SUPER_ADMIN' || jwtPayload.mode === 'ADMIN')) {
@@ -4330,7 +4410,7 @@ function getActiveAdminSession(token) {
 
   // 1. Verify via cryptographic JWT verification
   if (cleanToken.split('.').length === 3) {
-    if (!payload || !payload.jti) return null;
+    if (!payload || !payload.jti || isRevokedBeforeRestart(payload.jti)) return null;
     if (payload && (payload.isAdmin || payload.role === 'SUPER_ADMIN' || payload.mode === 'ADMIN')) {
       const session = {
         token: cleanToken,
@@ -4582,7 +4662,7 @@ async function refreshStoreFromMySQL(storeId) {
 async function checkStoreRetailerAuthForSales(req, explicitStoreId = null) {
   const storeId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (explicitStoreId || req.authorizedStoreId || 'store_amigo');
+    : (explicitStoreId || req.authorizedStoreId);
   let storeRec = await refreshStoreFromMySQL(storeId);
   if (!storeRec) {
     const st = getAdminState();
@@ -4766,7 +4846,7 @@ function getActiveStoreSession(token) {
   if (cleanToken.split('.').length === 3) {
     const jwtPayload = verifyJWT(cleanToken);
     if (jwtPayload && jwtPayload.storeId) {
-      if (revokedStoreTokens.has(cleanToken)) return null;
+      if (revokedStoreTokens.has(cleanToken) || isRevokedBeforeRestart(jwtPayload.jti)) return null;
       const session = {
         token: cleanToken,
         userId: jwtPayload.userId || jwtPayload.sub,
@@ -5078,6 +5158,30 @@ function saveAdminState(st, options = {}) {
 const PROVISION_KEY = process.env.ADMIN_PROVISION_KEY || 'lotto_admin_secret_key';
 
 // Security Middleware: Require Platform Administrator privileges
+// OWNER RULE 36: every store a request names (header, address, body). Two different stores in one request are refused.
+function getRequestStoreIds(req) {
+  return [
+    req.headers['x-store-id'],
+    req.params?.storeId,
+    req.query?.storeId,
+    req.body?.storeId,
+    req.body?.fromStoreId,
+    req.body?.state?.storeId
+  ].flat().map(v => String(v || '').trim()).filter(Boolean);
+}
+
+function refuseTwoStores(req, res) {
+  const [storeId, ...others] = getRequestStoreIds(req);
+  const mismatchId = others.find(id => id !== storeId);
+  if (!mismatchId) return false;
+  res.status(403).json({
+    success: false,
+    code: 'STORE_ACCESS_DENIED',
+    message: `Access Denied: Store session for "${storeId}" cannot access "${mismatchId}".`
+  });
+  return true;
+}
+
 async function requireAdminRole(req, res, next) {
   const rawToken = req.headers['x-admin-token'] || req.headers['authorization'] || '';
   const token = rawToken.startsWith('Bearer ') ? rawToken.slice(7).trim() : rawToken.trim();
@@ -5092,6 +5196,7 @@ async function requireAdminRole(req, res, next) {
   // Allow server internal provision key or strictly validated session token
   if (token === PROVISION_KEY) {
     req.adminSession = { username: 'SUPER_ADMIN', role: 'SUPER_ADMIN' };
+    if (refuseTwoStores(req, res)) return;
     return next();
   }
 
@@ -5099,6 +5204,7 @@ async function requireAdminRole(req, res, next) {
     const session = await getActiveAdminSessionAsync(token);
     if (session) {
       req.adminSession = session;
+      if (refuseTwoStores(req, res)) return;
       return next();
     }
   } catch (err) {
@@ -5134,6 +5240,7 @@ async function requireStoreActive(req, res, next) {
           message: 'Store ID is required when an admin accesses a store endpoint.'
         });
       }
+      if (refuseTwoStores(req, res)) return;
       req.adminSession = adminSess;
       req.authorizedStoreId = explicitStoreId;
       if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !checkAdminWritableStore(req, res, explicitStoreId)) {
@@ -5173,13 +5280,7 @@ async function requireStoreActive(req, res, next) {
         message: 'Access Denied: Store session is invalid or has been revoked due to store status change. Please log in again.'
       });
     }
-    const requestedIds = [
-      req.headers['x-store-id'],
-      req.body?.storeId,
-      req.body?.fromStoreId,
-      req.query?.storeId
-    ].map(v => String(v || '').trim()).filter(Boolean);
-    const mismatchId = requestedIds.find(id => session.storeId && id !== session.storeId);
+    const mismatchId = getRequestStoreIds(req).find(id => session.storeId && id !== session.storeId);
     if (mismatchId) {
       return res.status(403).json({
         success: false,
@@ -5268,18 +5369,44 @@ async function requireStoreActive(req, res, next) {
   next();
 }
 
+// After 5 wrong passwords in a row the next tries for that login wait a short time (3 seconds at most). Never a lock-out.
+const wrongPasswordTries = new Map();
+const WRONG_PASSWORD_WINDOW_MS = 15 * 60_000;
+async function waitAfterWrongPasswords(login) {
+  const entry = wrongPasswordTries.get(login);
+  if (!entry || Date.now() - entry.at > WRONG_PASSWORD_WINDOW_MS || entry.count < 5) return;
+  await new Promise(r => setTimeout(r, Math.min(3000, (entry.count - 4) * 500)));
+}
+function noteWrongPassword(login) {
+  if (wrongPasswordTries.size > 5000) wrongPasswordTries.clear();
+  const entry = wrongPasswordTries.get(login);
+  const recent = entry && Date.now() - entry.at <= WRONG_PASSWORD_WINDOW_MS;
+  wrongPasswordTries.set(login, { count: (recent ? entry.count : 0) + 1, at: Date.now() });
+}
+
+// The exact password, or without outer spaces (older logins were saved that way). Returns the text that matched.
+function matchPassword(password, storedHash) {
+  const exact = String(password ?? '');
+  const trimmed = exact.trim();
+  if (exact && verifyPassword(exact, storedHash)) return exact;
+  return trimmed && trimmed !== exact && verifyPassword(trimmed, storedHash) ? trimmed : null;
+}
+
 // 14a. Unified Login Endpoint (Strict Hash-Verified Identity Resolution)
 app.post('/api/auth/login', async (req, res) => {
   try {
     const rawIdentifier = (req.body?.identifier || req.body?.email || req.body?.username || '').trim();
-    const rawPassword = req.body?.password != null ? String(req.body.password).trim() : '';
+    const rawPassword = req.body?.password != null ? String(req.body.password) : '';
 
     if (!rawIdentifier || !rawPassword) {
       return res.status(400).json({ success: false, message: 'Please provide both ID / email address and password.' });
     }
 
     const normIdentifier = rawIdentifier.toLowerCase();
+    await waitAfterWrongPasswords(normIdentifier);
     const st = getAdminState();
+    const isTurnedOff = (a) => a.is_active !== undefined && a.is_active !== null && !Number(a.is_active);
+    const turnedOffAdmins = new Set();
 
     // 1. Retrieve ALL candidate records for this identifier (supports ID, username, storeId, or email)
     const adminCandidates = [];
@@ -5288,10 +5415,13 @@ app.post('/api/auth/login', async (req, res) => {
     if (isDbConnected && pool) {
       try {
         const [adminRows] = await pool.query(
-          'SELECT * FROM admin_users WHERE (LOWER(email) = ? OR LOWER(username) = ? OR LOWER(id) = ?) AND is_active = 1',
+          'SELECT * FROM admin_users WHERE (LOWER(email) = ? OR LOWER(username) = ? OR LOWER(id) = ?)',
           [normIdentifier, normIdentifier, normIdentifier]
         );
-        if (adminRows.length > 0) adminCandidates.push(...adminRows);
+        for (const row of adminRows) {
+          if (isTurnedOff(row)) turnedOffAdmins.add((row.username || '').toLowerCase());
+          else adminCandidates.push(row);
+        }
       } catch (_) { }
 
       try {
@@ -5310,7 +5440,7 @@ app.post('/api/auth/login', async (req, res) => {
           (a.email || '').toLowerCase().trim() === normIdentifier ||
           (a.username || '').toLowerCase().trim() === normIdentifier ||
           (a.id || '').toLowerCase().trim() === normIdentifier
-        ) && a.is_active !== false;
+        ) && !isTurnedOff(a) && !turnedOffAdmins.has((a.username || '').toLowerCase());
         if (isMatch && !adminCandidates.some(c => (c.username || '').toLowerCase() === (a.username || '').toLowerCase())) {
           adminCandidates.push(a);
         }
@@ -5332,18 +5462,19 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     // 2. Verify submitted password strictly against stored PBKDF2 hashes across matching candidates
-    let matchedAdmin = adminCandidates.find(a => verifyPassword(rawPassword, a.password_hash)) || null;
+    let matchedAdmin = adminCandidates.find(a => matchPassword(rawPassword, a.password_hash) !== null) || null;
     let isAdminMatch = Boolean(matchedAdmin);
 
     let matchedStoreUser = null;
     let isStoreMatch = false;
     for (const candidate of storeCandidates) {
       const sHash = candidate.password_hash || candidate.passwordHash;
-      if (verifyPassword(rawPassword, sHash)) {
+      const matchedPassword = matchPassword(rawPassword, sHash);
+      if (matchedPassword !== null) {
         matchedStoreUser = candidate;
         isStoreMatch = true;
         if (needsPasswordRehash(sHash)) {
-          const upgraded = hashPassword(rawPassword);
+          const upgraded = hashPassword(matchedPassword);
           candidate.password_hash = upgraded;
           candidate.passwordHash = upgraded;
           candidate.updatedAt = new Date().toISOString();
@@ -5374,17 +5505,20 @@ app.post('/api/auth/login', async (req, res) => {
 
     // Reject if neither identity matched
     if (!isAdminMatch && !isStoreMatch) {
+      noteWrongPassword(normIdentifier);
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password.'
       });
     }
 
+    wrongPasswordTries.delete(normIdentifier);
+
     // 3. Branch A: Verified Platform Administrator
     if (isAdminMatch) {
       // Upgrade legacy hash if necessary
       if (needsPasswordRehash(matchedAdmin.password_hash)) {
-        matchedAdmin.password_hash = hashPassword(rawPassword);
+        matchedAdmin.password_hash = hashPassword(matchPassword(rawPassword, matchedAdmin.password_hash));
         matchedAdmin.updated_at = new Date().toISOString();
         if (isDbConnected && pool) {
           try {
@@ -5593,7 +5727,7 @@ app.post('/api/auth/login', async (req, res) => {
       const lotteryFormat = loginJurRes.ok
         ? getStoreLotteryFormat(st, { ...(storeRec || {}), storeId: targetStoreId, lotteryJurisdiction: jurisdiction, lotteryState: storeRec?.lotteryState || loginJurRes.stateCode })
         : null;
-      const availableStates = getLotteryStates(st).filter(s => s.isActive !== false);
+      const availableStates = getLotteryStates(st).filter(s => s.isActive !== false && (jurisdiction === 'OH' || !isAdminOnlyLotteryState(s)));
 
       return res.json({
         success: true,
@@ -5746,6 +5880,17 @@ app.post('/api/auth/tour-seen', requireStoreActive, async (req, res) => {
   }
 });
 
+// Ends every login of one admin (except the one in use), also after a restart
+async function endAdminLogins(st, username, keepToken = '') {
+  const name = String(username || '').toLowerCase();
+  const tokens = new Set([...(st.adminSessions || []), ...activeAdminSessions.values()]
+    .filter(s => s && s.token && s.token !== keepToken && (s.username || '').toLowerCase() === name).map(s => s.token));
+  for (const token of tokens) {
+    rememberRevokedToken(st, token);
+    await revokeAdminTokenAsync(token).catch(err => console.warn('Admin login revoke warning:', err.message));
+  }
+}
+
 // 14b. Secure Administrator Provisioning Endpoint
 app.post('/api/admin/provision', async (req, res) => {
   try {
@@ -5790,6 +5935,7 @@ app.post('/api/admin/provision', async (req, res) => {
     }
 
     // Revoke any existing sessions for this admin
+    await endAdminLogins(st, normUser);
     if (Array.isArray(st.adminSessions)) {
       st.adminSessions = st.adminSessions.filter(s => (s.username || '').toLowerCase() !== normUser);
     }
@@ -5854,7 +6000,7 @@ app.post('/api/admin/change-password', requireAdminRole, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Administrator account not found.' });
     }
 
-    if (!verifyPassword(currentPassword, adminRec.password_hash)) {
+    if (matchPassword(currentPassword, adminRec.password_hash) === null) {
       return res.status(401).json({ success: false, message: 'Current password is incorrect.' });
     }
 
@@ -5863,6 +6009,7 @@ app.post('/api/admin/change-password', requireAdminRole, async (req, res) => {
 
     // Revoke other sessions
     const currentToken = req.headers['x-admin-token'] || req.headers['authorization']?.replace(/^Bearer\s+/i, '');
+    await endAdminLogins(st, adminRec.username, currentToken);
     if (Array.isArray(st.adminSessions)) {
       st.adminSessions = st.adminSessions.filter(s => s.token === currentToken || (s.username || '').toLowerCase() !== adminRec.username.toLowerCase());
     }
@@ -5908,6 +6055,7 @@ app.post(['/api/admin/logout', '/api/auth/logout'], async (req, res) => {
     const st = getAdminState();
 
     if (adminToken) {
+      if (rememberRevokedToken(st, adminToken)) stateChanged = true;
       await revokeAdminTokenAsync(adminToken);
       if (Array.isArray(st.adminSessions)) {
         const before = st.adminSessions.length;
@@ -5919,6 +6067,10 @@ app.post(['/api/admin/logout', '/api/auth/logout'], async (req, res) => {
     if (storeToken) {
       revokedStoreTokens.add(storeToken);
       activeStoreSessions.delete(storeToken);
+      if (rememberRevokedToken(st, storeToken)) {
+        stateChanged = true;
+        if (storeToken !== adminToken) await revokeAdminTokenAsync(storeToken).catch(err => console.warn('Store logout revoke warning:', err.message));
+      }
       if (Array.isArray(st.storeSessions)) {
         const before = st.storeSessions.length;
         st.storeSessions = st.storeSessions.filter(s => s.token !== storeToken);
@@ -6365,7 +6517,7 @@ app.post('/api/subscriptions/checkout-and-register', async (req, res) => {
     const documentsUrl = String(b.documentsUrl || b.licenseUrl || '').trim();
     const applicantNotes = String(b.notes || b.applicantNotes || '').trim();
     const paymentMethodLabel = String(b.paymentMethodLabel || 'Card •••• 4242').trim();
-    const chosenState = resolveLotteryStateInput(getAdminState(), b.lotteryState || b.state || b.lotteryJurisdiction);
+    const chosenState = resolveLotteryStateInput(getAdminState(), b.lotteryState || b.state || b.lotteryJurisdiction, { publicSignUp: true });
     if (chosenState.error) {
       return res.status(400).json({
         success: false,
@@ -6778,7 +6930,7 @@ app.post('/api/purchase/start', async (req, res) => {
     if (password.length < 8) {
       return res.status(400).json({ success: false, field: 'password', message: 'Password must be at least 8 characters.' });
     }
-    const chosenState = resolveLotteryStateInput(getAdminState(), req.body?.lotteryState);
+    const chosenState = resolveLotteryStateInput(getAdminState(), req.body?.lotteryState, { publicSignUp: true });
     if (chosenState.error) {
       return res.status(400).json({ success: false, field: 'lotteryState', message: 'Choose the state your store sells lottery in.' });
     }
@@ -6852,7 +7004,7 @@ app.post('/api/purchase/start', async (req, res) => {
     // Hold the signup server-side (hashed password only) until payment is verified
     const st = getAdminState();
     const cutoff = Date.now() - PENDING_SIGNUP_TTL_MS;
-    st.pendingSignups = (st.pendingSignups || []).filter(p => p.normalizedEmail !== normEmail && new Date(p.createdAt).getTime() > cutoff);
+    st.pendingSignups = (st.pendingSignups || []).filter(p => new Date(p.createdAt).getTime() > cutoff);
     st.pendingSignups.push({ paymentRef, storeName, email, normalizedEmail: normEmail, passwordHash: hashPassword(password), lotteryState: chosenState.entry.code, createdAt: new Date().toISOString() });
     saveAdminState(st);
 
@@ -6921,6 +7073,9 @@ async function finalizeLifetimePurchase(paymentRef) {
   const pendingIdx = (st.pendingSignups || []).findIndex(p => p.paymentRef === ref);
   if (pendingIdx < 0) return { ok: true, alreadyActivated: true };
   const pending = st.pendingSignups[pendingIdx];
+  // No default state: a store is only created with the state that was chosen (owner, 30 Dec 2026)
+  const stateEntry = getLotteryStates(st).find(s => s.code === String(pending.lotteryState || '').trim().toUpperCase());
+  if (!stateEntry) return { ok: false, status: 400, message: 'Choose the state your store sells lottery in.' };
   st.pendingSignups.splice(pendingIdx, 1);
   if (storeEmailTaken(st, pending.normalizedEmail)) {
     saveAdminState(st);
@@ -6929,8 +7084,6 @@ async function finalizeLifetimePurchase(paymentRef) {
 
   const nowIso = new Date().toISOString();
   const { storeName, email, normalizedEmail, passwordHash } = pending;
-  // Signups started before states existed have no lotteryState: they were Georgia
-  const stateEntry = resolveLotteryStateInput(st, pending.lotteryState || 'GA').entry || getLotteryStates(st)[0];
   const takenNames = new Set((st.storeUsers || []).map(u => String(u.username || '').toLowerCase()));
   const baseUser = email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'owner';
   let username = baseUser;
@@ -7118,6 +7271,10 @@ let _outboxWorkerTimer = null;
 let _outboxProcessing = false;
 let _outboxPendingKick = false;
 let _warnedOutboxTableMissing = false;
+const EMAIL_CLAIM_MS = 10 * 60_000;
+const STUCK_EMAIL_MAX_AGE_MS = 24 * 60 * 60_000;
+// Emails already sent whose "SENT" could not be saved yet: they are marked again, never sent again
+const _sentNotSaved = new Map();
 
 function toMySqlDateTime(ms) {
   return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
@@ -7149,11 +7306,21 @@ function isStoreEmailAutoSendEnabled(posState, email) {
   return true;
 }
 
-function getConfiguredStoreReportEmails(posState = null, storeRec = null) {
+function getConfiguredStoreReportEmails(posState = null, storeRec = null, sid = storeRec?.storeId || posState?.storeId) {
   const raw = [];
-  // The Settings list is authoritative once it exists, even when empty; the older fields can hold another store's address
-  if (Array.isArray(posState?.settingsReportEmails)) {
+  // The Settings list is authoritative once it has an email, or once the owner removed the last one
+  if (Array.isArray(posState?.settingsReportEmails) && (posState.settingsReportEmails.length > 0 || posState.settingsReportEmailsCleared)) {
     raw.push(...posState.settingsReportEmails);
+  } else if (Array.isArray(posState?.settingsReportEmails)) {
+    // Empty list, never cleared: the store's own old email. settings.targetEmails can hold another store's address, so it is not used
+    const own = storeRec?.reportEmail || '';
+    const isOtherStores = (email) => {
+      const mail = String(email).trim().toLowerCase();
+      return (sid !== 'store_amigo' && mail === 'amigofoodmart2300@gmail.com') ||
+        (getAdminState()?.stores || []).some(s => s && s.storeId !== sid && [s.reportEmail, s.ownerEmail].some(e => String(e || '').trim().toLowerCase() === mail));
+    };
+    const old = posState.reportEmail || own;
+    if (old && (old === own || !isOtherStores(old))) raw.push(old);
   } else if (posState?.reportEmail) {
     raw.push(posState.reportEmail);
   } else if (posState?.settings?.targetEmails) {
@@ -7173,7 +7340,7 @@ function resolveReportRecipients(storeId, posState = null, storeRec = null, opti
       ? normalizeRecipients([process.env.OWNER_REPORT_COPY_EMAIL], MAX_REPORT_RECIPIENTS).valid
       : [];
   }
-  const storeCandidates = getConfiguredStoreReportEmails(posState, sRec);
+  const storeCandidates = getConfiguredStoreReportEmails(posState, sRec, storeId);
   const filteredStore = includeDisabledAutoSend
     ? storeCandidates
     : storeCandidates.filter(email => isStoreEmailAutoSendEnabled(posState, email));
@@ -7197,7 +7364,7 @@ function formatTimeShort(ts) {
   if (!ts) return '—';
   const d = new Date(ts);
   if (isNaN(d.getTime())) return String(ts);
-  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: STORE_TIME_ZONE });
 }
 
 function buildReportEmailMessage({
@@ -7286,7 +7453,7 @@ function buildShiftEmailDataFromPosState(storeId, posState, storeRec, overrides 
   const shiftNum = parseIntSafe(overrides.shiftNumber ?? stObj.shiftNumber, 1);
   const reportDate = formatLocalBusinessDate(overrides.reportDate || stObj.shiftEndedAt || stObj.shiftStartedAt || null);
   const soldOutRows = deduplicateSoldOutRecords(stObj.soldOutThisShift || [], { includeReturns: true, customGames, jurisdiction: jur });
-  const shiftCorrs = getCorrectionsForDate({ dayReportCorrections: Array.isArray(stObj.dayReportCorrections) ? stObj.dayReportCorrections : [] }, reportDate);
+  const shiftCorrs = withStoreTime(() => getCorrectionsForShift(overrides.correctionState || stObj, { startedAt: stObj.shiftStartedAt, endedAt: stObj.shiftEndedAt }));
   const findCorr = (boxNum, packNum, isFbs = false) => shiftCorrs.find(c => {
     const cFbs = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
     if (isFbs || cFbs) return isFbs && cFbs && (!packNum || !c.packNumber || isPackNumberMatch(packNum, c.origPackNumber || c.packNumber));
@@ -7359,9 +7526,65 @@ function buildShiftEmailDataFromPosState(storeId, posState, storeRec, overrides 
   };
 }
 
+// The day a Day Report email is about. The Daily report tab sends its button text ("Today", "Mon, Dec 14").
+function resolveReportEmailDay(posState, reportDate) {
+  if (typeof reportDate !== 'string' || /\d{4}/.test(reportDate)) return formatLocalBusinessDate(reportDate);
+  const ends = [{ endedAt: posState?.shiftEndedAt, startedAt: posState?.shiftStartedAt }, ...(Array.isArray(posState?.shiftHistory) ? posState.shiftHistory : [])]
+    .map(h => h?.endedAt || h?.startedAt).filter(Boolean).sort((a, b) => new Date(b) - new Date(a));
+  return formatLocalBusinessDate(withStoreTime(() => ends.find(t => isSameBusinessDay(t, reportDate))) || null);
+}
+
+// "Send again" for an older shift: the saved shift itself, in the shape of the live state. Null = the shift on screen now.
+function findSavedShiftForEmail(posState, reportId, shiftNumber) {
+  const id = String(reportId || '').trim();
+  if (id && posState?.shiftEndedAt && id.includes(posState.shiftEndedAt)) return null;
+  const saved = (Array.isArray(posState?.shiftHistory) ? posState.shiftHistory : []).filter(Boolean)
+    .sort((a, b) => new Date(b.endedAt || b.startedAt || 0) - new Date(a.endedAt || a.startedAt || 0));
+  const num = parseIntSafe(shiftNumber, 0);
+  const h = (id && saved.find(x => x.id === id || x.shiftId === id || (x.endedAt && id.includes(x.endedAt)))) ||
+    (num > 0 && num !== parseIntSafe(posState?.shiftNumber, 1) && saved.find(x => parseIntSafe(x.shiftNumber, 0) === num));
+  return h ? {
+    ...posState, shiftNumber: h.shiftNumber, shiftStartedAt: h.startedAt, shiftEndedAt: h.endedAt, cashierName: h.cashier || h.cashierName, slots: h.slotsSnapshot, soldOutThisShift: h.soldOutSnapshot,
+    drawerFloat: h.drawerFloat, onlineSales: h.onlineSales, cashes: h.cashes, onlineCashes: h.onlineCashes, actualCashCounted: h.actualCashCounted
+  } : null;
+}
+
 function buildDayEmailDataFromPosState(storeId, posState, storeRec, reportDate) {
   const built = buildShiftEmailDataFromPosState(storeId, posState, storeRec, { reportDate });
-  return { ...built, reportDate };
+  const hasSavedShift = (Array.isArray(posState?.shiftHistory) ? posState.shiftHistory : [])
+    .some(h => h && (h.endedAt || h.startedAt) && formatLocalBusinessDate(h.endedAt || h.startedAt) === reportDate);
+  const isLiveDay = reportDate === formatLocalBusinessDate() || reportDate === formatLocalBusinessDate(posState?.shiftEndedAt || null);
+  // Only one shift that day: the shift is the day
+  if (!hasSavedShift && isLiveDay) return { ...built, reportDate };
+  // The whole day, the same numbers as the Day Report on screen
+  const [y, m, d] = reportDate.split('-');
+  const state = { ...posState, lotteryJurisdiction: posState?.lotteryJurisdiction || storeRec?.lotteryJurisdiction };
+  // The last shift of an earlier day moves to the history only when the next shift starts: until then add it here
+  if (state.shiftStatus === 'SHIFT_ENDED' && state.shiftEndedAt && reportDate !== formatLocalBusinessDate() && reportDate === formatLocalBusinessDate(state.shiftEndedAt)) {
+    const last = { shiftNumber: state.shiftNumber, shiftId: state.shiftId, cashier: state.cashierName, startedAt: state.shiftStartedAt, endedAt: state.shiftEndedAt, slotsSnapshot: state.slots, soldOutSnapshot: state.soldOutThisShift };
+    Object.assign(state, { shiftHistory: [last, ...(state.shiftHistory || []).filter(h => h?.endedAt !== last.endedAt)], slots: [], soldOutThisShift: [] });
+  }
+  const day = withStoreTime(() => getScreenDayReportData(state, { showEmptyBoxes: false, targetDate: `${m}/${d}/${y}` }));
+  return {
+    ...built,
+    reportDate,
+    rows: day.boxes.filter(b => b && !b.isEmpty && b.packNumber && b.packNumber !== '---' && !b.isCarriedSoldOut).map(b => ({
+      boxNumber: b.isFullBookSale ? null : b.boxNumber,
+      gameName: b.gameName,
+      gameNumber: b.gameNumber || '',
+      price: b.price,
+      startTicket: parseIntSafe(b.open, 0),
+      closeTicket: parseIntSafe(b.close, 0),
+      sold: b.ticketsSold,
+      amount: b.amount,
+      isSoldOut: Boolean(b.isSoldOut),
+      isReturned: Boolean(b.isReturned),
+      isFullBookSale: Boolean(b.isFullBookSale)
+    })),
+    totalLotterySales: day.totalInstantSales,
+    expectedCash: day.expectedCash,
+    overShort: 0
+  };
 }
 
 async function listReportEmailOutboxRows(storeId) {
@@ -7399,7 +7622,8 @@ async function enqueueReportEmails({
   posState = null,
   storeRec = null,
   recipients = null,
-  allowNewVersion = false
+  allowNewVersion = false,
+  db = null
 }) {
   const emailConfigured = isMailConfigured();
   const effRecipients = Array.isArray(recipients) && recipients.length > 0
@@ -7414,28 +7638,33 @@ async function enqueueReportEmails({
   const nowMysql = toMySqlDateTime(Date.now());
   let resolvedVersion = version || 1;
   let queuedCount = 0;
+  const queuedInDb = new Set();
+  const outboxDb = db && !_warnedOutboxTableMissing ? db : pool;
 
   if (isDbConnected && pool) {
     try {
       if (allowNewVersion) {
-        const [mvRows] = await pool.query(
+        const [mvRows] = await outboxDb.query(
           'SELECT COALESCE(MAX(version), 0) AS max_ver FROM report_email_outbox WHERE store_id = ? AND report_type = ? AND report_id = ?',
           [storeId, cleanType, cleanReportId]
         );
         resolvedVersion = Number(mvRows?.[0]?.max_ver || 0) + 1;
       }
       for (const recipient of effRecipients) {
-        const [ins] = await pool.query(
+        const [ins] = await outboxDb.query(
           `INSERT IGNORE INTO report_email_outbox
             (store_id, report_type, report_id, version, recipient, subject, html_body, status, attempts, next_attempt_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 'QUEUED', 0, ?)`,
           [storeId, cleanType, cleanReportId, resolvedVersion, recipient, subject.slice(0, 255), html, nowMysql]
         );
         if (ins?.affectedRows > 0) queuedCount++;
+        queuedInDb.add(recipient);
       }
-      kickEmailOutboxWorker();
+      if (!db) kickEmailOutboxWorker();
       return { queuedCount, version: resolvedVersion, recipients: effRecipients, emailConfigured };
     } catch (err) {
+      // These end the report's own transaction: the report is saved again by the device
+      if (db && (err?.code === 'ER_LOCK_DEADLOCK' || isFatalDbConnectionError(err))) throw err;
       if (err?.code === 'ER_NO_SUCH_TABLE') {
         if (!_warnedOutboxTableMissing) {
           _warnedOutboxTableMissing = true;
@@ -7455,6 +7684,7 @@ async function enqueueReportEmails({
     resolvedVersion = maxVer + 1;
   }
   for (const recipient of effRecipients) {
+    if (queuedInDb.has(recipient)) continue;
     const exists = all.some(r =>
       r && r.store_id === storeId && r.report_type === cleanType &&
       r.report_id === cleanReportId && r.recipient === recipient && Number(r.version) === Number(resolvedVersion)
@@ -7481,23 +7711,38 @@ async function enqueueReportEmails({
     queuedCount++;
   }
   if (queuedCount > 0) writeJsonOutbox(all);
-  kickEmailOutboxWorker();
+  if (!db) kickEmailOutboxWorker();
   return { queuedCount, version: resolvedVersion, recipients: effRecipients, emailConfigured };
 }
 
-async function enqueueSavedShiftReportEmail({ storeId, storeName, reportId, shiftNumber, reportDate, startedAt, endedAt, cashier, rows, totalLotterySales, expectedCash, overShort }) {
+async function enqueueSavedShiftReportEmail({ storeId, storeName, reportId, shiftNumber, reportDate, startedAt, endedAt, cashier, rows, totalLotterySales, expectedCash, overShort, db = null }) {
   const msg = buildReportEmailMessage({ storeName, reportType: 'SHIFT', reportDate, shiftNumber, startedAt, endedAt, cashier, rows, totalLotterySales, expectedCash, overShort });
-  return enqueueReportEmails({ storeId, reportType: 'SHIFT', reportId, subject: msg.subject, html: msg.html });
+  return enqueueReportEmails({ storeId, reportType: 'SHIFT', reportId, subject: msg.subject, html: msg.html, db });
 }
 
-async function enqueueSavedDayReportEmail({ storeId, storeName, reportId, reportDate, cashier, boxes, totalLotterySales, expectedCash, overShort }) {
+async function enqueueSavedDayReportEmail({ storeId, storeName, reportId, reportDate, cashier, boxes, totalLotterySales, expectedCash, overShort, db = null }) {
   const rows = (Array.isArray(boxes) ? boxes : [])
     .filter(b => b && !b.isEmpty && (b.name || b.game) && (b.name || b.game) !== 'EMPTY' && b.pack && b.pack !== '---')
     .flatMap(b => (b.isMultiPack && Array.isArray(b.subRows))
       ? b.subRows.map(sr => ({ boxNumber: b.box, gameName: sr.name || sr.game, gameNumber: sr.gameNumber || '', price: sr.price, startTicket: sr.open, closeTicket: sr.close, sold: sr.sold, amount: sr.amount, isSoldOut: sr.isSoldOut }))
       : [{ boxNumber: b.isFullBookSale ? null : b.box, gameName: b.name || b.game, gameNumber: b.gameNumber || '', price: b.price, startTicket: b.open, closeTicket: b.close, sold: b.sold, amount: b.amount, isSoldOut: b.isSoldOut, isFullBookSale: b.isFullBookSale }]);
   const msg = buildReportEmailMessage({ storeName, reportType: 'DAY', reportDate, cashier, rows, totalLotterySales, expectedCash, overShort });
-  return enqueueReportEmails({ storeId, reportType: 'DAY', reportId, subject: msg.subject, html: msg.html });
+  // The report is saved every time it is opened, but it is emailed again only when its numbers changed
+  const dayId = `day_${storeId}_${formatLocalBusinessDate(reportDate)}_n`;
+  const numbersId = `${dayId}${crypto.createHash('sha256').update(JSON.stringify([rows, totalLotterySales, expectedCash, overShort])).digest('hex').slice(0, 16)}`;
+  const sent = (await listReportEmailOutboxRows(storeId)).filter(r => r.report_type === 'DAY' && String(r.report_id).startsWith(dayId));
+  if (sent[0]?.report_id === numbersId) return { queuedCount: 0 };
+  const version = 1 + Math.max(0, ...sent.filter(r => r.report_id === numbersId).map(r => Number(r.version) || 1));
+  return enqueueReportEmails({ storeId, reportType: 'DAY', reportId: numbersId, version, subject: msg.subject, html: msg.html, db });
+}
+
+async function queueWithReport(queueFn, label) {
+  try {
+    await queueFn();
+  } catch (err) {
+    if (err?.code === 'ER_LOCK_DEADLOCK' || isFatalDbConnectionError(err)) throw err;
+    console.warn(`${label} email enqueue warning:`, err.message);
+  }
 }
 
 function kickEmailOutboxWorker() {
@@ -7517,6 +7762,7 @@ async function processEmailOutboxOnce() {
       return;
     }
     const nowMs = Date.now();
+    let dbQueueDone = false;
     if (isDbConnected && pool) {
       try {
         const [dueRows] = await pool.query(
@@ -7529,8 +7775,23 @@ async function processEmailOutboxOnce() {
           [MAX_EMAIL_ATTEMPTS, toMySqlDateTime(nowMs)]
         );
         for (const row of (dueRows || [])) {
-          const res = await sendMail({ to: row.recipient, subject: row.subject, html: row.html_body });
-          if (res.notConfigured) break;
+          let res = _sentNotSaved.get(String(row.id));
+          if (!res) {
+            // Take the row before sending, so two servers never send it both. If this server stops here it is due again later
+            const [claim] = await pool.query(
+              `UPDATE report_email_outbox
+               SET next_attempt_at = ?
+               WHERE id = ? AND attempts = ? AND status <> 'SENT' AND next_attempt_at <= ?`,
+              [toMySqlDateTime(Date.now() + EMAIL_CLAIM_MS), row.id, row.attempts, toMySqlDateTime(nowMs)]
+            );
+            if (claim?.affectedRows === 0) continue;
+            res = await sendMail({ to: row.recipient, subject: row.subject, html: row.html_body });
+          }
+          if (res.notConfigured) {
+            await pool.query('UPDATE report_email_outbox SET next_attempt_at = ? WHERE id = ?', [toMySqlDateTime(nowMs), row.id]);
+            break;
+          }
+          if (res.ok) _sentNotSaved.set(String(row.id), res);
           if (res.ok) {
             await pool.query(
               `UPDATE report_email_outbox
@@ -7538,6 +7799,7 @@ async function processEmailOutboxOnce() {
                WHERE id = ?`,
               [res.messageId || null, toMySqlDateTime(Date.now()), row.id]
             );
+            _sentNotSaved.delete(String(row.id));
           } else {
             const nextAttempts = (Number(row.attempts) || 0) + 1;
             const delayMs = nextAttempts <= EMAIL_RETRY_DELAYS_MS.length
@@ -7551,7 +7813,7 @@ async function processEmailOutboxOnce() {
             );
           }
         }
-        return;
+        dbQueueDone = true;
       } catch (err) {
         if (err?.code !== 'ER_NO_SUCH_TABLE') {
           console.warn('Email outbox worker MySQL error:', err.message);
@@ -7564,12 +7826,15 @@ async function processEmailOutboxOnce() {
       if (!row) return false;
       const isDueStatus = row.status === 'QUEUED' || (row.status === 'FAILED' && (Number(row.attempts) || 0) < MAX_EMAIL_ATTEMPTS);
       if (!isDueStatus) return false;
+      // Emails kept in the file while the database could not take them: send them too, but never old ones
+      if (dbQueueDone && !(nowMs - new Date(row.created_at || 0).getTime() < STUCK_EMAIL_MAX_AGE_MS)) return false;
       const nextMs = row.next_attempt_at ? new Date(row.next_attempt_at).getTime() : 0;
       return nextMs <= nowMs;
     });
     for (const candidate of dueCandidates) {
-      const res = await sendMail({ to: candidate.recipient, subject: candidate.subject, html: candidate.html_body });
+      const res = _sentNotSaved.get(candidate.id) || await sendMail({ to: candidate.recipient, subject: candidate.subject, html: candidate.html_body });
       if (res.notConfigured) break;
+      if (res.ok) _sentNotSaved.set(candidate.id, res);
       const latestAll = readJsonOutbox();
       const row = latestAll.find(r => r && r.id === candidate.id);
       if (!row) continue;
@@ -7589,7 +7854,10 @@ async function processEmailOutboxOnce() {
         row.next_attempt_at = new Date(Date.now() + delayMs).toISOString();
       }
       writeJsonOutbox(latestAll);
+      _sentNotSaved.delete(candidate.id);
     }
+  } catch (err) {
+    console.warn('Email outbox worker error:', err.message);
   } finally {
     _outboxProcessing = false;
     if (_outboxPendingKick) {
@@ -7801,7 +8069,7 @@ app.post('/api/store/resubmit-documents', async (req, res) => {
 
     if (!targetStore) {
       const id = String(b.identifier || b.email || b.username || '').trim().toLowerCase();
-      const pw = String(b.password || '').trim();
+      const pw = String(b.password || '');
       if (!id || !pw) {
         return res.status(401).json({ success: false, message: 'Please enter your Login ID/Email and password to submit corrected documents.' });
       }
@@ -7833,7 +8101,7 @@ app.post('/api/store/resubmit-documents', async (req, res) => {
           (u.normalizedEmail && u.normalizedEmail === id)
         );
       }
-      if (!matchedUser || !verifyPassword(pw, matchedUser.passwordHash)) {
+      if (!matchedUser || matchPassword(pw, matchedUser.passwordHash) === null) {
         return res.status(401).json({ success: false, message: 'Invalid store credentials. Corrected documents not accepted.' });
       }
       actorUser = matchedUser;
@@ -8241,12 +8509,17 @@ app.post('/api/admin/stores/:storeId/verify-documents', requireAdminRole, async 
 // ---------------------------------------------------------------------------
 // Lottery states & ticket formats (admin-managed). Each state picks how many digits a book number has
 // on screen (Georgia 7, South Carolina 6) and which barcode reader the POS uses (the GA or SC parser).
-// A store's lotteryState is the state code; lotteryJurisdiction stays the barcode reader (GA/SC).
+// A store's lotteryState is the state code; lotteryJurisdiction stays the barcode reader (GA/SC/OH).
 // ---------------------------------------------------------------------------
 const DEFAULT_LOTTERY_STATES = [
   { code: 'GA', name: 'Georgia', bookDigits: 7, barcodeRule: 'GA', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true },
-  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true }
+  { code: 'SC', name: 'South Carolina', bookDigits: 6, barcodeRule: 'SC', firstTicketNumber: DEFAULT_FIRST_TICKET_NUMBER, isActive: true },
+  { code: 'OH', name: 'Ohio', bookDigits: 7, barcodeRule: 'OH', firstTicketNumber: OHIO_FIRST_TICKET_NUMBER, isActive: true }
 ];
+
+// Ohio stores are opened by the admin only (owner, 30 Dec 2026): never offered or accepted on the public sign-up.
+const ADMIN_ONLY_LOTTERY_STATES = new Set(['OH']);
+const isAdminOnlyLotteryState = (entry) => Boolean(entry) && (ADMIN_ONLY_LOTTERY_STATES.has(entry.code) || ADMIN_ONLY_LOTTERY_STATES.has(entry.barcodeRule));
 
 function getLotteryStates(st) {
   if (!Array.isArray(st.lotteryStates)) st.lotteryStates = [];
@@ -8256,6 +8529,12 @@ function getLotteryStates(st) {
       st.lotteryStates.push({ ...def });
     } else if (existing.firstTicketNumber === undefined || existing.firstTicketNumber === null) {
       existing.firstTicketNumber = def.firstTicketNumber;
+    }
+    // Ohio always uses the Ohio reader and Ohio's own ticket numbering, also when the entry was made by hand before
+    if (def.code === 'OH' && existing) {
+      Object.assign(existing, { bookDigits: def.bookDigits, barcodeRule: def.barcodeRule, firstTicketNumber: def.firstTicketNumber });
+      delete existing.numberingDirection;
+      delete existing.ticketsPerPack;
     }
   }
   return st.lotteryStates;
@@ -8295,14 +8574,14 @@ function getStoreLotteryFormat(st, store) {
 }
 
 // Returns { entry } or { error } for a state code coming from a request
-function resolveLotteryStateInput(st, raw) {
+function resolveLotteryStateInput(st, raw, { publicSignUp = false } = {}) {
   const code = String(raw || '').trim().toUpperCase();
-  const entry = getLotteryStates(st).find(s => s.code === code && s.isActive !== false);
+  const entry = getLotteryStates(st).find(s => s.code === code && s.isActive !== false && !(publicSignUp && isAdminOnlyLotteryState(s)));
   return entry ? { entry } : { error: `Unknown or inactive lottery state: ${raw || '(none)'}` };
 }
 
 app.get('/api/lottery-states', (req, res) => {
-  const list = getLotteryStates(getAdminState()).filter(s => s.isActive !== false);
+  const list = getLotteryStates(getAdminState()).filter(s => s.isActive !== false && !isAdminOnlyLotteryState(s));
   res.json({
     success: true,
     states: list.map(({ code, name, bookDigits, barcodeRule, firstTicketNumber, numberingDirection, ticketsPerPack }) => ({
@@ -8381,7 +8660,7 @@ app.post('/api/admin/lottery-states', requireAdminRole, async (req, res) => {
   if (!/^[A-Z]{2,5}$/.test(code)) return res.status(400).json({ success: false, field: 'code', message: 'State code must be 2–5 letters, e.g. FL.' });
   if (name.length < 2 || name.length > 60) return res.status(400).json({ success: false, field: 'name', message: 'Enter the state name.' });
   if (bookDigits !== 6 && bookDigits !== 7) return res.status(400).json({ success: false, field: 'bookDigits', message: 'Book number must be 6 or 7 digits.' });
-  if (barcodeRule !== 'GA' && barcodeRule !== 'SC') return res.status(400).json({ success: false, field: 'barcodeRule', message: 'Barcode reader must be GA or SC.' });
+  if (barcodeRule !== 'GA' && barcodeRule !== 'SC' && barcodeRule !== 'OH') return res.status(400).json({ success: false, field: 'barcodeRule', message: 'Barcode reader must be GA, SC or OH.' });
 
   const st = getAdminState();
   const storesUsingState = (st.stores || []).filter(s => (s.lotteryState || normalizeLotteryJurisdiction(s.lotteryJurisdiction)) === code);
@@ -8447,7 +8726,7 @@ app.post('/api/admin/stores/:storeId/jurisdiction', requireAdminRole, async (req
 
   const actor = req.adminSession?.username || req.body?.adminUsername || 'admin';
   const nowIso = new Date().toISOString();
-  const oldJur = (store.lotteryJurisdiction && String(store.lotteryJurisdiction).toUpperCase() === 'SC') ? 'SC' : 'GA';
+  const oldJur = parseStrictJurisdictionCode(store.lotteryJurisdiction) === 'OH' ? 'OH' : (store.lotteryJurisdiction && String(store.lotteryJurisdiction).toUpperCase() === 'SC') ? 'SC' : 'GA';
   const oldState = store.lotteryState || oldJur;
   const changed = oldJur !== canonicalJur || oldState !== stateCode;
 
@@ -8788,6 +9067,20 @@ app.post('/api/admin/stores/:storeId/status', requireAdminRole, async (req, res)
 });
 
 // Public: Store Registration / Lottery License Application
+// At most 5 applications a day from one email, and 20 an hour from one address
+const applicationTimes = new Map();
+function tooManyApplications(req, st, email) {
+  const now = Date.now();
+  const mail = String(email || '').toLowerCase();
+  const sameEmail = mail ? (st.applications || []).filter(a => a && String(a.applicantEmail || '').toLowerCase() === mail && now - new Date(a.createdAt || 0).getTime() < 24 * 60 * 60_000).length : 0;
+  const from = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() || req.ip || '';
+  const times = (applicationTimes.get(from) || []).filter(t => now - t < 60 * 60_000);
+  if (sameEmail >= 5 || times.length >= 20) return true;
+  if (applicationTimes.size > 5000) applicationTimes.clear();
+  applicationTimes.set(from, [...times, now]);
+  return false;
+}
+
 app.post(['/api/store-applications', '/api/applications'], async (req, res) => {
   try {
     const b = req.body || {};
@@ -8808,7 +9101,7 @@ app.post(['/api/store-applications', '/api/applications'], async (req, res) => {
     if (!storeName || !applicantName) {
       return res.status(400).json({ success: false, message: 'Store Name and Applicant Name are required.' });
     }
-    const chosenState = resolveLotteryStateInput(getAdminState(), b.lotteryState || b.state || b.lotteryJurisdiction);
+    const chosenState = resolveLotteryStateInput(getAdminState(), b.lotteryState || b.state || b.lotteryJurisdiction, { publicSignUp: true });
     if (chosenState.error) {
       return res.status(400).json({
         success: false,
@@ -8827,6 +9120,9 @@ app.post(['/api/store-applications', '/api/applications'], async (req, res) => {
     if (!Array.isArray(st.applications)) st.applications = [];
     if (!Array.isArray(st.stores)) st.stores = [];
     if (!Array.isArray(st.storeUsers)) st.storeUsers = [];
+    if (tooManyApplications(req, st, applicantEmail)) {
+      return res.status(429).json({ success: false, code: 'TOO_MANY_REQUESTS', message: 'Failed to submit application.' });
+    }
 
     const appId = Date.now();
     const baseCleanId = storeName.toLowerCase().replace(/[^a-z0-9]/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || ('store_' + appId);
@@ -9920,7 +10216,7 @@ app.get('/api/store/catalog', requireStoreActive, (req, res) => {
 app.get('/api/store/requests', requireStoreActive, (req, res) => {
   const storeId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   const st = getAdminState();
   const requests = (st.ticketRequests || []).filter(r => r.storeId === storeId);
   res.json({ success: true, requests });
@@ -9982,7 +10278,7 @@ app.post('/api/store/requests', requireStoreActive, async (req, res) => {
 app.get('/api/store/approved-tickets', requireStoreActive, (req, res) => {
   const storeId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   const st = getAdminState();
   const approvedIds = (st.approvedTickets || []).filter(a => a.storeId === storeId && a.status !== 'REVOKED').map(a => a.gameId);
   const approvedGames = (st.catalog || []).filter(g => approvedIds.includes(g.gameId));
@@ -9993,7 +10289,7 @@ app.get('/api/store/approved-tickets', requireStoreActive, (req, res) => {
 app.get('/api/store/allocations', requireStoreActive, (req, res) => {
   const storeId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   const st = getAdminState();
   const allocations = (st.allocations || []).filter(a => a.storeId === storeId);
   res.json({ success: true, allocations });
@@ -10090,7 +10386,7 @@ app.post('/api/warehouse/allocate', requireAdminRole, async (req, res) => {
 app.get('/api/inventory/summary', requireStoreActive, (req, res) => {
   const storeId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   try {
     const summary = inventoryService.getStoreInventorySummary(storeId);
     res.json({ success: true, summary });
@@ -10102,7 +10398,7 @@ app.get('/api/inventory/summary', requireStoreActive, (req, res) => {
 app.get('/api/inventory/packs', requireStoreActive, (req, res) => {
   const storeId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   const packs = inventoryService.getStorePackInventory(storeId, req.query);
   res.json({ success: true, packs });
 });
@@ -10112,7 +10408,7 @@ app.post('/api/inventory/receive', requireStoreActive, async (req, res) => {
   const { storeId, packNumber, packId, gameId, receivedBy } = req.body || {};
   const effectiveStoreId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (storeId || req.authorizedStoreId || 'store_amigo');
+    : (storeId || req.authorizedStoreId);
   try {
     const result = await inventoryService.confirmStoreReceipt({
       storeId: effectiveStoreId,
@@ -10164,7 +10460,7 @@ app.post('/api/inventory/sale', requireStoreActive, async (req, res) => {
   const { storeId, packNumber, packId, quantity, sourceRefId, cashier, barcode } = req.body || {};
   const resolvedSid = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (storeId || req.authorizedStoreId || 'store_amigo');
+    : (storeId || req.authorizedStoreId);
   const st = getAdminState();
   const storeRec = (st.stores || []).find(s => s.storeId === resolvedSid);
   if (storeRec) {
@@ -10245,7 +10541,7 @@ app.post('/api/inventory/return', requireStoreActive, async (req, res) => {
     const body = req.body || {};
     const effectiveStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (body.storeId || req.authorizedStoreId || 'store_amigo');
+      : (body.storeId || req.authorizedStoreId);
     const result = await inventoryService.returnPackToWarehouse({ ...body, storeId: effectiveStoreId });
     res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
@@ -10259,7 +10555,23 @@ app.post('/api/inventory/transfer', requireStoreActive, async (req, res) => {
     const body = req.body || {};
     const effectiveFromStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (body.fromStoreId || body.storeId || req.authorizedStoreId || 'store_amigo');
+      : (body.fromStoreId || body.storeId || req.authorizedStoreId);
+    const toStoreId = String(body.toStoreId || '').trim();
+    if (toStoreId && toStoreId !== effectiveFromStoreId) {
+      // A store never sends a book to another store; an admin only between two stores of the same state
+      const stateOf = (id) => {
+        const rec = (getAdminState().stores || []).find(s => s && s.storeId === id);
+        return rec ? (rec.lotteryState || rec.lotteryJurisdiction || '') : '';
+      };
+      if (!req.adminSession || !stateOf(toStoreId) || stateOf(toStoreId) !== stateOf(effectiveFromStoreId)) {
+        return res.status(403).json({
+          success: false,
+          code: 'STORE_ACCESS_DENIED',
+          message: `Access Denied: Store session for "${effectiveFromStoreId}" cannot access "${toStoreId}".`
+        });
+      }
+      if (!checkAdminWritableStore(req, res, toStoreId)) return;
+    }
     const result = await inventoryService.transferPackBetweenStores({ ...body, fromStoreId: effectiveFromStoreId });
     res.json({ ...result, persistedToDb: isDbConnected && Boolean(pool) });
   } catch (err) {
@@ -10272,7 +10584,7 @@ app.get('/api/inventory/pack-history', requireStoreActive, (req, res) => {
   const { packNumber, storeId } = req.query;
   const effectiveStoreId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (storeId || req.authorizedStoreId || 'store_amigo');
+    : (storeId || req.authorizedStoreId);
   if (!packNumber) {
     return res.status(400).json({ success: false, message: 'Pack Number is required.' });
   }
@@ -10283,7 +10595,7 @@ app.get('/api/inventory/pack-history', requireStoreActive, (req, res) => {
 app.get('/api/inventory/game-summary', requireStoreActive, (req, res) => {
   const effectiveStoreId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   const summary = inventoryService.getGameWiseInventory(effectiveStoreId);
   res.json({ success: true, games: summary });
 });
@@ -10291,13 +10603,24 @@ app.get('/api/inventory/game-summary', requireStoreActive, (req, res) => {
 app.get('/api/inventory/discrepancies', requireStoreActive, (req, res) => {
   const effectiveStoreId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   const discrepancies = inventoryService.getDiscrepancyReport(effectiveStoreId);
   res.json({ success: true, discrepancies });
 });
 
 app.post('/api/inventory/resolve-discrepancy', requireAdminRole, async (req, res) => {
   if (req.body?.storeId && !checkAdminWritableStore(req, res, req.body.storeId)) return;
+  // The record's own store decides, not only the store named in the request
+  const recordStoreId = inventoryService.getDiscrepancyReport().find(d => d.discrepancy_id === req.body?.discrepancyId)?.store_id;
+  const namedStoreId = getRequestStoreIds(req)[0];
+  if (recordStoreId && namedStoreId && namedStoreId !== recordStoreId) {
+    return res.status(403).json({
+      success: false,
+      code: 'STORE_ACCESS_DENIED',
+      message: `Access Denied: Store session for "${namedStoreId}" cannot access "${recordStoreId}".`
+    });
+  }
+  if (recordStoreId && !checkAdminWritableStore(req, res, recordStoreId)) return;
   try {
     const result = await inventoryService.resolveDiscrepancy(req.body);
     res.json(result);
@@ -10309,7 +10632,7 @@ app.post('/api/inventory/resolve-discrepancy', requireAdminRole, async (req, res
 app.get('/api/inventory/ledger', requireStoreActive, (req, res) => {
   const effectiveStoreId = (req.storeSession && !req.adminSession)
     ? req.storeSession.storeId
-    : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+    : (req.query.storeId || req.authorizedStoreId);
   const ledger = inventoryService.getInventoryLedger({ ...req.query, storeId: effectiveStoreId });
   res.json({ success: true, count: ledger.length, ledger });
 });
@@ -10324,7 +10647,7 @@ app.post('/api/inventory/pending-ticket', requireStoreActive, async (req, res) =
     const body = req.body || {};
     const effectiveStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (body.storeId || req.authorizedStoreId || 'store_amigo');
+      : (body.storeId || req.authorizedStoreId);
 
     // Multi-store isolation check: Cashiers cannot modify another store's inventory
     if (req.storeSession && body.storeId && body.storeId !== req.storeSession.storeId && !req.adminSession) {
@@ -10435,7 +10758,7 @@ app.get('/api/inventory/pending-tickets', requireStoreActive, async (req, res) =
   try {
     const effectiveStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (req.query.storeId || req.authorizedStoreId || 'store_amigo');
+      : (req.query.storeId || req.authorizedStoreId);
     if (isDbConnected && pool) {
       const [rows] = await pool.query(
         'SELECT * FROM store_pending_tickets WHERE store_id = ? ORDER BY discovered_at DESC',
@@ -10455,7 +10778,7 @@ app.post('/api/inventory/configure-ticket', requireStoreActive, async (req, res)
     const body = req.body || {};
     const effectiveStoreId = (req.storeSession && !req.adminSession)
       ? req.storeSession.storeId
-      : (body.storeId || req.authorizedStoreId || 'store_amigo');
+      : (body.storeId || req.authorizedStoreId);
 
     // Multi-store isolation check
     if (req.storeSession && body.storeId && body.storeId !== req.storeSession.storeId && !req.adminSession) {

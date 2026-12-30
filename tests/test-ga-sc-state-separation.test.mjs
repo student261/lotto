@@ -228,6 +228,19 @@ test('3.2: South Carolina engine strictly rejects GA-only games, GA 7-digit tick
   assert.strictEqual(findStoreLotteryGame('1705', [], 'SC', 'store_anish')?.gameNumber, '1705');
 });
 
+test('3.4: Ohio is a separate state: Ohio, Georgia and South Carolina tickets are never read in another state', () => {
+  const T = { GA: '1883-1234567-010', SC: '1647-123456-9-010', OH: '1108-0157745-029-0' };
+  const N = { GA: 'Georgia', SC: 'South Carolina', OH: 'Ohio' };
+  for (const store of ['GA', 'SC', 'OH']) for (const from of ['GA', 'SC', 'OH']) {
+    const r = parseStoreLotteryBarcode(T[from], [], store);
+    assert.strictEqual(r.isValid, store === from, `${from} ticket in ${store} store`);
+    if (store !== from && (store === 'OH' || from === 'OH')) {
+      assert.strictEqual(r.error, `Invalid Ticket: ${N[from]} game #${T[from].slice(0, 4)} is not valid for ${store === 'OH' ? 'an' : 'a'} ${N[store]} store.`);
+    }
+  }
+  assert.strictEqual(resolveStoreLotteryEngine({ storeId: 'store_ohio_one', explicitJurisdiction: 'OH' }).bookDigits, 7);
+});
+
 test('3.3: Unconfigured store blocks all barcode scanning cleanly', () => {
   const rGa = parseStoreLotteryBarcode('1917-0037510-023', [], null, 'store_unknown');
   const rSc = parseStoreLotteryBarcode('1705-002921-5-069 (080)', [], null, 'store_unknown');

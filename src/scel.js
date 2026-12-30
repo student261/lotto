@@ -3,6 +3,8 @@
 // Phase 1 Foundation: Isolated Game Catalog & Printed Pack-Ticket Number Parser
 // ============================================================================
 
+import { OHIO_FIRST_TICKET_NUMBER } from './ohio.js';
+
 // One per-state default first ticket number for GA and SC (0 = 000..packSize-1; 1 = 001..packSize).
 export const DEFAULT_FIRST_TICKET_NUMBER = 0;
 
@@ -734,6 +736,7 @@ export function normalizeLotteryJurisdiction(val) {
   const clean = val.trim().toUpperCase();
   if (clean === 'SC' || clean === 'SCEL') return 'SC';
   if (clean === 'GA') return 'GA';
+  if (clean === 'OH') return 'OH';
   return 'GA';
 }
 
@@ -763,6 +766,7 @@ export function resolveJurisdictionUpdate(existingJurisdiction, incomingJurisdic
     const clean = incomingJurisdiction.trim().toUpperCase();
     if (clean === 'SC' || clean === 'SCEL') explicit = 'SC';
     else if (clean === 'GA') explicit = 'GA';
+    else if (clean === 'OH') explicit = 'OH';
   }
 
   if (isNewStore) {
@@ -774,6 +778,7 @@ export function resolveJurisdictionUpdate(existingJurisdiction, incomingJurisdic
   if (explicit) return explicit;
 
   // Otherwise (omitted, null, empty, or unsupported invalid string), PRESERVE existing jurisdiction
+  if (parseStrictJurisdictionCode(existingJurisdiction) === 'OH') return 'OH';
   return (existingJurisdiction && String(existingJurisdiction).toUpperCase() === 'SC') ? 'SC' : 'GA';
 }
 
@@ -789,13 +794,14 @@ export const AUTHORITATIVE_STORE_JURISDICTIONS = Object.freeze({
 
 /**
  * Strictly validates a jurisdiction value without silently falling back to GA.
- * Returns 'GA', 'SC', or null.
+ * Returns 'GA', 'SC', 'OH', or null.
  */
 export function parseStrictJurisdictionCode(val) {
   if (typeof val !== 'string') return null;
   const clean = val.trim().toUpperCase();
   if (clean === 'SC' || clean === 'SCEL') return 'SC';
   if (clean === 'GA') return 'GA';
+  if (clean === 'OH') return 'OH';
   return null;
 }
 
@@ -838,7 +844,7 @@ export function resolveStrictStoreJurisdiction({
     const dir = (entry && typeof entry.numberingDirection === 'string' && entry.numberingDirection.trim())
       ? entry.numberingDirection.trim().toUpperCase()
       : null;
-    const firstTkt = (entry && entry.firstTicketNumber !== undefined && entry.firstTicketNumber !== null && Number.isFinite(Number(entry.firstTicketNumber)))
+    const firstTkt = fallbackJur === 'OH' ? OHIO_FIRST_TICKET_NUMBER : (entry && entry.firstTicketNumber !== undefined && entry.firstTicketNumber !== null && Number.isFinite(Number(entry.firstTicketNumber)))
       ? Number(entry.firstTicketNumber)
       : (dir === 'DESC' ? 0 : DEFAULT_FIRST_TICKET_NUMBER);
     const tixPerPack = (entry && Number(entry.ticketsPerPack || entry.packSize) > 0)

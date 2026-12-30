@@ -1288,10 +1288,13 @@ try {
           const s = await import('./server.js');
           const base = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, process.env.REAL_COPY_FILE), 'utf8'));
           const sid = process.env.REAL_COPY_SID;
-          const em = (Array.isArray(base.settingsReportEmails) && base.settingsReportEmails[0]) || base.reportEmail || base.settings?.targetEmails || process.env.REAL_COPY_FB;
+          // Owner answer, 31 Dec 2026 (Rule 46): Anish's old settings.targetEmails is Amigo's email, so it must never be used
+          const foreign = sid === 'store_anish' ? String(base.settings?.targetEmails || '').trim().toLowerCase() : '';
+          const em = (Array.isArray(base.settingsReportEmails) && base.settingsReportEmails[0]) || base.reportEmail || (foreign ? '' : base.settings?.targetEmails) || process.env.REAL_COPY_FB;
           const allDef = s.resolveReportRecipients(sid, base);
           assert.ok(allDef.includes(String(em).trim().toLowerCase()), 'real copy defaults existing email ON');
           assert.ok(allDef.includes('owner-copy@example.invalid'), 'real copy includes owner copy');
+          if (foreign) assert.equal(allDef.includes(foreign), false, 'the email of another store is never used');
           const oneOff = { ...base, settingsReportEmails: [em], settingsReportEmailAutoSend: { [String(em).trim().toLowerCase()]: false } };
           assert.deepEqual(s.resolveReportRecipients(sid, oneOff), ['owner-copy@example.invalid']);
           assert.ok(s.resolveReportRecipients(sid, oneOff, null, { includeDisabledAutoSend: true }).includes(String(em).trim().toLowerCase()));
@@ -3186,6 +3189,228 @@ try {
       assert.equal(res.afterEarlierRemoved, 1, `${cfg.jur}: "-" removes empty box 5 & earlier-day SOLD_OUT box 4 down to active box 1`);
       assert.equal(res.afterPendingBlocked, 3, `${cfg.jur}: NEEDS ACTIVATION box 3 blocks "-"`);
       assert.ok(res.toastPendingBlocked.includes('(highest occupied: 3)'), `${cfg.jur}: NEEDS ACTIVATION toast shown`);
+    }
+  });
+
+  await test('Rule 33 (docs + GA & SC browsers): Manual money amounts accept cents (2 decimals), keyboard and on-screen keypad', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Manual money amounts accept cents \(2 decimals\)\.[\s\S]*LOCKED/, 'Rule 33 must be locked in docs/OWNER_RULES.md');
+
+    for (const cfg of [
+      { jur: 'GA', cdp: gaBrowser },
+      { jur: 'SC', cdp: scBrowser }
+    ]) {
+      const res = JSON.parse(await cfg.cdp.evalJs(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const out = { keys: {}, pad: {} };
+        document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+        const modal = document.getElementById('endShiftConfirmModal');
+        modal.showModal();
+        for (const id of ['inputManualOnlineSales', 'confTerminalOnlineCashes', 'confTerminalCashes']) {
+          const el = document.getElementById(id);
+          const orig = el.value;
+          out.keys[id] = [];
+          for (const text of ['12.50', '12.505', '12']) {
+            el.value = '';
+            el.focus();
+            for (const key of text) {
+              window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+              await wait(215);
+            }
+            await wait(300);
+            out.keys[id].push(el.value);
+          }
+          el.value = orig;
+        }
+        modal.close();
+        const pad = document.getElementById('terminalReconcileModal');
+        pad.showModal();
+        for (const id of ['inputTermOnlineSale', 'inputTermOnlineCashOut', 'inputTermScratchOffCash']) {
+          const el = document.getElementById(id);
+          const orig = el.value;
+          out.pad[id] = [];
+          for (const text of ['0.75', '100.055', '12']) {
+            el.focus();
+            el.dispatchEvent(new Event('focus'));
+            document.getElementById('keyTermClear').click();
+            for (const key of text) pad.querySelector('.key-num-term[data-val="' + key + '"]').click();
+            out.pad[id].push(el.value);
+          }
+          el.value = orig;
+        }
+        pad.close();
+        return JSON.stringify(out);
+      })()`));
+      for (const [id, got] of Object.entries(res.keys)) assert.deepEqual(got, ['12.50', '12.50', '12'], `${cfg.jur}: typed amounts keep cents in #${id}`);
+      for (const [id, got] of Object.entries(res.pad)) assert.deepEqual(got, ['0.75', '100.05', '12'], `${cfg.jur}: keypad amounts keep cents in #${id}`);
+    }
+  });
+
+  await test('Rule 34 (docs + GA & SC browsers): Each tab uses its own signed-in store; a store never borrows another store\'s state or data', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Each tab uses its own signed-in store; a store never borrows another store's state or data\.[\s\S]*LOCKED/, 'Rule 34 must be locked in docs/OWNER_RULES.md');
+
+    for (const cfg of [
+      { jur: 'GA', cdp: gaBrowser, own: 'store_amigo', other: 'store_anish' },
+      { jur: 'SC', cdp: scBrowser, own: 'store_anish', other: 'store_amigo' }
+    ]) {
+      const res = JSON.parse(await cfg.cdp.evalJs(`(() => {
+        const keys = ['lotto_session_user', 'lotto_current_store_id'];
+        const saved = [sessionStorage, localStorage].map((s) => keys.map((k) => s.getItem(k)));
+        const put = (s, k, v) => (v === null ? s.removeItem(k) : s.setItem(k, v));
+        const out = {};
+        try {
+          const session = (o) => put(sessionStorage, 'lotto_session_user', o && JSON.stringify(o));
+          put(sessionStorage, 'lotto_current_store_id', null);
+          session({ storeId: '${cfg.own}', isAdmin: false });
+          for (const v of ['${cfg.other}', 'store_admin', null]) { put(localStorage, 'lotto_current_store_id', v); (out.store = out.store || []).push(window.getCurrentStoreId()); }
+          session({ storeId: 'store_admin', isAdmin: true });
+          put(localStorage, 'lotto_current_store_id', '${cfg.own}');
+          out.admin = [window.getCurrentStoreId()];
+          put(sessionStorage, 'lotto_current_store_id', '${cfg.other}');
+          out.admin.push(window.getCurrentStoreId());
+          session(null);
+          put(sessionStorage, 'lotto_current_store_id', null);
+          put(localStorage, 'lotto_current_store_id', null);
+          out.unknown = window.getCurrentStoreId();
+        } finally {
+          [sessionStorage, localStorage].forEach((s, i) => keys.forEach((k, j) => put(s, k, saved[i][j])));
+        }
+        return JSON.stringify(out);
+      })()`));
+      assert.deepEqual(res.store, [cfg.own, cfg.own, cfg.own], `${cfg.jur}: another tab never changes this tab's store`);
+      assert.deepEqual(res.admin, ['store_admin', cfg.other], `${cfg.jur}: an admin tab follows only its own store choice`);
+      assert.equal(res.unknown, '', `${cfg.jur}: an unknown store is never another store`);
+    }
+  });
+
+  await test('Rule 35 (docs + server + GA & SC waiting lists): Waiting items and requests go only to their own store', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Waiting items and requests go only to their own store\.[\s\S]*LOCKED/, 'Rule 35 must be locked in docs/OWNER_RULES.md');
+
+    const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8').replace(/\r\n/g, '\n');
+    const guard = serverSrc.slice(serverSrc.indexOf('async function requireStoreActive('), serverSrc.indexOf("app.post('/api/auth/login'"));
+    assert.equal((guard.match(/code: 'STORE_REQUIRED'/g) || []).length >= 2, true, 'A store request without a store id is refused');
+    const routes = serverSrc.split(/\n(?=app\.(?:get|post|put|patch|delete)\()/).filter((r) => /^app\.[^\n]*requireStoreActive/.test(r)).map((r) => r.slice(0, r.indexOf('\n});') + 1));
+    assert.ok(routes.length > 40, 'Store routes found');
+    assert.deepEqual(routes.filter((r) => /\|\| 'store_amigo'/.test(r)).map((r) => r.split('\n')[0]), [], 'No store route falls back to Amigo');
+
+    const { flushPendingOfflineQueues, retryFailedSyncItems } = await import('../src/dbSync.js');
+    const names = ['localStorage', 'sessionStorage', 'window', 'fetch'];
+    const before = names.map((k) => Object.getOwnPropertyDescriptor(globalThis, k));
+    try {
+      for (const [own, other, ownBook, otherBook] of [['store_amigo', 'store_anish', '0035940', '210005'], ['store_anish', 'store_amigo', '210005', '0035940']]) {
+        const mem = new Map();
+        const store = { get length() { return mem.size; }, key: (i) => [...mem.keys()][i] ?? null, getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)); }, removeItem: (k) => { mem.delete(k); } };
+        const sent = [];
+        const put = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+        put('localStorage', store); put('sessionStorage', store);
+        put('window', { getCurrentStoreId: () => own });
+        put('fetch', async (url, o) => { sent.push([JSON.parse(o.body).cashier, o.headers['x-store-id']]); return new Response('{"success":true,"persistedToDb":true}', { status: 200 }); });
+        const scan = (cashier, storeId, packNumber, extra = {}) => ({ kind: 'scan', storeId, queueId: 'q_' + cashier, payload: { barcode: '1700-' + packNumber, packNumber, cashier, storeId }, ...extra });
+        const noName = scan('noname', undefined, ownBook);
+        store.setItem('lotto_track_pos_data_v3_' + other, JSON.stringify({ slots: [{ packNumber: otherBook }] }));
+        store.setItem('lotto_pending_scans_v1', JSON.stringify([noName, scan('v1own', own, ownBook), scan('v1other', other, otherBook)]));
+        store.setItem('lotto_pending_scans_v2_' + own, JSON.stringify([scan('own', own, ownBook), scan('other', other, otherBook), scan('otherbook', own, otherBook)]));
+        store.setItem('lotto_failed_sync_items_v2_' + own, JSON.stringify([scan('failown', own, ownBook, { code: 'HTTP_422' }), scan('refused', own, otherBook, { code: 'STORE_ACCESS_DENIED' })]));
+        const st = { storeId: own, slots: [{ packNumber: ownBook }], auditTrail: [] };
+        await flushPendingOfflineQueues(st);
+        await retryFailedSyncItems(own, st);
+        await flushPendingOfflineQueues(st);
+        assert.deepEqual(sent.sort(), [['failown', own], ['own', own], ['v1own', own]], own + ': only its own waiting items are sent');
+        const kept = [...mem.values()].join();
+        const audit = JSON.stringify(st.auditTrail.filter((a) => a.action === 'WAITING_ITEMS_NOT_SENT'));
+        for (const c of ['v1own', 'own', 'failown']) assert.ok(!audit.includes(`"cashier":"${c}"`), `${own}: ${c} was sent, so it is not in the audit trail`);
+        for (const c of ['noname', 'v1other', 'other', 'otherbook', 'refused']) {
+          assert.ok(kept.includes(`"cashier":"${c}"`), `${own}: ${c} is kept on the device`);
+          assert.ok(audit.includes(`"cashier":"${c}"`), `${own}: ${c} is in the audit trail`);
+        }
+      }
+    } finally {
+      names.forEach((k, i) => { if (before[i]) Object.defineProperty(globalThis, k, before[i]); else delete globalThis[k]; });
+    }
+  });
+
+  await test('Rule 36 (docs + server, GA & SC): A request that names two different stores is refused', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /A request that names two different stores is refused\.[\s\S]*LOCKED/, 'Rule 36 must be locked in docs/OWNER_RULES.md');
+
+    const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8').replace(/\r\n/g, '\n');
+    const part = (from, to) => serverSrc.slice(serverSrc.indexOf(from), serverSrc.indexOf(to, serverSrc.indexOf(from)));
+    const refuseTwoStores = new Function(part('function getRequestStoreIds(', 'async function requireAdminRole(') + '\nreturn refuseTwoStores;')();
+    const ask = (header, query, body, params) => {
+      const out = {};
+      const refused = refuseTwoStores({ headers: header ? { 'x-store-id': header } : {}, query: query || {}, body: body || {}, params: params || {} }, { status(c) { out.status = c; return this; }, json(j) { out.code = j.code; } });
+      return refused ? `${out.status} ${out.code}` : 'ok';
+    };
+    for (const [real, test] of [['store_amigo', 'store_admin_test_ga'], ['store_anish', 'store_admin_test_sc']]) {
+      for (const r of [
+        ask(test, { storeId: real }), ask(test, null, { storeId: real }), ask(test, null, { fromStoreId: real }), ask(test, null, { state: { storeId: real } }),
+        ask(real, { storeId: test }), ask('', { storeId: test }, { storeId: real }), ask('', { storeId: [test, real] }), ask(test, null, null, { storeId: real })
+      ]) assert.equal(r, '403 STORE_ACCESS_DENIED', real + ' + ' + test);
+      assert.equal(ask(real, { storeId: real }, { storeId: real, state: { storeId: real } }), 'ok', 'one store in every place works as before');
+      assert.equal(ask('', null, { storeId: real }), 'ok');
+      assert.equal(ask(real, null, { fromStoreId: real, toStoreId: test }), 'ok', 'a transfer names its target store as before');
+    }
+    const adminGuard = part('async function requireAdminRole(', 'async function requireStoreActive(');
+    assert.equal(adminGuard.split('if (refuseTwoStores(req, res)) return;').length - 1, 2, 'Admin routes refuse two stores');
+    const storeGuard = part('async function requireStoreActive(', "app.post('/api/auth/login'");
+    assert.ok(storeGuard.indexOf('if (refuseTwoStores(req, res)) return;') > 0 && storeGuard.indexOf('if (refuseTwoStores(req, res)) return;') < storeGuard.indexOf('checkAdminWritableStore('), 'Refused before the view-only check');
+    assert.match(storeGuard, /getRequestStoreIds\(req\)\.find\(id => session\.storeId && id !== session\.storeId\)/, 'A signed-in store never reaches another store');
+  });
+
+  await test('Rule 37 (docs + engine, OH): Ohio barcodes have one exact form and states are never mixed', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Ohio barcodes: exact form only, states never mixed\.[^\n]*LOCKED/, 'Rule 37 must be locked in docs/OWNER_RULES.md');
+    const { parseStoreLotteryBarcode } = await import('../src/lotteryEngine.js');
+    const read = (code, jur) => parseStoreLotteryBarcode(code, [], jur);
+    for (const [code, want] of [['1108-0157745-029-0', '1108 0157745 029'], ['110801577450303', '1108 0157745 030'], ['1072-0118392-049-6', '1072 0118392 049'], ['1141-0017274-021-4', '1141 0017274 021']]) {
+      const r = read(code, 'OH');
+      assert.equal(r.isValid && [r.gameNumber, r.packNumber, r.ticketString].join(' '), want);
+      for (const jur of ['GA', 'SC']) assert.match(read(code, jur).error, new RegExp('^Invalid Ticket: Ohio game #' + r.gameNumber + ' is not valid for a (Georgia|South Carolina) store\\.$'));
+    }
+    for (const code of ['670656011080', '11080157745029', '1108-157745-029-0']) assert.equal(read(code, 'OH').error, 'Wrong barcode. Scan the barcode at the bottom of the ticket.');
+    assert.equal(read('18831234567010', 'OH').error, 'Invalid Ticket: Georgia game #1883 is not valid for an Ohio store.');
+    assert.equal(read('1647-123456-9-010', 'OH').error, 'Invalid Ticket: South Carolina game #1647 is not valid for an Ohio store.');
+  });
+
+  await test('Rule 38 (docs + counting, OH): Ohio books sell forward or backward; GA & SC books are always forward', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Ohio books sell forward or backward\.[^\n]*LOCKED/, 'Rule 38 must be locked in docs/OWNER_RULES.md');
+    const { calculateSlotSoldTickets } = await import('../src/data.js');
+    const { OHIO_FIRST_TICKET_NUMBER, resolveOhioDirection, isOhioBackward } = await import('../src/ohio.js');
+    assert.equal(OHIO_FIRST_TICKET_NUMBER, 0);
+    assert.deepEqual([resolveOhioDirection(50, 49), resolveOhioDirection(50, 0), resolveOhioDirection(50, 49, false)], [true, false, false]);
+    const sold = (x) => calculateSlotSoldTickets({ jurisdiction: 'OH', packSize: 50, isCountdown: true, ...x });
+    assert.equal(sold({ startTicket: 49, currentTicket: 40 }), 9);
+    assert.equal(sold({ startTicket: 49, currentTicket: 0, isSoldOut: true }), 50);
+    assert.equal(sold({ startTicket: 40, currentTicket: 45 }), 0);
+    assert.equal(sold({ startTicket: 0, currentTicket: 9, isCountdown: false }), 9);
+    for (const jurisdiction of ['GA', 'SC']) assert.equal(isOhioBackward({ jurisdiction, isCountdown: true }, { lotteryJurisdiction: jurisdiction }), false);
+  });
+
+  await test('Rule 39 (docs + server, GA, SC & OH): No default state; Ohio is opened by the admin only', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /Every store has its own state, and Ohio is opened by the admin only\.[^\n]*LOCKED/, 'Rule 39 must be locked in docs/OWNER_RULES.md');
+    const { resolveStoreLotteryEngine } = await import('../src/lotteryEngine.js');
+    for (const jurisdiction of [null, '', 'TX']) assert.equal(resolveStoreLotteryEngine({ storeId: 'store_x', jurisdiction }).ok, false, 'An unknown state is never Georgia');
+    const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+    assert.match(serverSrc, /ADMIN_ONLY_LOTTERY_STATES = new Set\(\['OH'\]\)/);
+    assert.equal(serverSrc.split('{ publicSignUp: true }').length - 1, 3, 'All 3 public sign-up routes refuse Ohio');
+    assert.match(serverSrc, /storeId: 'store_admin_test_oh'/);
+  });
+
+  await test('Rules 40 to 46 (docs + own tests, GA, SC & OH): corrections, put-back books and report emails', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    for (const [n, title] of [
+      [40, 'A report correction belongs to its own shift only.'], [41, "Correcting an old report never moves today's box."],
+      [42, 'Day totals and Reports totals show the REAL tickets when a book marked Sold Out by mistake is put back.'],
+      [43, "The Day Report email has the whole day, on the store's clock."], [44, "An email about an old report has that report's own numbers."],
+      [45, 'A book marked Sold Out and put back in the same shift is emailed as on the screen.'], [46, 'Who gets report emails, and when.']
+    ]) assert.ok(ownerRulesMd.split('\n').some(l => l.startsWith(`| ${n} | **${title}`) && l.includes('**LOCKED**')), `Rule ${n} must be locked in docs/OWNER_RULES.md`);
+    for (const [file, line] of [['test-batch-a-reports.test.mjs', 'BATCH A REPORT TESTS: 28 passed'], ['test-batch-a-emails.test.mjs', 'BATCH A EMAIL TESTS: 32 passed, 0 failed']]) {
+      const out = execFileSync(process.execPath, [path.join(ROOT, 'tests', file)], { cwd: ROOT, encoding: 'utf8', timeout: 120000 });
+      assert.ok(out.includes(line), `${file} must pass completely`);
     }
   });
 

@@ -354,7 +354,7 @@ export async function fetchAdminOverview() {
   } catch (err) { }
 
   const st = getLocalAdminState();
-  const clientStores = (st.stores || []).filter(s => !s?.isTestStore && s?.storeId !== 'store_admin_test_ga' && s?.storeId !== 'store_admin_test_sc');
+  const clientStores = (st.stores || []).filter(s => !s?.isTestStore && s?.storeId !== 'store_admin_test_ga' && s?.storeId !== 'store_admin_test_sc' && s?.storeId !== 'store_admin_test_oh');
   const totalStores = clientStores.length;
   const pendingApps = st.applications.filter(a => a.status === 'PENDING').length;
   const approvedStores = clientStores.filter(s => s.authorizationStatus === 'APPROVED').length;

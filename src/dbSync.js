@@ -127,7 +127,7 @@ export async function checkMySQLStatus() {
 }
 
 function cleanQueueStoreId(storeId) {
-  return String(storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo') || 'store_amigo')
+  return String(storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : '') || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '_');
 }
@@ -271,12 +271,12 @@ function migrateLegacyQueueForStore(legacyKey, targetKey, storeId) {
   const forThisStore = [];
   const otherStores = [];
   for (const item of legacyItems) {
-    const itemSid = cleanQueueStoreId(item?.storeId || item?.payload?.storeId || 'store_amigo');
-    if (itemSid === cleanTarget) {
+    const names = getItemStoreNames(item);
+    if (names.length > 0 && names.every(name => name === cleanTarget)) {
       forThisStore.push({
         ...item,
-        storeId: storeId || itemSid,
-        queueId: item.queueId || `mig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+        storeId: storeId || cleanTarget,
+        queueId: item.queueId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       });
     } else {
       otherStores.push(item);
@@ -284,9 +284,89 @@ function migrateLegacyQueueForStore(legacyKey, targetKey, storeId) {
   }
   if (forThisStore.length > 0) {
     const cur = readJsonList(targetKey);
-    writeJsonList(targetKey, [...cur, ...forThisStore]);
-    writeJsonList(legacyKey, otherStores);
+    if (writeJsonList(targetKey, [...cur, ...forThisStore])) writeJsonList(legacyKey, otherStores);
   }
+}
+
+// OWNER RULE 35: a waiting item of another store, or without a store name, is never sent. It stays on this device and is written in the audit trail.
+function getHeldItemsKey(storeId) { return `lotto_held_items_v1_${cleanQueueStoreId(storeId)}`; }
+
+function getItemStoreNames(item) {
+  return [item?.storeId, item?.payload?.storeId].map(v => String(v || '').trim()).filter(Boolean).map(cleanQueueStoreId);
+}
+
+// Returns a check: true when a waiting item does not belong to this store
+function makeOtherStoreCheck(storeId, currentState) {
+  const own = cleanQueueStoreId(storeId);
+  let ownBooks = null;
+  let otherBooks = null;
+  const addBooks = (set, text) => { for (const m of String(text || '').matchAll(/"packNumber":"?0*(\d+)/g)) set.add(m[1]); };
+  const loadBooks = () => {
+    ownBooks = new Set();
+    otherBooks = new Set();
+    addBooks(ownBooks, JSON.stringify(currentState || null));
+    for (const k of Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))) {
+      if (k?.startsWith(STORE_COPY_PREFIX)) addBooks(k === `${STORE_COPY_PREFIX}${storeId}` ? ownBooks : otherBooks, localStorage.getItem(k));
+    }
+  };
+  return (item) => {
+    const names = getItemStoreNames(item);
+    if (names.length === 0 || names.some(name => name !== own)) return true;
+    // An older version gave items without a store name to Amigo and marked them mig_
+    if (own === 'store_amigo' && String(item.queueId || '').startsWith('mig_') && !item.payload?.storeId) return true;
+    // Refused earlier because another store was signed in on the tab that made the sale
+    if (item.code === 'STORE_ACCESS_DENIED' && !/report/.test(String(item.kind || ''))) return true;
+    // Written into this store's list by a tab of another store: the book is only in the other store's copy
+    const books = new Set();
+    addBooks(books, JSON.stringify(item));
+    if (books.size === 0) {
+      const digits = String(item.payload?.barcode || item.barcode || '').replace(/\D/g, '');
+      if (digits.length >= 10) [digits.slice(4, 10), digits.slice(4, 11)].forEach(b => books.add(b.replace(/^0+/, '')));
+    }
+    if (books.size === 0) return false;
+    if (!ownBooks) loadBooks();
+    return ![...books].some(b => ownBooks.has(b)) && [...books].some(b => otherBooks.has(b));
+  };
+}
+
+function holdOtherStoreItems(storeId, isOtherStore) {
+  const heldKey = getHeldItemsKey(storeId);
+  for (const keyFn of [getPendingReportsKey, getPendingScansKey, getPendingInventoryKey]) {
+    const list = readJsonList(keyFn(storeId));
+    const other = list.filter(isOtherStore);
+    if (other.length > 0 && writeJsonList(heldKey, [...readJsonList(heldKey), ...other])) {
+      writeJsonList(keyFn(storeId), list.filter(x => !other.includes(x)));
+    }
+  }
+}
+
+// One audit entry for the items kept on this device. It is saved with the store's next normal save.
+function recordHeldItems(storeId, isOtherStore, currentState) {
+  if (!currentState || (typeof window !== 'undefined' && typeof window.__isAdminReadOnlyClientStore === 'function' && window.__isAdminReadOnlyClientStore(storeId))) return;
+  const items = [
+    ...readJsonList(getHeldItemsKey(storeId)),
+    ...readJsonList(LEGACY_PENDING_REPORTS_KEY).filter(isOtherStore),
+    ...readJsonList(LEGACY_PENDING_SCANS_KEY).filter(isOtherStore),
+    ...readJsonList(getFailedSyncKey(storeId)).filter(isOtherStore)
+  ];
+  if (items.length === 0) return;
+  let hash = 0;
+  for (const ch of items.map(x => x?.queueId || JSON.stringify(x)).join('|')) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+  const id = `held_${cleanQueueStoreId(storeId)}_${items.length}_${hash >>> 0}`;
+  const trail = Array.isArray(currentState.auditTrail) ? currentState.auditTrail : [];
+  if (trail.some(a => a?.id === id)) return;
+  currentState.auditTrail = [{
+    id,
+    action: 'WAITING_ITEMS_NOT_SENT',
+    timestamp: new Date().toISOString(),
+    storeId,
+    count: items.length,
+    reason: 'Waiting items of another store or without a store name were kept on this device and not sent',
+    items: items.slice(0, 50).map(x => {
+      const p = x?.payload || x || {};
+      return { queueId: x?.queueId || null, kind: x?.opType || x?.kind || x?.type || null, namedStore: p.storeId || x?.storeId || null, barcode: p.barcode || null, packNumber: p.packNumber || null, ticketNumber: p.ticketNumber ?? null, price: p.price ?? null, shiftNumber: p.shiftNumber ?? null, cashier: p.cashier || null, waitingSince: x?.queuedAt || x?.failedAt || null };
+    })
+  }, ...trail].slice(0, 500);
 }
 
 function readStoreQueue(keyFn, legacyKey, storeId) {
@@ -340,10 +420,11 @@ export async function retryFailedSyncItems(targetStoreId = null, currentState = 
   if (failed.length === 0) return { retried: 0, remainingFailed: 0 };
   const remaining = [];
   let retried = 0;
+  const isOtherStore = makeOtherStoreCheck(sid, currentState);
   for (const item of failed) {
     const kind = String(item?.kind || '');
     const payload = item?.payload;
-    if (!payload) { remaining.push(item); continue; }
+    if (!payload || isOtherStore(item)) { remaining.push(item); continue; }
     if (kind === 'day_report' || kind === 'shift_report') {
       const type = kind === 'shift_report' ? 'shift' : 'day';
       queueStoreItem(getPendingReportsKey, sid, { kind: 'report', type, storeId: sid, dedupKey: `${type}:${payload.clientReportId || item.queueId}`, payload });
@@ -419,7 +500,7 @@ function ensureClientReportId(type, data, storeId) {
 
 async function sendReportToServer(type, reportData, { isRetry = false, existingQueueId = null } = {}) {
   const endpoint = type === 'day' ? '/api/save-day-report' : '/api/save-shift-report';
-  const storeId = reportData.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
+  const storeId = reportData.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : '');
   const payload = { ...reportData, storeId };
   payload.clientReportId = ensureClientReportId(type, payload, storeId);
 
@@ -561,7 +642,10 @@ export async function syncPOSStateToDB(state, immediate = false, { timeoutMs = n
   }
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
 
-  const storeId = state.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
+  const storeId = state.storeId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : '');
+
+  // Store unknown: nothing is saved into any store
+  if (!storeId) return { ok: false, offline: false, persistedToDb: false, status: 400, error: 'Missing store' };
 
   const doSync = async () => {
     if (isBlankUnloadedState(state) && msSinceServerAnswered(storeId) === Infinity) {
@@ -682,7 +766,7 @@ export async function syncPOSStateToDB(state, immediate = false, { timeoutMs = n
 const activeQueueFlushes = new Map();
 
 export async function flushPendingOfflineQueues(currentState = null) {
-  const activeStoreId = currentState?.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo');
+  const activeStoreId = (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : '') || currentState?.storeId || '';
   if (activeQueueFlushes.has(activeStoreId)) {
     return activeQueueFlushes.get(activeStoreId);
   }
@@ -694,12 +778,18 @@ export async function flushPendingOfflineQueues(currentState = null) {
         await syncPOSStateToDB(currentState, true);
       }
 
+      const isOtherStore = makeOtherStoreCheck(activeStoreId, currentState);
+      if (activeStoreId) {
+        holdOtherStoreItems(activeStoreId, isOtherStore);
+        recordHeldItems(activeStoreId, isOtherStore, currentState);
+      }
+
       const pendingReports = readStoreQueue(getPendingReportsKey, LEGACY_PENDING_REPORTS_KEY, activeStoreId);
       if (pendingReports.length > 0) {
         const removeIds = new Set();
         for (const item of pendingReports) {
           const itemSid = item?.storeId || item?.payload?.storeId || activeStoreId;
-          if (itemSid !== activeStoreId) continue;
+          if (itemSid !== activeStoreId || isOtherStore(item)) continue;
           const res = await sendReportToServer(item?.type === 'shift' ? 'shift' : 'day', item.payload, { isRetry: true, existingQueueId: item.queueId });
           if (res?.ok || res?.permanent) {
             if (item?.queueId) removeIds.add(item.queueId);
@@ -713,7 +803,7 @@ export async function flushPendingOfflineQueues(currentState = null) {
         const removeIds = new Set();
         for (const scanItem of pendingScans) {
           const itemSid = scanItem?.storeId || activeStoreId;
-          if (itemSid !== activeStoreId) continue;
+          if (itemSid !== activeStoreId || isOtherStore(scanItem)) continue;
           const res = await sendScanToServer(scanItem?.payload || scanItem, { isRetry: true, existingQueueId: scanItem.queueId });
           if (res?.ok || res?.permanent) {
             if (scanItem?.queueId) removeIds.add(scanItem.queueId);
@@ -727,7 +817,7 @@ export async function flushPendingOfflineQueues(currentState = null) {
         const removeIds = new Set();
         for (const invItem of pendingInv) {
           const itemSid = invItem?.storeId || activeStoreId;
-          if (itemSid !== activeStoreId) continue;
+          if (itemSid !== activeStoreId || isOtherStore(invItem)) continue;
           const res = await sendInventoryOpToServer(invItem.opType, invItem.payload, { isRetry: true, existingQueueId: invItem.queueId });
           if (res?.ok || res?.permanent) {
             if (invItem?.queueId) removeIds.add(invItem.queueId);
@@ -754,7 +844,7 @@ export async function clearPOSStateOnDB(targetStoreId = null) {
     clearTimeout(syncDebounceTimer);
     syncDebounceTimer = null;
   }
-  const storeId = targetStoreId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
+  const storeId = targetStoreId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : '');
   try {
     const res = await fetch(`/api/clear-pos-state?storeId=${encodeURIComponent(storeId)}`, {
       method: 'POST',
@@ -780,7 +870,7 @@ export async function clearPOSStateOnDB(targetStoreId = null) {
 export async function syncHistoricalShiftsToDB(shiftHistory = []) {
   if (!Array.isArray(shiftHistory) || shiftHistory.length === 0) return;
   try {
-    const storeId = typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo';
+    const storeId = typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : '';
     const res = await fetch(`/api/shift-reports?storeId=${encodeURIComponent(storeId)}`, { headers: getAuthHeaders({ 'x-store-id': storeId }), signal: AbortSignal.timeout(4000) });
     if (!res.ok) return;
     const data = await res.json();
@@ -809,7 +899,7 @@ export async function syncHistoricalShiftsToDB(shiftHistory = []) {
 }
 
 async function sendScanToServer(scanData, { isRetry = false, existingQueueId = null } = {}) {
-  const storeId = scanData.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo');
+  const storeId = scanData.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : '');
   const payload = {
     ...scanData,
     storeId,
@@ -857,7 +947,7 @@ export async function logTicketScanToDB(scanData) {
 
 async function sendInventoryOpToServer(opType, bodyPayload, { isRetry = false, existingQueueId = null } = {}) {
   const endpoint = opType === 'configure_ticket' ? '/api/inventory/configure-ticket' : '/api/inventory/pending-ticket';
-  const storeId = bodyPayload.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : 'store_amigo');
+  const storeId = bodyPayload.storeId || (typeof window !== 'undefined' && typeof window.getCurrentStoreId === 'function' ? window.getCurrentStoreId() : '');
   const payload = { ...bodyPayload, storeId };
   const dedupKey = `${opType}:${storeId}:${payload.barcode || ''}`;
   try {
@@ -904,7 +994,7 @@ export async function configureTicketOnDB(configData) {
 }
 
 export async function loadPOSStateFromDB(targetStoreId = null, { timeoutMs = null } = {}) {
-  const storeId = targetStoreId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : 'store_amigo');
+  const storeId = targetStoreId || (typeof window !== 'undefined' && window.getCurrentStoreId ? window.getCurrentStoreId() : '');
   try {
     const headers = getAuthHeaders({ 'x-store-id': storeId });
     const res = await fetch(`/api/load-pos-state?storeId=${encodeURIComponent(storeId)}`, { headers, signal: AbortSignal.timeout(timeoutMs || (serverAnsweredAt.has(storeId) ? 4000 : 20000)) });

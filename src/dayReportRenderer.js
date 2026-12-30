@@ -463,7 +463,7 @@ export function openDayReportModal(getStateOrState, sfx = null, options = {}) {
     const reportSavePayload = {
       ...data,
       storeId: currentState?.storeId || data?.storeId,
-      clientReportId: data?.clientReportId || `day_${currentState?.storeId || 'store_amigo'}_${data?.reportDate || ''}_r${Number(currentState?.serverRevision) || 0}_${Math.round((Number(data?.totalSales) || 0) * 100)}_${Array.isArray(data?.boxes) ? data.boxes.length : 0}`
+      clientReportId: data?.clientReportId || `day_${currentState?.storeId || data?.storeId || ''}_${data?.reportDate || ''}_r${Number(currentState?.serverRevision) || 0}_${Math.round((Number(data?.totalSales) || 0) * 100)}_${Array.isArray(data?.boxes) ? data.boxes.length : 0}`
     };
     saveDayReportToDB(reportSavePayload).then(ok => {
       if (!ok) {

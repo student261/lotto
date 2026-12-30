@@ -33,6 +33,7 @@ import {
   resolveInventoryRecordGameNumber,
   resolveStrictStoreJurisdiction
 } from './lotteryEngine.js';
+import { isOhioRecord } from './ohio.js';
 
 export const AMIGO_DAY_REPORT_REFERENCE = {
   isLive: false,
@@ -539,6 +540,86 @@ export function getCorrectionsForDate(state = null, targetDate = null) {
   return list.filter(c => !c.date || isSameBusinessDay(c.date, targetDate));
 }
 
+// Which shift a correction belongs to: the last shift with that book on the corrected report that had started
+// when the correction was made. Earlier shifts, later shifts and other days keep their own real numbers.
+const timeMs = (v) => (v ? (new Date(v).getTime() || 0) : 0);
+const shiftHasCorrectedBook = (h, c) => {
+  const packs = [c.origPackNumber, c.packNumber, c.newPackNumber].filter(Boolean);
+  const isFullBook = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
+  return [...(h?.soldOutSnapshot || []), ...(h?.slotsSnapshot || [])].some(r =>
+    r && r.packNumber && r.packNumber !== '---' && !r.carriedOverSoldOut && Boolean(r.isFullBookSale) === isFullBook &&
+    (isFullBook || Number(r.boxNumber) === Number(c.boxNumber ?? c.box)) &&
+    (packs.length === 0 || packs.some(p => isPackNumberMatch(r.packNumber, p)))
+  );
+};
+const startOf = (h) => timeMs(h?.startedAt || h?.endedAt);
+export function isCorrectionForShift(state, shift, c) {
+  if (c.ownerShiftStart) return startOf(shift) === timeMs(c.ownerShiftStart);
+  if (startOf(shift) > (timeMs(c.correctedAt) || Infinity)) return false;
+  const owner = findCorrectionOwner(state, c);
+  return Boolean(owner) && startOf(owner) === startOf(shift);
+}
+function findCorrectionOwner(state, c, skipLive = false) {
+  const madeAt = timeMs(c.correctedAt) || Infinity;
+  const live = { startedAt: state?.shiftStartedAt, endedAt: state?.shiftStatus === 'SHIFT_ENDED' ? state.shiftEndedAt : null, slotsSnapshot: state?.slots, soldOutSnapshot: state?.soldOutThisShift };
+  const past = (Array.isArray(state?.shiftHistory) ? state.shiftHistory : []).filter(h => h && startOf(h) !== startOf(live)).sort(compareShiftsChronologically);
+  const started = (skipLive ? past : [...past, live]).filter(h => startOf(h) <= madeAt);
+  const madeOnItsOwnDay = !c.date || isSameBusinessDay(c.date, c.correctedAt);
+  return started.filter((h, i) =>
+    !c.date || isSameBusinessDay(c.date, h.endedAt || (h === live ? new Date() : h.startedAt)) || (madeOnItsOwnDay && i === started.length - 1)
+  ).findLast(h => shiftHasCorrectedBook(h, c));
+}
+// A corrected day line can hold more than one shift. The corrected shift gets only its own part of that number:
+// the day number less what the earlier shifts of that day already sold.
+export function getShiftPartOfCorrection(c) {
+  if (!c || !(Number(c.earlierSold) > 0)) return c;
+  const newSold = Math.max(0, Number(c.newSold || 0) - Number(c.earlierSold));
+  const orig = c.original || {};
+  const origSold = Math.max(0, Number(orig.sold || 0) - Number(c.earlierSold));
+  return {
+    ...c, newSold, newOpen: Number(c.ownerShiftOpen), newAmount: Number((newSold * Number(c.newPrice ?? c.price ?? 0)).toFixed(2)),
+    original: { ...orig, open: String(c.ownerShiftOpen).padStart(3, '0'), sold: origSold, amount: Number((origSold * Number(orig.price ?? c.price ?? 0)).toFixed(2)) }
+  };
+}
+// Which shift the correction is for, when earlier shifts of the same day sold tickets of the same book too
+function ownerShiftFields(state, entry, targetDate) {
+  const soldOn = (st) => {
+    const line = matchReportLineForCorrection(computeScreenDayReportData(st, { showEmptyBoxes: false, targetDate })?.boxes || [], { ...entry, newPackNumber: entry.origPackNumber, packNumber: entry.origPackNumber });
+    return line && !line.isCarriedSoldOut ? { sold: Number(line.sold || 0), close: parseInt(line.close, 10) || 0 } : null;
+  };
+  // The same report as it was when the shift before the owner was closed
+  const before = (owner) => {
+    const past = (state.shiftHistory || []).filter(h => h && startOf(h) < startOf(owner)).sort(compareShiftsChronologically);
+    const last = past.pop();
+    if (!last || !isSameBusinessDay(last.endedAt || last.startedAt, targetDate || new Date())) return null;
+    const isOtherDay = targetDate && !isSameBusinessDay(targetDate, new Date());
+    return soldOn({
+      ...state, shiftHistory: isOtherDay ? [...past, last] : past, slots: last.slotsSnapshot || [], soldOutThisShift: last.soldOutSnapshot || [],
+      shiftNumber: last.shiftNumber, shiftStatus: 'SHIFT_ENDED', shiftStartedAt: last.startedAt, shiftEndedAt: last.endedAt
+    });
+  };
+  let owner = findCorrectionOwner(state, entry);
+  const lastClosed = findCorrectionOwner(state, entry, true);
+  if (!owner || !lastClosed) return {};
+  const closedPart = before(startOf(owner) === startOf(lastClosed) ? { startedAt: new Date(startOf(owner) + 1).toISOString() } : owner);
+  // A running shift that did not sell this book yet: the correction is for the last closed shift
+  if (startOf(owner) !== startOf(lastClosed) && (soldOn(state)?.sold || 0) <= (closedPart?.sold || 0)) owner = lastClosed;
+  const ownerShiftStart = owner.startedAt || owner.endedAt;
+  const earlier = before(owner);
+  if (!(earlier?.sold > 0)) return owner === lastClosed && startOf(lastClosed) !== startOf(findCorrectionOwner(state, entry)) ? { ownerShiftStart } : {};
+  return { ownerShiftStart, earlierSold: earlier.sold, ownerShiftOpen: earlier.close };
+}
+// True when the corrected shift was closed after the correction: its saved line already has the corrected number
+function isCorrectionInSavedShift(state, c) {
+  const madeAt = timeMs(c.correctedAt);
+  if (!madeAt || timeMs(state?.shiftStartedAt) <= madeAt) return false;
+  const last = (Array.isArray(state?.shiftHistory) ? state.shiftHistory : []).filter(h => h && timeMs(h.startedAt) > 0 && timeMs(h.startedAt) <= madeAt).sort(compareShiftsChronologically).pop();
+  return Boolean(last) && isCorrectionForShift(state, last, c);
+}
+export function getCorrectionsForShift(state = null, shift = null) {
+  return getCorrectionsForDate(state).filter(c => isCorrectionForShift(state, shift, c)).map(getShiftPartOfCorrection);
+}
+
 function matchReportLineForCorrection(boxes = [], corr = {}) {
   const isCorrFullBook = Boolean(corr.isFullBookSale || String(corr.boxNumber ?? corr.box ?? '').trim() === '—');
   const boxNum = isCorrFullBook ? null : Number(corr.boxNumber ?? corr.box ?? 0);
@@ -722,11 +803,11 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
 
   if (!Array.isArray(state.dayReportCorrections)) state.dayReportCorrections = [];
   const reportDateStr = baseReport?.date || new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
-  const boxNum = Number(targetLine.boxNumber ?? targetLine.box);
+  const boxNum = targetLine.isFullBookSale ? '—' : Number(targetLine.boxNumber ?? targetLine.box);
   const packNum = curPack;
   const existingIdx = state.dayReportCorrections.findIndex(c =>
     c &&
-    Number(c.boxNumber ?? c.box) === boxNum &&
+    (targetLine.isFullBookSale ? Boolean(c.isFullBookSale) : Number(c.boxNumber ?? c.box) === boxNum) &&
     (
       String(c.origPackNumber || c.packNumber || '') === packNum ||
       isPackNumberMatch(packNum, c.origPackNumber || c.packNumber) ||
@@ -754,7 +835,10 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
       s && Number(s.boxNumber) === boxNum &&
       (!origPackNumber || !s.packNumber || isPackNumberMatch(s.packNumber, origPackNumber))
     );
-    if (liveSlot && !liveSlot.isSoldOut) {
+    // An old report moves the box only when the box still stands where that report closed it (nothing sold since)
+    const boxStillAtThatClose = isSameBusinessDay(reportDateStr, new Date()) ||
+      [curClose, prevCorr?.original?.close].some(v => v !== undefined && v !== null && Number(v) === Number(liveSlot?.currentTicket));
+    if (liveSlot && !liveSlot.isSoldOut && boxStillAtThatClose) {
       liveSlot.currentTicket = newClose;
       const recomputedSlotSold = calculateSlotSoldTickets(liveSlot, null, null, corrCtx);
       if (liveSlot.packCumulativeSold !== undefined && liveSlot.packCumulativeSold !== null) {
@@ -781,6 +865,7 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
     shift: String(input.shift || ''),
     box: boxNum,
     boxNumber: boxNum,
+    ...(targetLine.isFullBookSale ? { isFullBookSale: true } : {}),
     origPackNumber,
     packNumber: newPackNumber,
     newPackNumber,
@@ -807,6 +892,8 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
     correctedByRole,
     correctedAt: nowIso
   };
+
+  Object.assign(entry, ownerShiftFields(state, entry, targetDate));
 
   if (existingIdx >= 0) {
     state.dayReportCorrections[existingIdx] = entry;
@@ -837,9 +924,85 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
   return { success: true, correction: entry };
 }
 
+// A book marked Sold Out in a closed shift by mistake and seen again in a later shift was not sold out: its real
+// tickets are the ones up to the ticket where it was put back. Returns Map(saved record -> record with the real numbers).
+// The saved shifts themselves are never changed.
+export function getPutBackSoldOuts(state = null) {
+  const out = new Map();
+  const past = (Array.isArray(state?.shiftHistory) ? state.shiftHistory : []).filter(Boolean).sort(compareShiftsChronologically);
+  if (!past.some(h => (h.soldOutSnapshot || []).length > 0)) return out;
+  const eng = resolveStateEngineCtx(state);
+  const jur = eng.ok ? eng.jurisdiction : (state?.lotteryJurisdiction || null);
+  const samePack = (a, b) => (eng.ok
+    ? matchStoreLotteryPack(a, b, state?.customGames, jur, state?.storeId)
+    : isStrictPackCollision(a, b, state?.customGames, null));
+  const keyOf = (r) => String(r.packNumber).replace(/\D/g, '').slice(0, 5);
+  const liveIsArchived = past.some(h => h.startedAt && h.startedAt === state?.shiftStartedAt);
+  const all = liveIsArchived ? past : [...past, { slotsSnapshot: state?.slots, soldOutSnapshot: state?.soldOutThisShift }];
+  const seen = new Map();
+  all.forEach((h, idx) => {
+    const books = [...(h.slotsSnapshot || []).filter(s => s && isBoxActive(s)), ...(h.soldOutSnapshot || [])];
+    for (const r of books) {
+      if (!r?.packNumber || r.isFullBookSale || r.startTicket === undefined || r.startTicket === null) continue;
+      const k = keyOf(r);
+      if (!seen.has(k)) seen.set(k, []);
+      seen.get(k).push({ idx, r });
+    }
+  });
+  past.forEach((h, idx) => {
+    for (const so of (h.soldOutSnapshot || [])) {
+      if (!isTrueSoldOutRecord(so) || so.isFullBookSale || !so.packNumber) continue;
+      const sameBook = (seen.get(keyOf(so)) || []).filter(x => x.idx >= idx && x.r !== so && samePack(x.r, so));
+      const again = sameBook.find(x => x.idx > idx);
+      if (!again || sameBook.some(x => x.idx === idx)) continue;
+      if (getCorrectionsForShift(state, h).some(c => shiftHasCorrectedBook({ soldOutSnapshot: [so] }, c))) continue;
+      const wasSold = calculateSoldOutRecordTickets(so, eng);
+      const sold = Math.min(wasSold, Math.max(0, calculateSlotSoldTickets({
+        ...so, currentTicket: again.r.startTicket, closeTicket: again.r.startTicket, status: 'ACTIVE', isSoldOut: false, packCumulativeSoldBase: 0
+      }, null, null, eng)));
+      const salesAmount = Number((sold * (Number(so.price) || 0)).toFixed(2));
+      out.set(so, {
+        ...so, closeTicket: again.r.startTicket, currentTicket: again.r.startTicket, ticketsSold: sold, salesAmount, isSoldOut: false, putBackLater: true,
+        overTickets: wasSold - sold, overSales: calculateSoldOutRecordSalesAmount(so, eng) - salesAmount
+      });
+    }
+  });
+  return out;
+}
+/** Tickets and dollars that closed shifts counted too much for books that were put back later. */
+export function getPutBackOvercount(shifts = [], putBacks = new Map()) {
+  const total = { tickets: 0, sales: 0 };
+  if (putBacks.size === 0) return total;
+  for (const h of (shifts || [])) for (const so of (h?.soldOutSnapshot || [])) {
+    const real = putBacks.get(so);
+    if (real) { total.tickets += real.overTickets; total.sales += real.overSales; }
+  }
+  return total;
+}
+// Records of one day: put-back books with their real numbers. A book that was really sold out later that day in the same box is one full book.
+const withRealPutBacks = (records, putBacks) => (putBacks.size === 0 ? records : records.map(so => (
+  putBacks.has(so) && !records.some(x => x !== so && !putBacks.has(x) && isTrueSoldOutRecord(x) && Number(x.boxNumber) === Number(so.boxNumber) && isPackNumberMatch(x.packNumber, so.packNumber))
+    ? putBacks.get(so) : so
+)));
+// A put-back book is one normal line: its tickets before the mistake and after it are added together.
+function joinPutBackRows(boxes) {
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const cur = boxes[i];
+    if (!cur.putBackPart) continue;
+    const next = boxes[i + 1];
+    delete cur.putBackPart; delete cur.soldLabel; delete cur.isReturned;
+    Object.assign(cur, { highlight: '', isSoldOut: false });
+    if (!next || next.isUnscanned || Number(next.box) !== Number(cur.box) || !isPackNumberMatch(next.pack, cur.pack)) continue;
+    if (cur.sold > 0) next.open = cur.open;
+    next.sold += cur.sold;
+    next.total += cur.total;
+    boxes.splice(i, 1);
+  }
+}
+
 /** Apply matching dayReportCorrections to shift report rows identically to day reports. */
-export function applyCorrectionsToShiftRows(rows = [], state = null, targetDate = null) {
-  const corrs = getCorrectionsForDate(state, targetDate);
+export function applyCorrectionsToShiftRows(rows = [], state = null, targetDate = null, shift = null) {
+  const corrs = shift ? getCorrectionsForShift(state, shift) : getCorrectionsForDate(state, targetDate);
   if (!Array.isArray(rows) || corrs.length === 0) return rows;
   return rows.map(row => {
     const corr = corrs.find(c => {
@@ -882,6 +1045,17 @@ export function applyCorrectionsToShiftRows(rows = [], state = null, targetDate 
       carriesForward: Boolean(corr.carriesForward)
     };
   });
+}
+
+// A book that was sold out and put back later the same day: its new row starts after the sold-out row,
+// so no ticket is counted twice. Other Georgia and South Carolina books get the list back unchanged.
+function shiftsSinceSoldOut(shifts, slot, jur, isSamePack, putBacks) {
+  const isOhio = isOhioRecord(slot, { jurisdiction: jur });
+  if (!isOhio && putBacks.size === 0) return shifts;
+  const i = shifts.findLastIndex(h => (h?.soldOutSnapshot || []).some(so => isSamePack(so) && (isOhio || putBacks.has(so))));
+  if (i < 0) return shifts;
+  const stillInBox = (shifts[i].slotsSnapshot || []).some(s => s && isSamePack(s) && isBoxActive(s));
+  return shifts.slice(stillInBox ? i : i + 1);
 }
 
 function findLastVerifiedCloseTicket(shiftsList, boxNum, refSlot, state, reportEng, reportJur) {
@@ -1163,6 +1337,20 @@ function appendDayReportFullBookSales(dedupedList, boxes, priceMap, state, eng, 
   return { addedTickets, addedSales };
 }
 
+// Tickets of the corrected book sold in shifts that started after the correction was made (the correction could not know them)
+function salesAfterCorrection(state, options, rows, targetRow, corr) {
+  const madeAt = timeMs(corr.ownerShiftStart || corr.correctedAt);
+  const isAfter = (v) => madeAt > 0 && timeMs(v) > madeAt;
+  const samePack = (b) => b && !b.isEmpty && Number(b.boxNumber ?? b.box) === Number(targetRow.boxNumber ?? targetRow.box) && isPackNumberMatch(b.packNumber ?? b.pack, targetRow.pack);
+  if (targetRow.isFullBookSale || rows.filter(samePack).length !== 1) return null;
+  const date = options.targetDate || options.date || null;
+  const isToday = !date || isSameBusinessDay(date, new Date());
+  const shiftHistory = (Array.isArray(state?.shiftHistory) ? state.shiftHistory : []).filter(h => h && isAfter(h.startedAt));
+  if (isToday ? !isAfter(state?.shiftStartedAt) : !shiftHistory.some(h => isSameBusinessDay(h.endedAt || h.startedAt, date))) return null;
+  const row = computeScreenDayReportData({ ...state, shiftHistory }, options).boxes.find(samePack);
+  return row ? { sold: Number(row.sold) || 0, total: Number(row.total) || 0 } : null;
+}
+
 export function getScreenDayReportData(state, options = {}) {
   const report = computeScreenDayReportData(state, options);
   if (!report || !Array.isArray(report.boxes)) return report;
@@ -1257,7 +1445,8 @@ export function getScreenDayReportData(state, options = {}) {
       const effCloseNum = hasSubsequentProgressAfterCarry
         ? curRowClose
         : Number(corr.newClose ?? corr.newValue?.close ?? curRowClose);
-      const newCloseStr = String(effCloseNum).padStart(3, '0');
+      const later = hasSubsequentProgressAfterCarry ? null : salesAfterCorrection(state, options, enrichedBoxes, targetRow, corr);
+      const newCloseStr = String(later ? curRowClose : effCloseNum).padStart(3, '0');
       const newSold = hasSubsequentProgressAfterCarry
         ? calculateSlotSoldTickets({
           packSize: Number(targetRow.packSize || 100),
@@ -1266,11 +1455,11 @@ export function getScreenDayReportData(state, options = {}) {
           currentTicket: curRowClose,
           isCountdown: Boolean(targetRow.isCountdown)
         }, null, null, engCtx)
-        : Number(corr.newSold ?? corr.newValue?.sold ?? preSold);
+        : Number(corr.newSold ?? corr.newValue?.sold ?? preSold) + (later?.sold || 0);
       const nextPrice = corr.newPrice !== undefined ? Number(corr.newPrice) : (corr.price !== undefined ? Number(corr.price) : (Number(targetRow.price) || 1));
       const newAmt = hasSubsequentProgressAfterCarry
         ? Number((newSold * nextPrice).toFixed(2))
-        : Number(corr.newAmount ?? corr.newValue?.amount ?? (newSold * nextPrice));
+        : Number(corr.newAmount ?? corr.newValue?.amount ?? ((newSold - (later?.sold || 0)) * nextPrice)) + (later?.total || 0);
       const nextPack = String(corr.newPackNumber || corr.packNumber || targetRow.packNumber || targetRow.pack || '').trim();
       const nextGameNum = corr.newGameNumber !== undefined ? String(corr.newGameNumber) : (corr.gameNumber !== undefined ? String(corr.gameNumber) : targetRow.gameNumber);
       const nextGameName = String(corr.newGameName || corr.gameName || targetRow.gameName || targetRow.game || '').trim();
@@ -1302,7 +1491,7 @@ export function getScreenDayReportData(state, options = {}) {
       appliedCorrections.push(corr);
 
       const shiftIdx = (Number(corr.shift) || 0) - 1;
-      if (Array.isArray(report.shifts) && report.shifts.length > 0) {
+      if (Array.isArray(report.shifts) && report.shifts.length > 0 && !isCorrectionInSavedShift(state, corr)) {
         const sTarget = (shiftIdx >= 0 && report.shifts[shiftIdx]) ? report.shifts[shiftIdx] : report.shifts[report.shifts.length - 1];
         if (sTarget) {
           sTarget.total = Math.max(0, Number(sTarget.total || 0) + (newAmt - preAmt));
@@ -1328,6 +1517,15 @@ export function getScreenDayReportData(state, options = {}) {
     .map(([price, info]) => ({ price, count: info.count, total: info.total }));
   const finalInstantSales = appliedCorrections.length > 0 ? sub.totalAmount : Number(report.totalInstantSales ?? report.totalScratcherSales ?? sub.totalAmount);
   const finalTotalTickets = appliedCorrections.length > 0 ? sub.totalTickets : Number(report.totalTickets ?? sub.totalTickets);
+  const reportDay = options.targetDate || options.date || null;
+  if (appliedCorrections.some(c => isCorrectionInSavedShift(state, c)) && report.shifts?.length > 0 && (!reportDay || isSameBusinessDay(reportDay, new Date()))) {
+    // Today's running shift gets what is left after the closed shifts' own saved lines
+    const running = report.shifts[report.shifts.length - 1];
+    const closed = report.shifts.slice(0, -1);
+    const over = getPutBackOvercount((state.shiftHistory || []).filter(h => h && isSameBusinessDay(h.endedAt || h.startedAt, new Date())), getPutBackSoldOuts(state));
+    running.total = Math.max(0, finalInstantSales + over.sales - closed.reduce((a, s) => a + Number(s.total || 0), 0));
+    running.tickets = Math.max(0, finalTotalTickets + over.tickets - closed.reduce((a, s) => a + Number(s.tickets || 0), 0));
+  }
   const cashes = Number(report.cashes || 0);
   const onlineSales = Number(report.onlineSales || 0);
   const onlineCashes = Number(report.onlineCashes || 0);
@@ -1513,8 +1711,9 @@ function computeScreenDayReportData(state, options = {}) {
       shiftsOnDate.forEach(h => {
         (h.soldOutSnapshot || []).forEach(so => allSoldOutOnDate.push(so));
       });
+      const putBacks = getPutBackSoldOuts(state);
 
-      const dedupedOnDate = deduplicateSoldOutRecords(allSoldOutOnDate, {
+      const dedupedOnDate = deduplicateSoldOutRecords(withRealPutBacks(allSoldOutOnDate, putBacks), {
         includeReturns: true,
         customGames: state?.customGames,
         jurisdiction: histJur,
@@ -1572,7 +1771,8 @@ function computeScreenDayReportData(state, options = {}) {
               ? { isCountdown: false }
               : (typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown })),
             isSoldOut: !sp.isReturned,
-            isReturned: Boolean(sp.isReturned)
+            isReturned: Boolean(sp.isReturned),
+            ...(sp.putBackLater ? { putBackPart: true } : {})
           });
           boxHasRows = true;
         });
@@ -1627,7 +1827,8 @@ function computeScreenDayReportData(state, options = {}) {
               ? matchStoreLotteryPack(s, lastSlot, state?.customGames, histJur, state?.storeId)
               : isStrictPackCollision(s, lastSlot, state?.customGames, null)
           );
-          const firstShiftWithPack = shiftsOnDate.find(h => (h.slotsSnapshot || []).some(samePack));
+          const packShifts = shiftsSinceSoldOut(shiftsOnDate, lastSlot, histJur, samePack, putBacks);
+          const firstShiftWithPack = packShifts.find(h => (h.slotsSnapshot || []).some(samePack));
           const firstSlot = firstShiftWithPack ? (firstShiftWithPack.slotsSnapshot || []).find(samePack) : null;
           const openTix = (firstSlot && typeof firstSlot.startTicket === 'number')
             ? firstSlot.startTicket
@@ -1636,7 +1837,7 @@ function computeScreenDayReportData(state, options = {}) {
           let closeTix = typeof lastSlot.currentTicket === 'number' ? lastSlot.currentTicket : openTix;
           let forceZero = false;
           if (isUnscannedCarryForward) {
-            const verifiedPrevClose = findLastVerifiedCloseTicket(shiftsOnDate.slice(0, -1), b, lastSlot, state, histEng, histJur);
+            const verifiedPrevClose = findLastVerifiedCloseTicket(packShifts.slice(0, -1), b, lastSlot, state, histEng, histJur);
             if (verifiedPrevClose !== null) {
               closeTix = verifiedPrevClose;
             } else {
@@ -1725,6 +1926,8 @@ function computeScreenDayReportData(state, options = {}) {
           });
         }
       }
+
+      joinPutBackRows(boxes);
 
       const fbsHistTotals = appendDayReportFullBookSales(dedupedOnDate, boxes, priceMap, state, histEng, histJur);
       totalTickets += fbsHistTotals.addedTickets;
@@ -1896,9 +2099,13 @@ function computeScreenDayReportData(state, options = {}) {
   const reportJur = reportEng.ok ? reportEng.jurisdiction : null;
 
   // Day Report finds the day's true opening ticket across ALL shifts today for this exact physical pack
+  const putBacks = getPutBackSoldOuts(state);
+  const pastShiftsOfPack = (slot) => shiftsSinceSoldOut(todayPastShifts, slot, reportJur, s =>
+    s && Number(s.boxNumber) === Number(slot.boxNumber) && s.packNumber && matchStoreLotteryPack(s, slot, state?.customGames, reportJur, state?.storeId), putBacks
+  );
   const getDayOpenTicket = (slot) => {
     if (aggregateDay && slot?.boxNumber && slot?.packNumber && todayPastShifts.length > 0) {
-      for (const h of todayPastShifts) {
+      for (const h of pastShiftsOfPack(slot)) {
         if (!Array.isArray(h.slotsSnapshot)) continue;
         const pastSlot = h.slotsSnapshot.find(s =>
           s && Number(s.boxNumber) === Number(slot.boxNumber) && s.packNumber && (
@@ -1924,7 +2131,7 @@ function computeScreenDayReportData(state, options = {}) {
   }
   (state?.soldOutThisShift || []).forEach(so => allSoldOutToday.push(so));
 
-  const dedupedToday = deduplicateSoldOutRecords(allSoldOutToday, {
+  const dedupedToday = deduplicateSoldOutRecords(withRealPutBacks(allSoldOutToday, putBacks), {
     includeReturns: true,
     customGames: state?.customGames,
     jurisdiction: reportJur,
@@ -1975,7 +2182,8 @@ function computeScreenDayReportData(state, options = {}) {
             ? { isCountdown: false }
             : (typeof sp.isCountdown === 'boolean' ? { isCountdown: sp.isCountdown } : { isCountdown: life.isCountdown })),
           isSoldOut: !sp.isReturned,
-          isReturned: Boolean(sp.isReturned)
+          isReturned: Boolean(sp.isReturned),
+          ...(sp.putBackLater ? { putBackPart: true } : {})
         });
         boxHasRows = true;
       });
@@ -2033,7 +2241,7 @@ function computeScreenDayReportData(state, options = {}) {
       let forceZero = false;
       if (isClosedUnverified) {
         const verifiedPrevClose = aggregateDay
-          ? findLastVerifiedCloseTicket(todayPastShifts, b, slot, state, reportEng, reportJur)
+          ? findLastVerifiedCloseTicket(pastShiftsOfPack(slot), b, slot, state, reportEng, reportJur)
           : null;
         if (verifiedPrevClose !== null) {
           closeTix = verifiedPrevClose;
@@ -2127,6 +2335,8 @@ function computeScreenDayReportData(state, options = {}) {
     }
   }
 
+  joinPutBackRows(boxes);
+
   const fbsLiveTotals = appendDayReportFullBookSales(dedupedToday, boxes, priceMap, state, reportEng, reportJur);
   totalTickets += fbsLiveTotals.addedTickets;
   totalInstantSales += fbsLiveTotals.addedSales;
@@ -2168,8 +2378,9 @@ function computeScreenDayReportData(state, options = {}) {
     ? new Date(state.shiftEndedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
     : (isCurrentEnded ? timeStr : 'Present');
   const currentShiftTime = `${openTime} – ${currentCloseTime}`;
-  const pastShiftsSales = shifts.reduce((acc, s) => acc + (s.total || 0), 0);
-  const pastShiftsTickets = shifts.reduce((acc, s) => acc + (s.tickets || 0), 0);
+  const putBackOver = getPutBackOvercount(todayPastShifts, putBacks);
+  const pastShiftsSales = shifts.reduce((acc, s) => acc + (s.total || 0), 0) - putBackOver.sales;
+  const pastShiftsTickets = shifts.reduce((acc, s) => acc + (s.tickets || 0), 0) - putBackOver.tickets;
   const isShiftActive = state?.shiftStatus === 'IN_PROGRESS' || isCurrentEnded || Boolean(state?.shiftStartedAt) || (totalInstantSales > 0 || totalTickets > 0);
   if (isShiftActive) {
     shifts.push({
@@ -2281,8 +2492,10 @@ export function getTodayVsYesterdayComparison(state) {
 
   // 1. TODAY'S TOTALS (past closed shifts of today + current shift)
   const todayPastShifts = (state?.shiftHistory || []).filter(h => isToday(h.endedAt || h.startedAt));
-  const todayPastTickets = todayPastShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0);
-  const todayPastRevenue = todayPastShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).sales, 0);
+  const cmpPutBacks = getPutBackSoldOuts(state);
+  const todayOver = getPutBackOvercount(todayPastShifts, cmpPutBacks);
+  const todayPastTickets = todayPastShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0) - todayOver.tickets;
+  const todayPastRevenue = todayPastShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).sales, 0) - todayOver.sales;
   const todayPastCashes = todayPastShifts.reduce((acc, h) => acc + Number(h.cashes || 0), 0);
   const todayPastOnline = todayPastShifts.reduce((acc, h) => acc + Number(h.onlineSales || 0), 0);
   const todayPastOnlineCashes = todayPastShifts.reduce((acc, h) => acc + Number(h.onlineCashes || 0), 0);
@@ -2346,8 +2559,9 @@ export function getTodayVsYesterdayComparison(state) {
 
   // 2. YESTERDAY'S TOTALS (from actual recorded shift history of yesterday)
   const yesterdayShifts = (state?.shiftHistory || []).filter(h => isYesterday(h.endedAt || h.startedAt));
-  const yesterdayTickets = yesterdayShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0);
-  const yesterdayRevenue = yesterdayShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).sales, 0);
+  const yesterdayOver = getPutBackOvercount(yesterdayShifts, cmpPutBacks);
+  const yesterdayTickets = yesterdayShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).tickets, 0) - yesterdayOver.tickets;
+  const yesterdayRevenue = yesterdayShifts.reduce((acc, h) => acc + resolveHistoricalShiftTotals(h).sales, 0) - yesterdayOver.sales;
   const yesterdayCashes = yesterdayShifts.reduce((acc, h) => acc + Number(h.cashes || 0), 0);
   const yesterdayOnline = yesterdayShifts.reduce((acc, h) => acc + Number(h.onlineSales || 0), 0);
   const yesterdayOnlineCashes = yesterdayShifts.reduce((acc, h) => acc + Number(h.onlineCashes || 0), 0);

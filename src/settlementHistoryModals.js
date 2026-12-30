@@ -4,7 +4,7 @@
 // =============================================================
 
 import { toTitleCaseGameName, calculateExpectedDrawerCash, resolveHistoricalShiftTotals } from './data.js';
-import { getScreenDayReportData } from './dayReportData.js';
+import { getScreenDayReportData, getPutBackSoldOuts, getPutBackOvercount } from './dayReportData.js';
 import { sfx } from './audio.js';
 import { getAuthHeaders } from './dbSync.js';
 
@@ -181,7 +181,7 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
   const emailBtn = document.getElementById('btnDsEmail');
   emailBtn?.addEventListener('click', () => {
     sfx.keypad();
-    const isAmigo = (state?.storeId || 'store_amigo') === 'store_amigo';
+    const isAmigo = state?.storeId === 'store_amigo';
     const configuredEmail = state?.settingsReportEmails?.[0] || state?.reportEmail || (isAmigo ? 'amigofoodmart2300@gmail.com' : '');
     const email = prompt('Enter manager email address to send settlement report:', configuredEmail);
     if (email) {
@@ -217,6 +217,7 @@ export function openDaySettlementModal(state, onFullReport = null, onCloseDay = 
 /**
  * Open and render Past Days Modal (Matching Image 2)
  */
+const plain = (v) => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 export function openPastDaysModal(state, onViewDayReport = null) {
   const modal = document.getElementById('pastDaysModal');
   if (!modal) return;
@@ -242,8 +243,9 @@ export function openPastDaysModal(state, onViewDayReport = null) {
   if (badge) badge.textContent = `${pastDaysData.length} days`;
 
   // Summary Totals
-  const totalTickets = pastDaysData.reduce((acc, d) => acc + (d.tickets || 0), 0);
-  const totalSales = pastDaysData.reduce((acc, d) => acc + (d.sales || 0), 0);
+  const over = getPutBackOvercount(state?.shiftHistory, getPutBackSoldOuts(state));
+  const totalTickets = pastDaysData.reduce((acc, d) => acc + (d.tickets || 0), 0) - over.tickets;
+  const totalSales = pastDaysData.reduce((acc, d) => acc + (d.sales || 0), 0) - over.sales;
 
   const statTickets = document.getElementById('pdStatTickets');
   const statSales = document.getElementById('pdStatSales');
@@ -264,8 +266,8 @@ export function openPastDaysModal(state, onViewDayReport = null) {
         <td class="th-day"><strong>${row.day}</strong></td>
         <td class="th-cashier">
           <div class="pd-cashier-cell">
-            <span class="pd-avatar">${row.initial}</span>
-            <span>${row.cashier}</span>
+            <span class="pd-avatar">${plain(row.initial)}</span>
+            <span>${plain(row.cashier)}</span>
           </div>
         </td>
         <td class="th-hours" style="color:#64748b;">${row.openClose}</td>
@@ -302,7 +304,8 @@ export function openPastDaysModal(state, onViewDayReport = null) {
   document.getElementById('closePastDaysModalBtn')?.addEventListener('click', () => modal.close());
   document.getElementById('btnPdDone')?.addEventListener('click', () => modal.close());
 
-  document.getElementById('btnPdExportCsv')?.addEventListener('click', () => {
+  const exportBtn = document.getElementById('btnPdExportCsv');
+  if (exportBtn) exportBtn.onclick = () => {
     sfx.success();
     let csv = 'Day,Cashier,Opened - Closed,Tickets,Sales,Activated\n';
     pastDaysData.forEach(r => {
@@ -315,7 +318,7 @@ export function openPastDaysModal(state, onViewDayReport = null) {
     a.download = 'lotto_past_days_history.csv';
     a.click();
     URL.revokeObjectURL(url);
-  });
+  };
 
   sfx.chime();
   modal.showModal();
