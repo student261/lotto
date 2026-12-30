@@ -427,7 +427,7 @@ try {
 
   async function signInViaPage(identifier, password) {
     await evalJs(`(() => { localStorage.clear(); sessionStorage.clear(); })()`);
-    await send('Page.navigate', { url: `${BASE_URL}/signin` });
+    await send('Page.navigate', { url: `${BASE_URL}${identifier === 'admin' ? '/admin' : ''}/signin` });
     assert.equal(
       await waitForCond(`Boolean(document.getElementById('signin-identifier') && document.getElementById('signin-password'))`),
       true,

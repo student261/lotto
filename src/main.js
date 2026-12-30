@@ -2,7 +2,7 @@
 import './style.css';
 import './design-system.css';
 import './responsive.css';
-import { keepOwnTabSession, loadState, saveState, booksOnlyOnThisDevice, shouldUseServerState, mergePreservedClientFields, dropRemovedShifts, reconcileConflictingStates, generateShiftId, compareShiftRecency, getShiftRemovedCount, isEntryInShiftWindow, isTrulySoldOutRecord, collectPriorClosedPackState, findShiftIntegrityViolations, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, recordInventoryMutation, recordInventoryAudit, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber, stripLeadingTicketPrice, gameNameKey as catalogNameKey } from './data.js';
+import { noteScanDays, getSalesByScanDay, getShiftPeriodText, keepOwnTabSession, loadState, saveState, booksOnlyOnThisDevice, shouldUseServerState, mergePreservedClientFields, dropRemovedShifts, reconcileConflictingStates, generateShiftId, compareShiftRecency, getShiftRemovedCount, isEntryInShiftWindow, isTrulySoldOutRecord, collectPriorClosedPackState, findShiftIntegrityViolations, setActiveBookDigits, getActiveBookDigits, resetToDefaults, resetToCleanState, getCleanEmptyState, recordInventoryMutation, recordInventoryAudit, SAMPLE_GAMES, findGameByBarcode, findGaCatalogGame, getStandardPackDetails, resolvePackSizeForRecord, parseLotteryBarcode, normalizePackNumber, isPackNumberMatch, getZeroPaddedFullPackNumber, recoverSevenDigitPackFromSlot, extractAuthoritativePackNumber, extractRecordGameNumber, isStrictPackCollision, formatDisplayPackNumber, formatLotteryBarcode, computeLotterySeriesCode, inferPackDetailsFromCountdown, determinePackDirection, isCountdownPack, isCountUpOnly, getStateFirstTicketNumber, isSlotCountdownDisplay, hasActiveSlotSalesProgress, shouldBackfillSlotStartTicket, DEFAULT_STORES, getStoresList, saveStoresList, getCurrentStoreId, setCurrentStoreId, getStoreStorageKey, normalizeLotteryJurisdiction, getStoreJurisdiction, isScelGameNumber, isBoxActive, isBoxSoldOut, isBoxPendingActivation, isBoxEmpty, getConfiguredTotalBoxes, getDispenserBoxCounts, calculateSlotSoldTickets, calculateSlotRemainingTickets, calculateSoldOutRecordTickets, calculateSoldOutRecordSalesAmount, calculateReportSlotSoldTickets, resolveHistoricalShiftTotals, calculateScratchProfit, formatScratchProfitDisplay, calculateExpectedDrawerCash, stripScannerPrefix, computeBoxSubtotals, getSlotCarryoverMeta, getLocalBusinessDateKey, resolveNextShiftNumber, stripLeadingTicketPrice, gameNameKey as catalogNameKey } from './data.js';
 import { sfx, voice } from './audio.js';
 import { setupDayReportHandlers, openDayReportModal, printDayReport, populateDayReportDOM } from './dayReportRenderer.js';
 import { getDayReportData, getScreenDayReportData, canUserCorrectReports, applyManualReportCorrection, applyCorrectionsToShiftRows, getCorrectionsForDate, isCorrectionForShift, getShiftPartOfCorrection, getPutBackSoldOuts, getPutBackOvercount } from './dayReportData.js';
@@ -1849,7 +1849,7 @@ const liveShiftTimes = () => ({ startedAt: state.shiftStartedAt, endedAt: state.
 function findMatchingShiftCorrection(boxNum, packNumber = '', shift = liveShiftTimes()) {
   const corrs = getCorrectionsForDate(state);
   const isFullBookBox = boxNum === null || boxNum === undefined || String(boxNum).trim() === '—';
-  return getShiftPartOfCorrection(corrs.find(c => {
+  return getShiftPartOfCorrection(state, corrs.find(c => {
     const isCorrFullBook = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
     if (isFullBookBox || isCorrFullBook) {
       if (!isFullBookBox || !isCorrFullBook) return false;
@@ -1863,6 +1863,21 @@ function findMatchingShiftCorrection(boxNum, packNumber = '', shift = liveShiftT
       isPackNumberMatch(packNumber, c.newPackNumber || c.packNumber)
     ) && isCorrectionForShift(state, shift, c);
   }) || null);
+}
+
+// Shift report: tickets and sales of this shift for each date, when it ran over more than one date
+function renderShiftSalesByDay(boxId, rows, startedAt, endedAt, scanDays) {
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  const days = getSalesByScanDay(rows, startedAt, endedAt, scanDays);
+  box.hidden = !days;
+  box.innerHTML = !days ? '' : `<h3 class="rep-doc-section-heading" style="margin-top:18px !important;">Sales by scan date</h3>
+    <div class="rep-doc-totals-box">${days.map(d => `
+      <div class="rep-totals-line">
+        <span class="rep-totals-lbl">${d.label}</span>
+        <span class="rep-totals-val">${d.tickets} ${d.tickets === 1 ? 'ticket' : 'tickets'} &middot; $${d.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+      </div>`).join('')}
+    </div>`;
 }
 
 function setReportCorrectionBtnVisibility(btn, canCorr) {
@@ -11638,11 +11653,8 @@ function renderShiftClosedReportPreview() {
 
   const timesEl = document.getElementById('repDocShiftTimes');
   if (timesEl) {
-    const openTime = state.shiftStartedAt
-      ? new Date(state.shiftStartedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-      : '-';
-    const closeTime = closedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-    timesEl.innerHTML = `Opened: ${openTime} &middot; Closed: ${closeTime}`;
+    const [openTime, closeTime] = getShiftPeriodText(state.shiftStartedAt, closedAt.toISOString());
+    timesEl.innerHTML = `Opened: ${openTime || '-'} &middot; Closed: ${closeTime}`;
   }
 
   // Render 2-Page dispenser boxes table with pink/red sold row highlights (Matching Reference Image 1)
@@ -11887,6 +11899,8 @@ function renderShiftClosedReportPreview() {
     titleEl.innerHTML = `Shift Report &middot; #${shiftNum} &middot; ${dateStr} &middot; Shift ${shiftNum} Report 4.pdf`;
   }
 
+  noteScanDays(state);
+  renderShiftSalesByDay('repDocByDay', buildShiftReportRows(reportSlots, reportSoldOut), state.shiftStartedAt, closedAt.toISOString(), state.scanDays);
   populateShiftReportBreakdown('', totalRevenue, totalSold);
 }
 
@@ -12546,6 +12560,8 @@ function executeStartNewShift(newCashier = null, newFloat = 0, skipIntegrityGuar
 
   // Compute shift summary before closing (must run before slot counters reset below)
   const { totalSold, totalRevenue } = getShiftSalesTotals();
+  noteScanDays(state);
+  const shiftScanDays = state.scanDays;
   const shiftSlotsSnapshot = JSON.parse(JSON.stringify(state.slots));
   const shiftSoldOutSnapshot = JSON.parse(JSON.stringify(deduplicateSoldOutRecords(state.soldOutThisShift || [], {
     includeReturns: true,
@@ -12704,6 +12720,7 @@ function executeStartNewShift(newCashier = null, newFloat = 0, skipIntegrityGuar
       reportEmail: shiftReportEmail,
       slotsSnapshot: shiftSlotsSnapshot,
       soldOutSnapshot: shiftSoldOutSnapshot,
+      scanDays: shiftScanDays,
       isDayClose: isDailyMode
     };
     state.shiftHistory.unshift(shiftRecord);
@@ -25144,10 +25161,10 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     window.getCurrentStoreId = getCurrentStoreId;
 
     // Fullscreen Sign In Screen Controls (Matching Reference UI Specification)
-    function showSignInScreen() {
-      // Sign-in lives on the LottoTrack Pro site (/signin); the legacy in-app screen is kept only for ?bypass_login test runs
+    function showSignInScreen(isAdmin = false) {
+      // Sign-in lives on the LottoTrack Pro site (/signin, admin: /admin/signin); the legacy in-app screen is kept only for ?bypass_login test runs
       if (!window.location.search.includes('bypass_login')) {
-        window.location.replace('/signin');
+        window.location.replace(isAdmin ? '/admin/signin' : '/signin');
         return;
       }
       const viewSignIn = document.getElementById('viewSignIn');
@@ -25333,6 +25350,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     async function signOutUser(options = {}) {
       if (_signOutInProgress) return;
       _signOutInProgress = true;
+      const wasAdmin = isAdminSessionActive();
       try {
         if (!options?.keepSuspensionNotice && !options?.skipPendingFlush) {
           const sid = getCurrentStoreId();
@@ -25385,7 +25403,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         if (window.location.hash) {
           try { history.replaceState(null, '', window.location.pathname); } catch (_) { window.location.hash = ''; }
         }
-        showSignInScreen();
+        showSignInScreen(wasAdmin);
       } finally {
         _signOutInProgress = false;
       }
@@ -25480,7 +25498,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         const resp = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: email, email, username: email, password })
+          body: JSON.stringify({ identifier: email, email, username: email, password, mode: 'STORE' })
         });
         const data = await resp.json().catch(() => null);
 
@@ -27651,7 +27669,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     const shiftNum = target.shiftNumber || (target.shift ? target.shift.replace('#', '') : '1');
     const shiftLabel = target.shift || `#${shiftNum}`;
     const dateStr = target.date || target.day || 'Today';
-    const targetDate = target.businessDate || target.dateKey || target.dayKey || target.endedAt || target.startedAt || null;
+    const targetDate = target.businessDate || target.dateKey || target.dayKey || target.endedAt || target.startedAt || target.shiftTimes?.endedAt || target.shiftTimes?.startedAt || null;
     window.__currentViewedShiftTargetDate = targetDate || null;
     const salesperson = target.salesperson || target.employee || state?.cashierName || '—';
     const totalSales = Number(target.sales || 0);
@@ -27692,11 +27710,13 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     if (timesEl) {
       const timeRange = target.openClose || ((target.started || target.closed) ? `${target.started || '—'} — ${target.closed || '—'}` : '—');
       const parts = timeRange.includes('—') ? timeRange.split('—') : timeRange.split('–');
-      const op = parts[0]?.trim() || '—';
-      const cl = parts[1]?.trim() || '—';
+      const [opDated, clDated] = target.shiftTimes?.startedAt && target.shiftTimes?.endedAt ? getShiftPeriodText(target.shiftTimes.startedAt, target.shiftTimes.endedAt) : [];
+      const op = opDated || parts[0]?.trim() || '—';
+      const cl = clDated || parts[1]?.trim() || '—';
       timesEl.innerHTML = `Opened ${op} &middot; Closed ${cl}`;
     }
 
+    renderShiftSalesByDay('modalRepDocByDay', [], null, null, null);
     const tbody = document.getElementById('modalRepDocTableBody');
     if (tbody) {
       const liveSnapshot = Array.isArray(target.slotsSnapshot) ? target.slotsSnapshot : null;
@@ -27707,6 +27727,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         if (totalEl && Number.isFinite(Number(reportRows.totalAmount))) {
           totalEl.textContent = `Total $${Number(reportRows.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
+        renderShiftSalesByDay('modalRepDocByDay', reportRows, target.shiftTimes?.startedAt, target.shiftTimes?.endedAt, target.scanDays);
         const rowsByBox = new Map();
         reportRows.forEach(r => {
           const list = rowsByBox.get(Number(r.boxNumber)) || [];

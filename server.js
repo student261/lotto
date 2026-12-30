@@ -26,7 +26,9 @@ import {
   isEntryInShiftWindow,
   collectPriorClosedPackState,
   findShiftIntegrityViolations,
-  dropRemovedShifts
+  dropRemovedShifts,
+  getSalesByScanDay,
+  getShiftPeriodText
 } from './src/data.js';
 import { getCorrectionsForShift, getScreenDayReportData, isSameBusinessDay } from './src/dayReportData.js';
 import { sendMail, isMailConfigured, getMailConfigStatus, normalizeRecipients, MAX_REPORT_RECIPIENTS } from './src/server/mailer.js';
@@ -1974,6 +1976,7 @@ app.post('/api/save-shift-report', requireStoreActive, async (req, res) => {
       endedAt,
       cashier,
       rows: shiftBoxRowsForEmail,
+      salesByDay: getSalesByScanDay(shiftBoxRowsForEmail, h.startedAt, h.endedAt, h.scanDays),
       totalLotterySales: lottoSales,
       expectedCash,
       overShort,
@@ -2118,6 +2121,7 @@ app.post('/api/reports/send-email', requireStoreActive, async (req, res) => {
         endedAt: built.endedAt,
         cashier: built.cashier,
         rows: built.rows,
+        salesByDay: built.salesByDay,
         totalLotterySales: built.totalLotterySales,
         expectedCash: built.expectedCash,
         overShort: built.overShort,
@@ -3408,6 +3412,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
               endedAt: built.endedAt,
               cashier: built.cashier,
               rows: built.rows,
+              salesByDay: built.salesByDay,
               totalLotterySales: built.totalLotterySales,
               expectedCash: built.expectedCash,
               overShort: built.overShort
@@ -5464,6 +5469,10 @@ app.post('/api/auth/login', async (req, res) => {
     // 2. Verify submitted password strictly against stored PBKDF2 hashes across matching candidates
     let matchedAdmin = adminCandidates.find(a => matchPassword(rawPassword, a.password_hash) !== null) || null;
     let isAdminMatch = Boolean(matchedAdmin);
+    // The page says who may sign in there: /signin stores only, /admin/signin the admin only
+    const signInMode = String(req.body?.mode || '').toUpperCase();
+    if (signInMode === 'STORE') isAdminMatch = false;
+    if (signInMode === 'ADMIN') storeCandidates.length = 0;
 
     let matchedStoreUser = null;
     let isStoreMatch = false;
@@ -7376,6 +7385,7 @@ function buildReportEmailMessage({
   endedAt,
   cashier,
   rows = [],
+  salesByDay = null,
   totalLotterySales = 0,
   expectedCash = 0,
   overShort = 0,
@@ -7414,8 +7424,19 @@ function buildReportEmailMessage({
   const corrBanner = isCorrection
     ? `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:10px 12px;border-radius:6px;margin-bottom:14px;font-size:13px"><strong>CORRECTED REPORT</strong>${correctionReason ? ` — Reason: ${escapeHtml(correctionReason)}` : ''}</div>`
     : '';
+  const [openText, closeText] = startedAt && endedAt && formatLocalBusinessDate(startedAt) !== formatLocalBusinessDate(endedAt)
+    ? getShiftPeriodText(startedAt, endedAt)
+    : [formatTimeShort(startedAt), formatTimeShort(endedAt)];
+  const byDayHtml = salesByDay
+    ? `<p style="font-size:13px;margin:0 0 6px"><strong>Sales by scan date</strong></p>
+    <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12px;margin-bottom:16px">${salesByDay.map(d => `<tr>
+        <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb">${escapeHtml(d.label)}</td>
+        <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:right">${d.tickets} ${d.tickets === 1 ? 'ticket' : 'tickets'}</td>
+        <td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;text-align:right">$${d.amount.toFixed(2)}</td>
+      </tr>`).join('')}</table>`
+    : '';
   const shiftMeta = reportType === 'SHIFT'
-    ? `<br><strong>Shift:</strong> #${escapeHtml(parseIntSafe(shiftNumber, 1))} (${escapeHtml(formatTimeShort(startedAt))} – ${escapeHtml(formatTimeShort(endedAt))})`
+    ? `<br><strong>Shift:</strong> #${escapeHtml(parseIntSafe(shiftNumber, 1))} (${escapeHtml(openText)} – ${escapeHtml(closeText)})`
     : '';
   const bodyHtml = `${corrBanner}
     <p style="font-size:13px;line-height:1.6;margin:0 0 14px">
@@ -7437,6 +7458,7 @@ function buildReportEmailMessage({
       </thead>
       <tbody>${rowHtml}</tbody>
     </table>
+    ${byDayHtml}
     <p style="font-size:14px;line-height:1.7;margin:0">
       <strong>Total Lottery Sales:</strong> $${Number(totalLotterySales || 0).toFixed(2)}<br>
       <strong>Cash Expected:</strong> $${Number(expectedCash || 0).toFixed(2)}<br>
@@ -7472,6 +7494,7 @@ function buildShiftEmailDataFromPosState(storeId, posState, storeRec, overrides 
       boxNumber: so.isFullBookSale ? null : so.boxNumber,
       gameName: corr?.newGameName || so.gameName,
       gameNumber: corr?.newGameNumber !== undefined ? corr.newGameNumber : (so.barcodePrefix || so.gameNumber || ''),
+      packNumber: so.packNumber,
       price: corr?.newPrice !== undefined ? parseNum(corr.newPrice, 0) : parseNum(so.price, 0),
       startTicket: corr?.newOpen ?? so.startTicket ?? 0,
       closeTicket: corr?.newClose ?? so.closeTicket ?? so.currentTicket ?? 0,
@@ -7494,6 +7517,7 @@ function buildShiftEmailDataFromPosState(storeId, posState, storeRec, overrides 
       boxNumber: s.boxNumber,
       gameName: corr?.newGameName || s.gameName,
       gameNumber: corr?.newGameNumber !== undefined ? corr.newGameNumber : (s.barcodePrefix || s.gameNumber || ''),
+      packNumber: s.packNumber,
       price: effPrice,
       startTicket: corr?.newOpen ?? s.startTicket ?? 0,
       closeTicket: corr?.newClose ?? s.currentTicket ?? 0,
@@ -7520,6 +7544,7 @@ function buildShiftEmailDataFromPosState(storeId, posState, storeRec, overrides 
     endedAt: stObj.shiftEndedAt || null,
     cashier: stObj.cashierName || 'Cashier',
     rows,
+    salesByDay: getSalesByScanDay(rows, stObj.shiftStartedAt, stObj.shiftEndedAt, stObj.scanDays),
     totalLotterySales,
     expectedCash,
     overShort: Number((actualCash - expectedCash).toFixed(2))
@@ -7544,7 +7569,7 @@ function findSavedShiftForEmail(posState, reportId, shiftNumber) {
   const h = (id && saved.find(x => x.id === id || x.shiftId === id || (x.endedAt && id.includes(x.endedAt)))) ||
     (num > 0 && num !== parseIntSafe(posState?.shiftNumber, 1) && saved.find(x => parseIntSafe(x.shiftNumber, 0) === num));
   return h ? {
-    ...posState, shiftNumber: h.shiftNumber, shiftStartedAt: h.startedAt, shiftEndedAt: h.endedAt, cashierName: h.cashier || h.cashierName, slots: h.slotsSnapshot, soldOutThisShift: h.soldOutSnapshot,
+    ...posState, shiftNumber: h.shiftNumber, shiftStartedAt: h.startedAt, shiftEndedAt: h.endedAt, cashierName: h.cashier || h.cashierName, slots: h.slotsSnapshot, soldOutThisShift: h.soldOutSnapshot, scanDays: h.scanDays,
     drawerFloat: h.drawerFloat, onlineSales: h.onlineSales, cashes: h.cashes, onlineCashes: h.onlineCashes, actualCashCounted: h.actualCashCounted
   } : null;
 }
@@ -7715,8 +7740,8 @@ async function enqueueReportEmails({
   return { queuedCount, version: resolvedVersion, recipients: effRecipients, emailConfigured };
 }
 
-async function enqueueSavedShiftReportEmail({ storeId, storeName, reportId, shiftNumber, reportDate, startedAt, endedAt, cashier, rows, totalLotterySales, expectedCash, overShort, db = null }) {
-  const msg = buildReportEmailMessage({ storeName, reportType: 'SHIFT', reportDate, shiftNumber, startedAt, endedAt, cashier, rows, totalLotterySales, expectedCash, overShort });
+async function enqueueSavedShiftReportEmail({ storeId, storeName, reportId, shiftNumber, reportDate, startedAt, endedAt, cashier, rows, salesByDay = null, totalLotterySales, expectedCash, overShort, db = null }) {
+  const msg = buildReportEmailMessage({ storeName, reportType: 'SHIFT', reportDate, shiftNumber, startedAt, endedAt, cashier, rows, salesByDay, totalLotterySales, expectedCash, overShort });
   return enqueueReportEmails({ storeId, reportType: 'SHIFT', reportId, subject: msg.subject, html: msg.html, db });
 }
 
@@ -10964,11 +10989,11 @@ if (fs.existsSync(distPath)) {
 }
 
 // POS app (and its #admin views) lives under /app; the marketing site + sign in/up are the root SPA
-app.get(/^\/(app|admin)(\/.*)?$/, (req, res) => {
+app.get(/^\/(app|admin(?!\/signin\/?$))(\/.*)?$/, (req, res) => {
   const builtApp = path.join(distPath, 'app', 'index.html');
   res.sendFile(fs.existsSync(builtApp) ? builtApp : path.join(__dirname, 'app', 'index.html'));
 });
-app.get(/^\/(signin|signup|reset-password)(\/.*)?$/, (req, res, next) => {
+app.get(/^\/(signin|admin\/signin|signup|reset-password)(\/.*)?$/, (req, res, next) => {
   const builtSite = path.join(distPath, 'index.html');
   if (fs.existsSync(builtSite)) return res.sendFile(builtSite);
   next();

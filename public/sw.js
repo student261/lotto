@@ -2,10 +2,10 @@
 // Jackpotlo Pro - Production Service Worker (PWA & Offline SPA Resilience)
 // ============================================================================
 
-const CACHE_NAME = 'lottotrack-pro-v16';
+const CACHE_NAME = 'lottotrack-pro-v17';
 const PRECACHE_SHELL = ['/', '/app/', '/manifest.json'];
 // Two HTML shells: the POS under /app (and /admin), the marketing + sign-in site everywhere else
-const shellKeyFor = pathname => (/^\/(app|admin)(\/|$)/.test(pathname) ? '/app/' : '/');
+const shellKeyFor = pathname => (/^\/(app|admin(?!\/signin))(\/|$)/.test(pathname) ? '/app/' : '/');
 
 // Allow active clients to force-promote a waiting worker during updates
 self.addEventListener('message', event => {

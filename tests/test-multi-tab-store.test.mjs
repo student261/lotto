@@ -145,7 +145,7 @@ async function openTab(srv, b, user, kind) {
   return r;
 }
 async function second(srv, b, user) {
-  const t = await b.tab(srv.base + '/signin');
+  const t = await b.tab(srv.base + (user === 'admin_t' ? '/admin/signin' : '/signin'));
   await t.signin(user, { expectApp: user !== 'admin_t' });
   if (user === 'admin_t') { assert.ok(await t.until(`/admin/.test(location.hash) && typeof window.switchStore === 'function'`, 25000), 'admin signed in'); await sleep(1500); }
   return t;

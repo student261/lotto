@@ -4230,11 +4230,79 @@ export function shouldUseServerState(serverState, localState, deviceId = getDevi
   return !(localRev > 0 && serverState.lastWriterDeviceId === deviceId && !serverState.dataCleared);
 }
 
+// --- Sales by date inside one shift (dates and times of the stores: US Eastern) ---
+const STORE_ZONE = 'America/New_York';
+const STORE_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: STORE_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+const storeDay = (v) => STORE_DAY.format(new Date(v));
+const scanDayKey = (r, digits) => `${r.isFullBookSale ? '—' : Number(r.boxNumber)}|${digits}`;
+
+// Remembers how many tickets each book had sold on each date of the running shift. A shift that already had
+// counted tickets before this was remembered stays unknown (books: null): its dates are never guessed.
+export function noteScanDays(state, now = new Date()) {
+  const shiftStart = state?.shiftStartedAt;
+  if (!shiftStart || !Array.isArray(state.slots)) return;
+  const sold = new Map();
+  for (const r of [...state.slots.filter(isBoxActive), ...(state.soldOutThisShift || [])]) {
+    const jurisdiction = r?.jurisdiction || state.lotteryJurisdiction;
+    const digits = String(r?.packNumber || '').replace(/\D/g, '');
+    if (!digits) continue;
+    const key = scanDayKey(r, jurisdiction === 'OH' ? digits : digits.slice(0, 6));
+    const count = isBoxActive(r) ? calculateSlotSoldTickets(r, null, null, { jurisdiction }) : calculateSoldOutRecordTickets(r, { jurisdiction });
+    sold.set(key, Math.max(sold.get(key) || 0, Number(count) || 0));
+  }
+  if (state.scanDays?.shiftStart !== shiftStart) {
+    state.scanDays = { shiftStart, books: [...sold.values()].some(n => n > 0) ? null : {} };
+  }
+  const books = state.scanDays.books;
+  if (!books) return;
+  for (const [key, count] of sold) {
+    const last = Object.keys(books[key] || {}).sort().pop();
+    if (count !== (last ? books[key][last] : 0)) books[key] = { ...books[key], [storeDay(now)]: count };
+  }
+}
+
+// The shift's own report lines split by the date they were scanned. The dates always add up to the report total.
+// Null when the shift is within one date, or when its dates were not remembered.
+export function getSalesByScanDay(rows, startedAt, endedAt, scanDays) {
+  if (!startedAt || !endedAt || !scanDays?.books || scanDays.shiftStart !== startedAt || storeDay(startedAt) >= storeDay(endedAt)) return null;
+  const days = [];
+  for (let d = new Date(`${storeDay(startedAt)}T12:00:00Z`); d.toISOString().slice(0, 10) <= storeDay(endedAt); d.setUTCDate(d.getUTCDate() + 1)) {
+    days.push({ date: d.toISOString().slice(0, 10), label: d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }), tickets: 0, amount: 0 });
+  }
+  for (const r of (rows || [])) {
+    const sold = Number(r?.sold) || 0;
+    if (sold <= 0) continue;
+    const digits = String(r.packNumber || '').replace(/\D/g, '');
+    const inBox = Object.keys(scanDays.books).filter(k => k.startsWith(scanDayKey(r, '')));
+    const seen = scanDays.books[scanDayKey(r, digits)] || scanDays.books[scanDayKey(r, digits.slice(0, 6))] || (inBox.length === 1 ? scanDays.books[inBox[0]] : null) || {};
+    const lastSeen = Object.keys(seen).sort().pop() || days[days.length - 1].date;
+    // Sold up to the end of each date, never more than the report line itself
+    const upTo = days.map(({ date }, i) => (date >= lastSeen || i === days.length - 1 ? sold : Math.min(sold, seen[Object.keys(seen).filter(k => k <= date).sort().pop()] || 0)));
+    for (let i = upTo.length - 2; i >= 0; i--) upTo[i] = Math.min(upTo[i], upTo[i + 1]);
+    const money = (n) => Math.round((Number(r.amount) || 0) * 100 * n / sold);
+    days.forEach((day, i) => {
+      const before = i > 0 ? upTo[i - 1] : 0;
+      day.tickets += upTo[i] - before;
+      day.amount += money(upTo[i]) - money(before);
+    });
+  }
+  return days.map(d => ({ ...d, amount: d.amount / 100 }));
+}
+
+// Opening and closing time of a shift. The date is added when they are not on the same date.
+export function getShiftPeriodText(startedAt, endedAt) {
+  const withDate = Boolean(startedAt && endedAt) && storeDay(startedAt) !== storeDay(endedAt);
+  return [startedAt, endedAt].map(v => (v ? new Date(v).toLocaleString('en-US', {
+    timeZone: STORE_ZONE, ...(withDate ? { month: 'short', day: 'numeric' } : {}), hour: 'numeric', minute: '2-digit', hour12: true
+  }) : null));
+}
+
 export function saveState(state, targetStoreId = null, options = {}) {
   const storeId = targetStoreId || (state && state.storeId) || getCurrentStoreId();
   if (state) {
     state.storeId = storeId;
     state.lastSavedAt = new Date().toISOString();
+    noteScanDays(state);
     // Keep one of each stock entry (same id and same book); different books are never touched
     if (Array.isArray(state.inStockInventory)) {
       const seen = new Set();

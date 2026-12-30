@@ -2676,7 +2676,7 @@ try {
     }
 
     // Check 5: Admin switching GA -> SC -> GA in POS keeps each store's own jurisdiction, storeName & packs strictly isolated
-    const admBrowser = await openBrowser(`${baseUrl}/signin`);
+    const admBrowser = await openBrowser(`${baseUrl}/admin/signin`);
     try {
       await waitFor(() => admBrowser.evalJs(`Boolean(document.getElementById('signin-identifier'))`), 20000);
       await admBrowser.evalJs(`(() => {

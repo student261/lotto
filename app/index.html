@@ -2,7 +2,7 @@
 <html lang="en">
 
 <head>
-  <!-- Sign-in lives on the site (/signin): leave before paint without a session, never flash the legacy sign-in screen -->
+  <!-- Sign-in lives on the site (/signin, admin: /admin/signin): leave before paint without a session, never flash the legacy sign-in screen -->
   <script>
     (function () {
       if (location.search.indexOf('bypass_login') > -1) return;
@@ -11,7 +11,7 @@
         sess = sessionStorage.getItem('lotto_session_user') || localStorage.getItem('lotto_session_user');
         out = sessionStorage.getItem('lotto_signed_out') === 'true' || localStorage.getItem('lotto_signed_out') === 'true';
       } catch (e) { }
-      if (!sess || out) { location.replace('/signin'); return; }
+      if (!sess || out) { location.replace(/^\/admin/.test(location.pathname) || /^#admin/.test(location.hash) ? '/admin/signin' : '/signin'); return; }
       document.documentElement.classList.add('ltp-has-session');
     })();
   </script>
@@ -2172,6 +2172,8 @@
                   <!-- Populated dynamically -->
                 </tbody>
               </table>
+
+              <div id="repDocByDay" class="rep-doc-by-day" hidden></div>
 
               <!-- Shift Report Totals Summary & Breakdown -->
               <div class="rep-doc-footer-summary">
@@ -9451,6 +9453,8 @@
               <!-- Dynamically populated rows -->
             </tbody>
           </table>
+
+          <div id="modalRepDocByDay" class="rep-doc-by-day" hidden></div>
 
           <!-- Shift Report Totals Summary & Breakdown (Matching User Reference Image 3) -->
           <div class="rep-doc-footer-summary">

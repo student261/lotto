@@ -293,7 +293,7 @@ async function appSendsStoreId() {
   const srv = await boot({ pos: start() });
   try {
     const b = await srv.browser();
-    const a = await b.tab(srv.base + '/signin'); await a.signin('admin_t', { expectApp: false });
+    const a = await b.tab(srv.base + '/admin/signin'); await a.signin('admin_t', { expectApp: false });
     assert.ok(await a.until(`/admin/.test(location.hash) && typeof window.switchStore === 'function'`, 25000)); await sleep(1500);
     const cur = () => a.js('window.getState().storeId');
     for (const [btn, id] of [['btnChooseTestStoreGa', 'store_admin_test_ga'], ['btnChooseTestStoreSc', 'store_admin_test_sc']]) {

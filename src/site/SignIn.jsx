@@ -58,11 +58,12 @@ function readInitialSuspendedNotice() {
   }
 }
 
-export default function SignIn() {
+// /signin is for stores only, /admin/signin for the admin only. The server checks the same (mode).
+export default function SignIn({ admin = false }) {
   const location = useLocation();
   const initialNotice = React.useMemo(() => readInitialSuspendedNotice(), []);
   const notice = location.state?.notice || '';
-  const [identifier, setIdentifier] = useState(location.state?.email || localStorage.getItem('lotto_remembered_user') || '');
+  const [identifier, setIdentifier] = useState(location.state?.email || (!admin && localStorage.getItem('lotto_remembered_user')) || '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState(initialNotice?.message || '');
   const [suspension, setSuspension] = useState(initialNotice ? { storeName: initialNotice.storeName || '', reason: initialNotice.reason || '' } : null);
@@ -84,7 +85,7 @@ export default function SignIn() {
     setError('');
     try {
       const id = identifier.trim();
-      const { ok, data } = await postJson('/api/auth/login', { identifier: id, email: id, username: id, password });
+      const { ok, data } = await postJson('/api/auth/login', { identifier: id, email: id, username: id, password, mode: admin ? 'ADMIN' : 'STORE' });
       if (!ok) {
         setError(data.message || 'Incorrect email or password.');
         if (data?.code === 'STORE_SUSPENDED' || data?.canSubmitCorrection) {
@@ -129,11 +130,11 @@ export default function SignIn() {
 
   return (
     <AuthLayout
-      heading="Scratch-off books, boxes and shift reports, in four simple steps."
-      aside={<StepList steps={POS_STEPS} />}
+      heading={admin ? 'LottoTrack Pro admin' : 'Scratch-off books, boxes and shift reports, in four simple steps.'}
+      aside={admin ? null : <StepList steps={POS_STEPS} />}
     >
-      <h1 className="auth-title">Sign in</h1>
-      <p className="auth-sub">Sign in to LottoTrack Pro</p>
+      <h1 className="auth-title">{admin ? 'Admin sign in' : 'Sign in'}</h1>
+      <p className="auth-sub">{admin ? 'Sign in to the admin panel' : 'Sign in to LottoTrack Pro'}</p>
 
       {notice && <div className="form-feedback-box is-success" role="status">{notice}</div>}
       {error && <div className="form-feedback-box is-error" role="alert">{error}</div>}
@@ -192,6 +193,7 @@ export default function SignIn() {
         </button>
       </form>
 
+      {!admin && <>
       <button type="button" className="auth-link-btn" onClick={() => setShowReset(s => !s)} aria-expanded={showReset}>
         Forgot password?
       </button>
@@ -199,6 +201,7 @@ export default function SignIn() {
 
       <div className="auth-divider"><span>New to LottoTrack Pro?</span></div>
       <Link to="/signup" className="btn btn-secondary btn-block">Get a license, $699 one time</Link>
+      </>}
     </AuthLayout>
   );
 }

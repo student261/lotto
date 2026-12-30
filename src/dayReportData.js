@@ -543,15 +543,16 @@ export function getCorrectionsForDate(state = null, targetDate = null) {
 // Which shift a correction belongs to: the last shift with that book on the corrected report that had started
 // when the correction was made. Earlier shifts, later shifts and other days keep their own real numbers.
 const timeMs = (v) => (v ? (new Date(v).getTime() || 0) : 0);
-const shiftHasCorrectedBook = (h, c) => {
+const correctedBookRows = (h, c) => {
   const packs = [c.origPackNumber, c.packNumber, c.newPackNumber].filter(Boolean);
   const isFullBook = Boolean(c.isFullBookSale || String(c.boxNumber ?? c.box ?? '').trim() === '—');
-  return [...(h?.soldOutSnapshot || []), ...(h?.slotsSnapshot || [])].some(r =>
+  return [...(h?.soldOutSnapshot || []), ...(h?.slotsSnapshot || [])].filter(r =>
     r && r.packNumber && r.packNumber !== '---' && !r.carriedOverSoldOut && Boolean(r.isFullBookSale) === isFullBook &&
     (isFullBook || Number(r.boxNumber) === Number(c.boxNumber ?? c.box)) &&
     (packs.length === 0 || packs.some(p => isPackNumberMatch(r.packNumber, p)))
   );
 };
+const shiftHasCorrectedBook = (h, c) => correctedBookRows(h, c).length > 0;
 const startOf = (h) => timeMs(h?.startedAt || h?.endedAt);
 export function isCorrectionForShift(state, shift, c) {
   if (c.ownerShiftStart) return startOf(shift) === timeMs(c.ownerShiftStart);
@@ -569,9 +570,35 @@ function findCorrectionOwner(state, c, skipLive = false) {
     !c.date || isSameBusinessDay(c.date, h.endedAt || (h === live ? new Date() : h.startedAt)) || (madeOnItsOwnDay && i === started.length - 1)
   ).findLast(h => shiftHasCorrectedBook(h, c));
 }
+// Tickets of the corrected book scanned after the correction, in the shift that was running when it was made.
+// Returns null when the box did not move since.
+function soldSinceCorrection(state, c) {
+  const from = c?.countFrom;
+  if (!from) return null;
+  const shift = timeMs(state?.shiftStartedAt) === timeMs(from.shiftStart)
+    ? { slotsSnapshot: state.slots, soldOutSnapshot: state.soldOutThisShift }
+    : (Array.isArray(state?.shiftHistory) ? state.shiftHistory : []).find(h => h && startOf(h) === timeMs(from.shiftStart));
+  let most = null;
+  for (const r of correctedBookRows(shift, c)) {
+    const isSoldOut = !r.isReturned && Boolean(r.isSoldOut || r.status === 'SOLD_OUT');
+    const close = Number((isSoldOut || r.isReturned ? r.closeTicket : null) ?? r.currentTicket ?? r.closeTicket);
+    if (!Number.isFinite(close) || (!isSoldOut && (from.isCountdown ? close >= from.ticket : close <= from.ticket))) continue;
+    const sold = calculateSlotSoldTickets({
+      packSize: r.packSize, jurisdiction: from.jurisdiction, isCountdown: from.isCountdown, startTicket: from.ticket, currentTicket: close,
+      status: isSoldOut ? 'SOLD_OUT' : 'ACTIVE', isSoldOut, isReturned: Boolean(r.isReturned)
+    }, null, null, { jurisdiction: from.jurisdiction });
+    if (sold > (most?.sold || 0)) most = { sold, close };
+  }
+  return most;
+}
 // A corrected day line can hold more than one shift. The corrected shift gets only its own part of that number:
-// the day number less what the earlier shifts of that day already sold.
-export function getShiftPartOfCorrection(c) {
+// the day number less what the earlier shifts of that day already sold, plus what was scanned after the correction.
+export function getShiftPartOfCorrection(state, corr) {
+  const since = soldSinceCorrection(state, corr);
+  const c = since ? {
+    ...corr, newClose: since.close, newSold: Number(corr.newSold || 0) + since.sold,
+    newAmount: Number((Number(corr.newAmount || 0) + since.sold * Number(corr.newPrice ?? corr.price ?? 0)).toFixed(2))
+  } : corr;
   if (!c || !(Number(c.earlierSold) > 0)) return c;
   const newSold = Math.max(0, Number(c.newSold || 0) - Number(c.earlierSold));
   const orig = c.original || {};
@@ -617,7 +644,7 @@ function isCorrectionInSavedShift(state, c) {
   return Boolean(last) && isCorrectionForShift(state, last, c);
 }
 export function getCorrectionsForShift(state = null, shift = null) {
-  return getCorrectionsForDate(state).filter(c => isCorrectionForShift(state, shift, c)).map(getShiftPartOfCorrection);
+  return getCorrectionsForDate(state).filter(c => isCorrectionForShift(state, shift, c)).map(c => getShiftPartOfCorrection(state, c));
 }
 
 function matchReportLineForCorrection(boxes = [], corr = {}) {
@@ -894,6 +921,13 @@ export function applyManualReportCorrection(state, input = {}, sessionUser = nul
   };
 
   Object.assign(entry, ownerShiftFields(state, entry, targetDate));
+  // Where the box stands now: tickets scanned later in this running shift are added to the corrected number
+  const openBox = targetLine.isFullBookSale ? null : correctedBookRows({ slotsSnapshot: state.slots }, entry).find(isBoxActive);
+  if (openBox && state.shiftStartedAt && isCorrectionForShift(state, { startedAt: state.shiftStartedAt }, entry)) {
+    const isDown = isSlotCountdownDisplay(openBox, corrCtx);
+    const tickets = [newOpen, newClose, Number(openBox.currentTicket ?? newClose)];
+    entry.countFrom = { shiftStart: state.shiftStartedAt, ticket: isDown ? Math.min(...tickets) : Math.max(...tickets), isCountdown: isDown, jurisdiction: corrCtx.jurisdiction || null };
+  }
 
   if (existingIdx >= 0) {
     state.dayReportCorrections[existingIdx] = entry;
@@ -1446,7 +1480,9 @@ export function getScreenDayReportData(state, options = {}) {
         ? curRowClose
         : Number(corr.newClose ?? corr.newValue?.close ?? curRowClose);
       const later = hasSubsequentProgressAfterCarry ? null : salesAfterCorrection(state, options, enrichedBoxes, targetRow, corr);
-      const newCloseStr = String(later ? curRowClose : effCloseNum).padStart(3, '0');
+      const since = hasSubsequentProgressAfterCarry ? null : soldSinceCorrection(state, corr);
+      const addedSold = (later?.sold || 0) + (since?.sold || 0);
+      const newCloseStr = String(later || since ? curRowClose : effCloseNum).padStart(3, '0');
       const newSold = hasSubsequentProgressAfterCarry
         ? calculateSlotSoldTickets({
           packSize: Number(targetRow.packSize || 100),
@@ -1455,11 +1491,11 @@ export function getScreenDayReportData(state, options = {}) {
           currentTicket: curRowClose,
           isCountdown: Boolean(targetRow.isCountdown)
         }, null, null, engCtx)
-        : Number(corr.newSold ?? corr.newValue?.sold ?? preSold) + (later?.sold || 0);
+        : Number(corr.newSold ?? corr.newValue?.sold ?? preSold) + addedSold;
       const nextPrice = corr.newPrice !== undefined ? Number(corr.newPrice) : (corr.price !== undefined ? Number(corr.price) : (Number(targetRow.price) || 1));
       const newAmt = hasSubsequentProgressAfterCarry
         ? Number((newSold * nextPrice).toFixed(2))
-        : Number(corr.newAmount ?? corr.newValue?.amount ?? ((newSold - (later?.sold || 0)) * nextPrice)) + (later?.total || 0);
+        : Number(corr.newAmount ?? corr.newValue?.amount ?? ((newSold - addedSold) * nextPrice)) + (later?.total || 0) + Number(((since?.sold || 0) * nextPrice).toFixed(2));
       const nextPack = String(corr.newPackNumber || corr.packNumber || targetRow.packNumber || targetRow.pack || '').trim();
       const nextGameNum = corr.newGameNumber !== undefined ? String(corr.newGameNumber) : (corr.gameNumber !== undefined ? String(corr.gameNumber) : targetRow.gameNumber);
       const nextGameName = String(corr.newGameName || corr.gameName || targetRow.gameName || targetRow.game || '').trim();

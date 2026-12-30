@@ -474,6 +474,7 @@ function buildCurrentClosedShiftRecord(state) {
     reportEmail: Array.isArray(state.settingsReportEmails) ? (state.settingsReportEmails[0] || '') : (state.reportEmail || state.settings?.targetEmails || ''),
     lotteryJurisdiction: state.lotteryJurisdiction || null,
     isDayClose: state.settings?.operationMode !== 'SHIFTS',
+    scanDays: state.scanDays || null,
     isCurrentClosedShift: true
   };
 }
@@ -562,6 +563,7 @@ export function getHistoryScreenData(state) {
       reportEmail: h.reportEmail || state?.settingsReportEmails?.[0] || state?.reportEmail || '',
       lotteryJurisdiction: h.lotteryJurisdiction || state?.lotteryJurisdiction || null,
       isDayClose: Boolean(h.isDayClose),
+      scanDays: h.scanDays || null,
       shiftTimes: { startedAt: h.startedAt, endedAt: h.endedAt }
     };
   });

@@ -54,6 +54,11 @@
   status = 200
 
 [[redirects]]
+  from = "/admin/signin"
+  to = "/index.html"
+  status = 200
+
+[[redirects]]
   from = "/admin/*"
   to = "/app/index.html"
   status = 200

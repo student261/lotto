@@ -179,7 +179,7 @@ async function evalJs(expression) {
   return res.result?.value;
 }
 async function browserSignIn(identifier, password) {
-  await cdpSend('Page.navigate', { url: `${baseUrl}/signin` });
+  await cdpSend('Page.navigate', { url: `${baseUrl}${identifier === 'admin' ? '/admin' : ''}/signin` });
   let signInReady = false;
   for (let i = 0; i < 100; i++) {
     if (await evalJs(`Boolean(document.getElementById('signin-identifier'))`)) {

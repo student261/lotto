@@ -1310,7 +1310,7 @@ export function initAdminDashboardScreen({ showToast, sfx, showSellCounterView }
       localStorage.removeItem('lotto_admin_token');
       localStorage.removeItem('lotto_store_token');
       localStorage.removeItem('lotto_current_store_id');
-      window.location.href = '/signin';
+      window.location.href = '/admin/signin';
     });
 
     // Quick jump from overview

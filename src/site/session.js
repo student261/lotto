@@ -38,7 +38,7 @@ export function enterPos(data, fallbackEmail = '') {
     if (token) store.setItem(onKey, token);
     store.setItem('lotto_session_user', session);
   }
-  localStorage.setItem('lotto_remembered_user', user.email || fallbackEmail);
+  if (!isAdmin) localStorage.setItem('lotto_remembered_user', user.email || fallbackEmail);
 
   if (!isAdmin && storeId) {
     localStorage.setItem('lotto_current_store_id', storeId);
