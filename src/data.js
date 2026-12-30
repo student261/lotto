@@ -3810,6 +3810,9 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   if (mutations.size > 0) merged.inventoryMutations = Array.from(mutations.values()).slice(-500);
   const customGames = Array.isArray(merged.customGames) ? merged.customGames : [];
   const jur = merged.lotteryJurisdiction || serverState?.lotteryJurisdiction || localState?.lotteryJurisdiction || null;
+  // A book both copies mark with the same other state is still one book, not two
+  const sameBook = (x, y) => isStrictPackCollision(x, y, customGames, jur) ||
+    Boolean(x?.jurisdiction && x.jurisdiction === y?.jurisdiction && isStrictPackCollision(x, y, customGames));
   const isOccupied = (s) => Boolean(s && s.packNumber && s.packNumber !== '---' && s.status !== 'EMPTY');
   // The number of boxes changed on one device only since both last agreed: that change stays (boxes removed with "-" never come back from an old copy)
   const agreedTotal = Number(syncBase?.totalSlots) || 0;
@@ -3851,7 +3854,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     return Math.max(getSlotActionMs(rec), parseFullDateMs(rec.soldOutAtIso)) > hit.closedMs ? null : hit;
   };
   const inBothCopies = (listKey, rec) => [localState, serverState].every(st => (Array.isArray(st?.[listKey]) ? st[listKey] : [])
-    .some(x => x && x.packNumber && isStrictPackCollision(x, rec, customGames, jur)));
+    .some(x => x && x.packNumber && sameBook(x, rec)));
 
   // Different shift windows: newer shift wins completely; never mix boxes or sold-out lists across shifts
   if (shiftCmp !== 0) {
@@ -3864,7 +3867,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
       if (!ns || ns.boxNumber == null) continue;
       const os = olderByBox.get(Number(ns.boxNumber)) || null;
       const changed = (isOccupied(ns) !== isOccupied(os)) ||
-        (isOccupied(ns) && isOccupied(os) && (!isStrictPackCollision(ns, os, customGames, jur) || Number(ns.startTicket ?? 0) !== Number(os.startTicket ?? 0) || Number(ns.currentTicket ?? 0) !== Number(os.currentTicket ?? 0)));
+        (isOccupied(ns) && isOccupied(os) && (!sameBook(ns, os) || Number(ns.startTicket ?? 0) !== Number(os.startTicket ?? 0) || Number(ns.currentTicket ?? 0) !== Number(os.currentTicket ?? 0)));
       if (changed) {
         recordAudit(
           'STALE_SHIFT_DISCARDED',
@@ -3881,7 +3884,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     if (syncBase && shiftCmp > 0) {
       for (const os of olderSlots) {
         if (!isOccupied(os) || os.status !== 'ACTIVE' || baseKnowsBook(syncBase, os)) continue;
-        if ([...newerSlots, ...(newer.inStockInventory || []), ...(newer.soldOutThisShift || []), ...(newer.partialTakeOuts || [])].some(x => x && x.packNumber && isStrictPackCollision(x, os, customGames, jur))) continue;
+        if ([...newerSlots, ...(newer.inStockInventory || []), ...(newer.soldOutThisShift || []), ...(newer.partialTakeOuts || [])].some(x => x && x.packNumber && sameBook(x, os))) continue;
         const idx = newerSlots.findIndex(s => s && Number(s.boxNumber) === Number(os.boxNumber));
         if (idx >= 0 && !isOccupied(newerSlots[idx])) newerSlots[idx] = { ...os, startTicket: Number(os.currentTicket) || 0, ticketsSold: 0 };
         else addedElsewhere.push({ ...os, status: 'IN_STOCK', boxNumber: null, box: null, needsActivation: false });
@@ -3908,8 +3911,8 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
       ...addedElsewhere
     ]) {
       if (!rawInv || !rawInv.packNumber) continue;
-      if (merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, rawInv, customGames, jur))) continue;
-      if (merged.soldOutThisShift.some(so => !so.isReturned && isStrictPackCollision(so, rawInv, customGames, jur))) continue;
+      if (merged.slots.some(s => isOccupied(s) && sameBook(s, rawInv))) continue;
+      if (merged.soldOutThisShift.some(so => !so.isReturned && sameBook(so, rawInv))) continue;
       if (closedForGood(closedAll, rawInv) && !inBothCopies('inStockInventory', rawInv)) continue;
       if (!invList.some(ex => isStrictPackCollision(ex, rawInv, customGames, ex.jurisdiction || rawInv.jurisdiction || jur))) invList.push(rawInv);
     }
@@ -3962,14 +3965,14 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     if (!packSlot || !packSlot.packNumber) return false;
     if (closedForGood(priorClosed, packSlot)) return true;
     // Sold out this shift, unless the book was put back after that
-    const isSoldOutStill = (so) => so && so.packNumber && isTrulySoldOutRecord(so) && isStrictPackCollision(so, packSlot, customGames, jur) &&
+    const isSoldOutStill = (so) => so && so.packNumber && isTrulySoldOutRecord(so) && sameBook(so, packSlot) &&
       !(packSlot.recoveredFromSoldOut && parseFullDateMs(so.soldOutAtIso) > 0 && getSlotActionMs(packSlot) > parseFullDateMs(so.soldOutAtIso));
     if (srvSoldOutAll.some(isSoldOutStill)) return true;
     if (locSoldOutAll.some(isSoldOutStill)) return true;
     // For partial take-outs (Returned/Removed), only let removal win if newer than the slot's activation
     const slotActMs = getSlotActionMs(packSlot);
     const isRemovedNewer = (pt) => pt && pt.packNumber && pt.status !== 'ARCHIVED' &&
-      isStrictPackCollision(pt, packSlot, customGames, jur) &&
+      sameBook(pt, packSlot) &&
       (parseFullDateMs(pt.takenOutAt || pt.removedAt) > slotActMs || slotActMs === 0);
     if (srvPartialAll.some(isRemovedNewer)) return true;
     if (locPartialAll.some(isRemovedNewer)) return true;
@@ -3978,7 +3981,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   const isPackOnServerElsewhere = (packSlot, excludeBox) => {
     if (!packSlot || !packSlot.packNumber) return false;
     if (isClosedInAnyCopy(packSlot)) return true;
-    return srvSlots.some(s => isOccupied(s) && Number(s.boxNumber) !== Number(excludeBox) && isStrictPackCollision(s, packSlot, customGames, jur));
+    return srvSlots.some(s => isOccupied(s) && Number(s.boxNumber) !== Number(excludeBox) && sameBook(s, packSlot));
   };
   const srvSavedMs = parseFullDateMs(serverState?.lastSavedAt);
   const displacedPacks = [];
@@ -3992,14 +3995,16 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     const locOcc = isOccupied(loc);
 
     const closed = closer ? closerByBox.get(b) : null;
-    if (isOccupied(closed) && !(closer === 'local' && !closed.scannedInEndShift && isClosedInAnyCopy(closed))) {
+    // Scanned at End Shift on the other device before this one closed: that scan belongs to the closing shift, so the box is joined below
+    const scannedBeforeClose = Boolean(closer === 'local' && syncBase && srvOcc && locOcc && srv.scannedInEndShift && isOccupied(closed) && sameBook(srv, closed) && sameBook(loc, closed));
+    if (isOccupied(closed) && !scannedBeforeClose && !(closer === 'local' && !closed.scannedInEndShift && isClosedInAnyCopy(closed))) {
       nextSlots.push({ ...closed });
       const other = closer === 'server' ? loc : srv;
-      if (isOccupied(other) && !isStrictPackCollision(other, closed, customGames, jur) && !isPackOnServerElsewhere(other, b)) displacedPacks.push(other);
+      if (isOccupied(other) && !sameBook(other, closed) && !isPackOnServerElsewhere(other, b)) displacedPacks.push(other);
       continue;
     }
     if (srvOcc && locOcc) {
-      if (isStrictPackCollision(srv, loc, customGames, jur)) {
+      if (sameBook(srv, loc)) {
         // Same shift, same pack: NEVER pick "more sold" — lock startTicket to authoritative opening,
         // take furthest currentTicket seen in either copy so no sale from either device is lost.
         const countUp = isCountUpOnly(srv, { jurisdiction: srv.jurisdiction || jur, customGames }) || !srv.isCountdown;
@@ -4029,6 +4034,10 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
             nextSlot.ticketsSold = 0;
           } else {
             nextSlot.ticketsSold = calculateSlotSoldTickets(nextSlot, null, null, { jurisdiction: nextSlot.jurisdiction || jur, customGames });
+          }
+          if (scannedBeforeClose) {
+            nextSlot.previousShiftSold = nextSlot.ticketsSold;
+            nextSlot.packCumulativeSold = (nextSlot.packCumulativeSoldBase || 0) + nextSlot.ticketsSold;
           }
         }
         nextSlots.push(nextSlot);
@@ -4101,11 +4110,11 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     }
   }
   // One book is in one box only: a book loaded or moved on one device while the other sold it out or put it in another box
-  const holds = (byBox, s) => { const x = byBox.get(Number(s.boxNumber)); return isOccupied(x) && isStrictPackCollision(x, s, customGames, jur); };
+  const holds = (byBox, s) => { const x = byBox.get(Number(s.boxNumber)); return isOccupied(x) && sameBook(x, s); };
   const rawBoxes = [rawServer, rawLocal].map(st => new Map((st?.slots || []).filter(Boolean).map(s => [Number(s.boxNumber), s])));
   nextSlots.forEach((s, i) => {
     if (!isOccupied(s) || s.status !== 'ACTIVE' || (closer && holds(closerByBox, s)) || rawBoxes.every(m => holds(m, s))) return;
-    const twin = nextSlots.find(x => x !== s && isOccupied(x) && isStrictPackCollision(x, s, customGames, jur));
+    const twin = nextSlots.find(x => x !== s && isOccupied(x) && sameBook(x, s));
     const twinWins = twin && ((closer && holds(closerByBox, twin)) || getSlotActionMs(twin) > getSlotActionMs(s) ||
       (getSlotActionMs(twin) === getSlotActionMs(s) && holds(rawBoxes[0], twin)));
     if (!twinWins && !isClosedInAnyCopy(s)) return;
@@ -4117,7 +4126,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     const ohioBack = isOhioBackward(s, { jurisdiction: jur });
     if (!isOccupied(s) || s.status !== 'ACTIVE' || (closer && holds(closerByBox, s)) || !(ohioBack || isCountUpOnly(s, { jurisdiction: s.jurisdiction || jur, customGames }) || !s.isCountdown)) return;
     const known = baseCountOf(syncBase, s);
-    const scanned = [rawServer, rawLocal].flatMap(st => (st?.slots || []).filter(x => isOccupied(x) && x.status === 'ACTIVE' && isStrictPackCollision(x, s, customGames, jur)))
+    const scanned = [rawServer, rawLocal].flatMap(st => (st?.slots || []).filter(x => isOccupied(x) && x.status === 'ACTIVE' && sameBook(x, s)))
       .map(x => Number(x.currentTicket) || 0).filter(n => n !== known);
     const furthest = ohioBack ? Math.min(...scanned, Infinity) : Math.max(...scanned, -1);
     if (ohioBack ? !(furthest < Number(s.currentTicket)) : furthest <= (Number(s.currentTicket) || 0)) return;
@@ -4148,7 +4157,7 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
     if (!so || !so.packNumber) continue;
     if (closedForGood(priorClosed, so) && !inBothCopies('soldOutThisShift', so)) continue;
     // Put back in a box after it was sold out: only the box counts
-    if (isTrulySoldOutRecord(so) && merged.slots.some(s => isOccupied(s) && s.status === 'ACTIVE' && isStrictPackCollision(s, so, customGames, jur))) continue;
+    if (isTrulySoldOutRecord(so) && merged.slots.some(s => isOccupied(s) && s.status === 'ACTIVE' && sameBook(s, so))) continue;
     const k = soldOutKey(so);
     const existing = soMap.get(k);
     if (!existing || (Number(so.ticketsSold) || 0) > (Number(existing.ticketsSold) || 0)) {
@@ -4157,8 +4166,8 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   }
   // A book pushed out of a box in an earlier join and sold out since then counts once, not twice
   const soRows = Array.from(soMap.values()).filter((so, i, all) => !(so.isSoldOut && isTrulySoldOutRecord(so)) || !all.some((x, j) => j < i && x.isSoldOut && isTrulySoldOutRecord(x) &&
-    Number(x.startTicket ?? 0) === Number(so.startTicket ?? 0) && isStrictPackCollision(x, so, customGames, jur)));
-  merged.soldOutThisShift = soRows.filter((so, i) => so.status !== 'ACTIVE' || !soRows.some((x, j) => j !== i && isStrictPackCollision(x, so, customGames, jur) &&
+    Number(x.startTicket ?? 0) === Number(so.startTicket ?? 0) && sameBook(x, so)));
+  merged.soldOutThisShift = soRows.filter((so, i) => so.status !== 'ACTIVE' || !soRows.some((x, j) => j !== i && sameBook(x, so) &&
     (x.isSoldOut || (x.status === 'ACTIVE' && ((Number(x.ticketsSold) || 0) > (Number(so.ticketsSold) || 0) || (Number(x.ticketsSold) === Number(so.ticketsSold) && j < i))))));
 
   // Union inStockInventory (excluding packs active, sold out this shift, or closed in any earlier shift)
@@ -4174,8 +4183,8 @@ export function reconcileConflictingStates(localState = {}, serverState = {}) {
   ]) {
     if (!rawInv || !rawInv.packNumber) continue;
     if (closedForGood(priorClosed, rawInv) && !inBothCopies('inStockInventory', rawInv)) continue;
-    const activeMatch = merged.slots.some(s => isOccupied(s) && isStrictPackCollision(s, rawInv, customGames, jur)) ||
-      merged.soldOutThisShift.some(so => isSoComplete(so) && isStrictPackCollision(so, rawInv, customGames, jur));
+    const activeMatch = merged.slots.some(s => isOccupied(s) && sameBook(s, rawInv)) ||
+      merged.soldOutThisShift.some(so => isSoComplete(so) && sameBook(so, rawInv));
     if (activeMatch) continue;
     const inv = (rawInv.boxNumber != null || rawInv.box != null || rawInv.needsActivation)
       ? { ...rawInv, boxNumber: null, box: null, needsActivation: false }
