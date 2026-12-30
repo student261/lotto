@@ -28,7 +28,8 @@ import {
   findShiftIntegrityViolations,
   dropRemovedShifts,
   getSalesByScanDay,
-  getShiftPeriodText
+  getShiftPeriodText,
+  restoreOwnStoreName
 } from './src/data.js';
 import { getCorrectionsForShift, getScreenDayReportData, isSameBusinessDay } from './src/dayReportData.js';
 import { sendMail, isMailConfigured, getMailConfigStatus, normalizeRecipients, MAX_REPORT_RECIPIENTS } from './src/server/mailer.js';
@@ -3177,6 +3178,7 @@ app.post('/api/sync-pos-state', requireStoreActive, async (req, res) => {
       stateObj.retailerNumber = 'GA-ADM01';
       stateObj.cashierName = 'Platform Administrator';
     }
+    restoreOwnStoreName(stateObj, storeId, req.storeRecord || adminSt?.stores?.find(s => s.storeId === storeId));
     const targetFile = getPosStateFilePath(storeId);
     const baseRevision = Number(stateObj.serverRevision) || 0;
     let nextRevision = baseRevision + 1;
@@ -3501,6 +3503,7 @@ app.get('/api/load-pos-state', requireStoreActive, async (req, res) => {
       if (obj) {
         const adminStLoad = getAdminState();
         const storeEntry = (adminStLoad?.stores || []).find(s => s.storeId === storeId);
+        restoreOwnStoreName(obj, storeId, storeEntry);
         const loadJurRes = resolveStrictStoreJurisdiction({
           storeId,
           explicitJurisdiction: req.storeRecord?.lotteryJurisdiction || storeEntry?.lotteryJurisdiction,

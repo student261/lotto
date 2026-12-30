@@ -25989,7 +25989,9 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             const adminDash = document.getElementById('viewAdminDashboard');
             if (adminDash) adminDash.style.display = 'none';
             setCurrentStoreId(adminPosTarget);
-            state = sanitizeAdminStoreState(loadState(adminPosTarget));
+            // Only the admin's own store gets the admin name, never a client's store
+            const cleanIfAdminStore = (st) => adminPosTarget === 'store_admin' ? sanitizeAdminStoreState(st) : st;
+            state = cleanIfAdminStore(loadState(adminPosTarget));
             state.storeId = adminPosTarget;
             window.state = state;
             window.__state = state;
@@ -26003,7 +26005,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             loadPOSStateFromDB(adminPosTarget).then(serverState => {
               if (getCurrentStoreId() !== adminPosTarget) return;
               if (serverState && Array.isArray(serverState.slots)) {
-                state = sanitizeAdminStoreState({ ...serverState, storeId: adminPosTarget });
+                state = cleanIfAdminStore({ ...serverState, storeId: adminPosTarget });
                 window.state = state;
                 window.__state = state;
                 ensureActiveStoreEngine({ silent: true });

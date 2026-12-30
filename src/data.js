@@ -116,6 +116,19 @@ export function getStoreJurisdiction(storeId = null) {
   return resolveStrictStoreJurisdiction({ storeId: sid, storesList: stores }).jurisdiction;
 }
 
+// A client store that was saved with the admin store's name gets its own name, address and retailer number back
+export function restoreOwnStoreName(st, storeId, storeRec = null) {
+  if (!st || storeId === 'store_admin' || st.storeName !== 'ADMIN STORE') return st;
+  const own = (Array.isArray(st.shiftHistory) ? st.shiftHistory : [])
+    .filter(h => h?.storeName && h.storeName !== 'ADMIN STORE')
+    .sort((a, b) => new Date(a.endedAt || 0) - new Date(b.endedAt || 0)).pop();
+  const recName = storeRec?.storeName || storeRec?.name || '';
+  st.storeName = own?.storeName || (recName === 'ADMIN STORE' ? '' : recName);
+  st.storeAddress = own?.storeAddress || storeRec?.address || '';
+  if (st.retailerNumber === 'GA-ADM01') st.retailerNumber = storeRec?.retailerNumber || '';
+  return st;
+}
+
 export function getStoresList() {
   try {
     const raw = localStorage.getItem('lotto_stores_list');
@@ -3277,6 +3290,7 @@ export function loadState(targetStoreId = null) {
         parsed.retailerNumber = 'GA-ADM01';
         if (parsed.cashierName === 'master') parsed.cashierName = 'Platform Administrator';
       }
+      restoreOwnStoreName(parsed, storeId, (getStoresList() || []).find(s => s.id === storeId || s.storeId === storeId));
 
       parsed.lotteryJurisdiction = strictLoadedJur.ok ? strictLoadedJur.jurisdiction : null;
 
