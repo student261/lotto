@@ -11480,6 +11480,7 @@ function hasSyncSession() {
 
 let _reportEmailStatusCache = null;
 let _reportEmailStatusFetching = false;
+let _reportEmailStatusTimer = null;
 
 function shortenEmailFailureReason(err) {
   const cleaned = String(err || '').replace(/\s+/g, ' ').trim();
@@ -11509,20 +11510,22 @@ function formatEmailStatusLabel(entry, emailConfigured = null, isPrivileged = fa
   return '—';
 }
 
-function findShiftEmailStatusEntry(shiftObjOrId, shiftNumber = null) {
+// The email of this shift only: same report id, or same shift number and closing time. Never another shift's email
+function findShiftEmailStatusEntry(shift, shiftNumber = null) {
   const reports = _reportEmailStatusCache?.reports || {};
-  const id = typeof shiftObjOrId === 'string' ? shiftObjOrId : (shiftObjOrId?.id || '');
-  if (id && reports[`SHIFT:${id}`]) return reports[`SHIFT:${id}`];
-  const entries = Object.values(reports).filter(r => r && r.reportType === 'SHIFT');
-  if (id) {
-    const partial = entries.find(r => r.reportId === id || r.reportId.endsWith(`_${id}`));
-    if (partial) return partial;
-  }
-  if (shiftNumber !== null && shiftNumber !== undefined) {
-    const byNum = entries.find(r => r.reportId && r.reportId.includes(`_${shiftNumber}_`));
-    if (byNum) return byNum;
-  }
-  return _reportEmailStatusCache?.latestShift || null;
+  if (shift?.id && reports[`SHIFT:${shift.id}`]) return reports[`SHIFT:${shift.id}`];
+  const endedAt = shift?.endedAt || shift?.shiftTimes?.endedAt;
+  if (!endedAt) return null;
+  return Object.values(reports).find(r => r?.reportType === 'SHIFT' && String(r.reportId).endsWith(`_${shiftNumber}_${endedAt}`)) || null;
+}
+
+function getLastClosedShiftKey() {
+  return [...(state?.shiftHistory || []).map(h => h?.endedAt || ''), state?.shiftEndedAt || ''].sort().pop();
+}
+
+// Never asked yet, or a shift was closed since (also on another device)
+function needsReportEmailStatus() {
+  return !_reportEmailStatusCache || _reportEmailStatusCache.lastClosedShift !== getLastClosedShiftKey();
 }
 
 function isReportEmailAutoSendOn(posState, email) {
@@ -11540,10 +11543,12 @@ function applyEmailStatusToDom() {
   const cache = _reportEmailStatusCache;
   const configured = cache ? Boolean(cache.emailConfigured) : null;
   const isPriv = cache ? Boolean(cache.isPrivileged) : canUserCorrectReports(state, getActiveLoginSession()).allowed;
-  const shiftEntry = findShiftEmailStatusEntry(null, state?.shiftNumber || 1);
+  // A running shift has no email yet
+  const isShiftClosed = state?.shiftStatus === 'SHIFT_ENDED';
+  const shiftEntry = isShiftClosed ? findShiftEmailStatusEntry({ endedAt: state.shiftEndedAt }, state.shiftNumber || 1) : null;
   const statusLbl = formatEmailStatusLabel(shiftEntry, configured, isPriv, shiftEntry?.lastError || '');
   const isFailed = shiftEntry?.status === 'FAILED';
-  if (!cache && hasSyncSession() && !_reportEmailStatusFetching) {
+  if (needsReportEmailStatus() && hasSyncSession() && !_reportEmailStatusFetching) {
     void refreshReportEmailStatusUI();
   }
   const badgesWrap = document.getElementById('shiftRepEmailBadges');
@@ -11555,7 +11560,7 @@ function applyEmailStatusToDom() {
       ? shiftEntry.recipients
       : (Array.isArray(state?.settingsReportEmails) && state.settingsReportEmails.length > 0
         ? (autoOnFallback.length > 0
-          ? autoOnFallback.map(r => ({ recipient: r, status: shiftEntry?.status || (configured === null ? 'CHECKING' : (configured ? 'QUEUED' : 'NOT_CONFIGURED')), lastError: shiftEntry?.lastError || '' }))
+          ? autoOnFallback.map(r => ({ recipient: r, status: shiftEntry?.status || (configured === null ? 'CHECKING' : (!configured ? 'NOT_CONFIGURED' : (isShiftClosed ? 'QUEUED' : 'NONE'))), lastError: shiftEntry?.lastError || '' }))
           : state.settingsReportEmails.map(r => ({ recipient: r, status: configured === null ? 'CHECKING' : 'NONE', lastError: '' })))
         : [{ recipient: getStoreDefaultReportEmail() || 'No email set', status: shiftEntry?.status || (configured === null ? 'CHECKING' : (configured ? 'NONE' : 'NOT_CONFIGURED')), lastError: shiftEntry?.lastError || '' }]);
     badgesWrap.innerHTML = recipients.map((rec, idx) => {
@@ -11568,12 +11573,15 @@ function applyEmailStatusToDom() {
     }).join('');
   }
   const modalStatusEl = document.getElementById('modalShiftRepEmailStatus');
+  // The opened report shows its own email, not the current shift's
+  const viewedEntry = findShiftEmailStatusEntry({ id: window.__currentViewedShiftId, endedAt: window.__currentViewedShiftTargetDate }, window.__currentViewedShiftNumber);
+  const isViewedFailed = viewedEntry?.status === 'FAILED';
   if (modalStatusEl) {
-    modalStatusEl.textContent = statusLbl;
-    modalStatusEl.className = shiftEntry?.status === 'SENT' ? 'badge-status-sent' : (isFailed ? 'badge-status-failed' : 'badge-status-queued');
+    modalStatusEl.textContent = formatEmailStatusLabel(viewedEntry, configured, isPriv, viewedEntry?.lastError || '');
+    modalStatusEl.className = viewedEntry?.status === 'SENT' ? 'badge-status-sent' : (isViewedFailed ? 'badge-status-failed' : 'badge-status-queued');
   }
   const modalRetryBtn = document.getElementById('btnModalShiftRepRetryEmail');
-  if (modalRetryBtn) modalRetryBtn.style.display = isFailed ? 'inline-block' : 'none';
+  if (modalRetryBtn) modalRetryBtn.style.display = isViewedFailed ? 'inline-block' : 'none';
   const scCardEmailEl = document.getElementById('scCardEmailStatus');
   if (scCardEmailEl) {
     scCardEmailEl.textContent = statusLbl;
@@ -11589,9 +11597,10 @@ async function refreshReportEmailStatusUI() {
   if (_reportEmailStatusFetching || !hasSyncSession()) return _reportEmailStatusCache;
   _reportEmailStatusFetching = true;
   try {
+    const lastClosedShift = getLastClosedShiftKey();
     const data = await fetchReportEmailStatuses(getCurrentStoreId());
     if (data && data.success) {
-      _reportEmailStatusCache = data;
+      _reportEmailStatusCache = { ...data, lastClosedShift };
       window.__reportEmailStatusCache = data;
       applyEmailStatusToDom();
       if (typeof renderHistoryView === 'function') {
@@ -11602,6 +11611,11 @@ async function refreshReportEmailStatusUI() {
     _reportEmailStatusFetching = false;
     // No answer (weak internet): ask again, so "Checking email..." never stays
     if (!_reportEmailStatusCache) setTimeout(() => { if (!_reportEmailStatusCache) void refreshReportEmailStatusUI(); }, 15000);
+    // Still being sent: ask again, so "Email queued" becomes "Emailed"
+    clearTimeout(_reportEmailStatusTimer);
+    if (_reportEmailStatusCache?.emailConfigured && _reportEmailStatusCache.latestShift?.status === 'QUEUED') {
+      _reportEmailStatusTimer = setTimeout(() => { void refreshReportEmailStatusUI(); }, 15000);
+    }
   }
   return _reportEmailStatusCache;
 }
@@ -24385,7 +24399,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             _reportEmailStatusCache ? Boolean(_reportEmailStatusCache.isPrivileged) : canUserCorrectReports(state, getActiveLoginSession()).allowed,
             mailEntry?.lastError || ''
           );
-          if (!_reportEmailStatusCache && hasSyncSession() && !_reportEmailStatusFetching) {
+          if (needsReportEmailStatus() && hasSyncSession() && !_reportEmailStatusFetching) {
             void refreshReportEmailStatusUI();
           }
           stLastShiftMail.textContent = lbl === '—' ? 'Report saved' : lbl;
@@ -27528,7 +27542,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         const effPriv = _reportEmailStatusCache ? Boolean(_reportEmailStatusCache.isPrivileged) : canUserCorrectReports(state, getActiveLoginSession()).allowed;
         const effStatus = mailEntry?.status || (s.emailStatus && s.emailStatus !== 'none' ? String(s.emailStatus).toUpperCase() : '');
         const emailLabel = formatEmailStatusLabel(effStatus ? { status: effStatus } : null, effConfigured, effPriv, mailEntry?.lastError || '');
-        if (!_reportEmailStatusCache && hasSyncSession() && !_reportEmailStatusFetching) {
+        if (needsReportEmailStatus() && hasSyncSession() && !_reportEmailStatusFetching) {
           void refreshReportEmailStatusUI();
         }
         const emailTagHtml = effStatus === 'FAILED'
