@@ -1758,10 +1758,21 @@
           <span class="sync-text">Checking sync...</span>
         </div>
 
-        <button type="button" class="sidebar-action-btn" id="themeToggleBtn" title="Switch Light/Dark Mode">
-          <span id="themeToggleIcon">🌙</span>
-          <span id="themeToggleText">Dark mode</span>
-        </button>
+        <div class="lt-tour-btn-row">
+          <button type="button" class="sidebar-action-btn" id="themeToggleBtn" title="Switch Light/Dark Mode">
+            <span id="themeToggleIcon">🌙</span>
+            <span id="themeToggleText">Dark mode</span>
+          </button>
+          <button type="button" class="sidebar-action-btn lt-tour-open-btn" id="tourStartBtn" title="Tour">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"></path>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <span class="lt-tour-open-text">Tour</span>
+          </button>
+        </div>
 
         <div class="sidebar-user-pill" id="sidebarUserPill" title="Cashier / Owner Profile">
           <div class="user-avatar-initial" id="sidebarAvatar">M</div>
@@ -7146,7 +7157,7 @@
           <div id="setBoxFooterNormal"
             style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
             <button type="button" class="setbox-btn-full-book" id="btnSetBoxFullBookSale">
-              <span class="fbs-title">Not in box</span>
+              <span class="fbs-title">Sell all</span>
               <span class="fbs-sub" id="btnSetBoxFullBookMeta">300 tickets &middot; $300</span>
             </button>
             <button type="button" class="setbox-btn-action-primary" id="btnSetBoxConfirm">+ Add to box 14</button>

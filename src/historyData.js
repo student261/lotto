@@ -479,6 +479,14 @@ function buildCurrentClosedShiftRecord(state) {
   };
 }
 
+/** Saved-report lists show the newest report on top: by date and time, never by shift number. Display order only, the given list is not changed. */
+export function sortReportsNewestFirst(reports) {
+  const ms = (v) => new Date(v || 0).getTime() || 0;
+  const closed = (r) => ms(r?.shiftTimes?.endedAt || r?.endedAt || r?.shiftTimes?.startedAt || r?.startedAt || r?.dateKey);
+  const opened = (r) => ms(r?.shiftTimes?.startedAt || r?.startedAt);
+  return [...(reports || [])].sort((a, b) => closed(b) - closed(a) || opened(b) - opened(a));
+}
+
 export function getHistoryScreenData(state) {
   const rawHistory = Array.isArray(state?.shiftHistory) ? [...state.shiftHistory] : [];
   const currentClosed = buildCurrentClosedShiftRecord(state);

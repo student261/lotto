@@ -430,14 +430,14 @@ async function main() {
         row0Yellow: rows[0]?.classList.contains('es-nb-row-yellow'),
         row1Yellow: rows[1]?.classList.contains('es-nb-row-yellow'),
         row1Tag: rows[1]?.querySelector('.es-nb-choose-box-tag')?.textContent?.trim(),
-        allHaveNotInBox: rows.length === 5 && rows.every(r => /Not in box/i.test(r.querySelector('.es-nb-btn-full-book')?.textContent || ''))
+        allHaveNotInBox: rows.length === 5 && rows.every(r => /Sell all/i.test(r.querySelector('.es-nb-btn-full-book')?.textContent || ''))
       };
     })()`);
     assert.equal(yellowCheck.stillOpen, true);
     assert.equal(yellowCheck.row0Yellow, false);
     assert.equal(yellowCheck.row1Yellow, true);
     assert.equal(yellowCheck.row1Tag, 'Choose a box');
-    assert.equal(yellowCheck.allHaveNotInBox, true, 'Every row in multi view has Not in box button');
+    assert.equal(yellowCheck.allHaveNotInBox, true, 'Every row in multi view has Sell all button');
     await checkLayoutAtViewports(ga, 'GA-5books-yellow');
     await ga.snap('ga-after-04-popup-5books-yellow-1366x768.png', 1366, 768);
     await ga.snap('ga-after-04b-popup-5books-yellow-768x1024.png', 768, 1024);

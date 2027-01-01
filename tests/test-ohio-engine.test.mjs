@@ -32,6 +32,15 @@ test('The 4 real Ohio tickets are read as game / book / ticket, dashed and as 15
   assert.equal(read('1108-0157745-029-9', 'OH').isValid, true, 'The check digit is not validated');
 });
 
+test('The 20 digits of the real scanned barcodes: the first 15 are the ticket, the last 5 are ignored', () => {
+  for (const [scan, printed] of [['11080157745029071960', '1108-0157745-029-0'], ['11080157745030324556', '1108-0157745-030-3'], ['10720118392049636471', '1072-0118392-049-6'], ['11410017274021406832', '1141-0017274-021-4']]) {
+    const same = ({ raw, ...x }) => x;
+    for (const c of [scan, ']I0' + scan, scan.slice(0, 15) + '99999', scan + '\n']) assert.deepEqual(same(read(c, 'OH')), same(read(printed, 'OH')), c);
+    for (const [jur, name] of [['GA', 'Georgia'], ['SC', 'South Carolina']]) assert.equal(read(scan, jur).error, `Invalid Ticket: Ohio game #${printed.slice(0, 4)} is not valid for a ${name} store.`);
+    for (const c of [scan.slice(0, 19), scan + '1', scan.slice(0, 16), scan.slice(0, 14) + '-' + scan.slice(14)]) assert.equal(read(c, 'OH').error, WRONG, c);
+  }
+});
+
 test('Anything that is not an exact Ohio ticket is refused with the existing message, never guessed', () => {
   for (const c of ['6 70656 01108 0', '670656011080', '0670656011080', '11080157745029', '1108015774502900', '1108-0157745-029', '1108-157745-029-0', '1108-0157745-29-0', '1108-0157745-029-0-1', '696-0157745-029-0', 'ABCD', '', null]) {
     const r = read(c, 'OH');

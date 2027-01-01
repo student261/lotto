@@ -428,7 +428,7 @@ async function runTests() {
       uiCheck.open &&
       uiCheck.keepRemoved &&
       uiCheck.footerVisibleButtonCount === 2 &&
-      uiCheck.fbsTitle === 'Not in box' &&
+      uiCheck.fbsTitle === 'Sell all' &&
       uiCheck.fbsSub === '300 tickets · $300' &&
       uiCheck.actKeypadUntouched === 'Not in box' &&
       uiCheck.distinctColors &&
@@ -577,7 +577,7 @@ async function runTests() {
     check(
       recModalInfo.wasOpen &&
       recFullBookPreview.setBoxOpen &&
-      recFullBookPreview.fbsTitle === 'Not in box' &&
+      recFullBookPreview.fbsTitle === 'Sell all' &&
       recFullBookPreview.fbsSub === '10 tickets · $50',
       `GA Sold-Out Recovery opens #setBoxModal with "Not in box" / "10 tickets · $50" (got ${JSON.stringify(recFullBookPreview)})`,
       JSON.stringify({ recModalInfo, recFullBookPreview })
@@ -764,7 +764,7 @@ async function runTests() {
       fbsTitle: document.getElementById('btnSetBoxFullBookSale')?.querySelector('.fbs-title')?.textContent?.trim(),
       fbsSub: document.getElementById('btnSetBoxFullBookSale')?.querySelector('.fbs-sub')?.textContent?.trim()
     })`);
-    check(scUi.open && scUi.keepRemoved && scUi.fbsTitle === 'Not in box' && scUi.fbsSub === '300 tickets · $300', 'SC SetBox removes #btnSetBoxNotInBox and displays "Not in box" / "300 tickets · $300"', JSON.stringify(scUi));
+    check(scUi.open && scUi.keepRemoved && scUi.fbsTitle === 'Sell all' && scUi.fbsSub === '300 tickets · $300', 'SC SetBox removes #btnSetBoxNotInBox and displays "Sell all" / "300 tickets · $300"', JSON.stringify(scUi));
 
     // One-tap Full Book Sale (with rapid double-click guard check) -> verify SC undo -> then redo during End Shift!
     await sc.evalJs(`(() => {

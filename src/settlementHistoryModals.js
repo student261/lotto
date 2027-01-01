@@ -7,6 +7,7 @@ import { toTitleCaseGameName, calculateExpectedDrawerCash, resolveHistoricalShif
 import { getScreenDayReportData, getPutBackSoldOuts, getPutBackOvercount } from './dayReportData.js';
 import { sfx } from './audio.js';
 import { getAuthHeaders } from './dbSync.js';
+import { sortReportsNewestFirst } from './historyData.js';
 
 // Default reference data matching Image 1
 export const REFERENCE_DAY_SETTLEMENT_GAMES = [
@@ -260,7 +261,8 @@ export function openPastDaysModal(state, onViewDayReport = null) {
       tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:32px; color:#64748b; font-style:italic;">No past day settlements found</td></tr>`;
       return;
     }
-    pastDaysData.forEach((row, i) => {
+    const shownDays = sortReportsNewestFirst(pastDaysData);
+    shownDays.forEach((row, i) => {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td class="th-day"><strong>${row.day}</strong></td>
@@ -284,7 +286,7 @@ export function openPastDaysModal(state, onViewDayReport = null) {
     tbody.querySelectorAll('.btn-pd-view').forEach(btn => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.getAttribute('data-index'));
-        const dayItem = pastDaysData[idx];
+        const dayItem = shownDays[idx];
         modal.close();
         if (typeof onViewDayReport === 'function') onViewDayReport(dayItem);
       });

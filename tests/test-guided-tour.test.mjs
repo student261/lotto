@@ -1,4 +1,5 @@
-// Comprehensive isolated tests for the One-Time Guided Tour (GA & SC):
+// Comprehensive isolated tests for the guided tour (GA & SC): 8 steps, once by itself for new store owners
+// (the Tour button, the demo content and Ohio are proven in tests/test-tour-safety.test.mjs):
 // - Scoped CSS (.lt-tour- only), APPROVED_MESSAGES lock, OWNER_RULES lock
 // - Shows ONLY once to licensed new store owner on first login
 // - Never shows for existing stores, cashiers, managers, admin, or test stores
@@ -47,6 +48,17 @@ function makeTestHash(pw) {
   return `pbkdf2$sha256$600000$${salt}$${crypto.pbkdf2Sync(pw, salt, 600000, 32, 'sha256').toString('hex')}`;
 }
 
+const APPROVED_STEPS = [
+  ['Dispenser boxes', 'Each box here is one slot in your ticket dispenser. The big number is the box number. The blue number shows the tickets sold this shift.'],
+  ['Update Inventory', 'Scan a new book here when it arrives at the store. It stays in your inventory until you put it in a box.'],
+  ['Load a new pack', 'To start selling a book, scan any ticket from it or tap here, then choose its box.'],
+  ['Message box', 'Every scan shows its result here. If something is wrong, read this message. It stays until the next scan.'],
+  ['End Shift', 'At the end of the shift, press End Shift. Then scan the top ticket of every box.'],
+  ['Box list', 'Green boxes are scanned. Orange boxes are still left. The app also tells you the next box to scan.'],
+  ['Get Report', 'When every box is scanned, press Get Report. You see the sales, cashes and drop for the shift.'],
+  ['Reports', 'All your past shift and day reports are here. They are also sent to your email.']
+];
+
 let passed = 0;
 async function test(name, fn) {
   await fn();
@@ -77,24 +89,17 @@ await test('Static: src/tour.css strictly scoped to .lt-tour-* and all tour text
   assert.ok(approvedMd.includes('tour, owner asked 22 Dec 2026'), 'Tour messages recorded in APPROVED_MESSAGES.md');
   assert.ok(rulesMd.includes('One-time guided tour for new store owners') && rulesMd.includes('**LOCKED**'), 'Rule 23 locked in OWNER_RULES.md');
 
-  // Verify all 24 planned steps exist in src/tour.js and TOUR_SKIPPED_PLANNED_STEPS is empty
+  // Verify the 8 owner-approved steps: exact titles, exact texts, in order (owner, 31 Dec 2026)
   const dataSlice = tourJs
     .slice(0, tourJs.indexOf('function readSessionSafe'))
-    .replace(/^\s*import\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*import\s+(?:\{[^}]*\}\s+from\s+)?['"][^'"]+['"];?\s*$/gm, '')
     .replace(/\bexport\s+const\s+/g, 'const ');
   const tourMod = new Function(`${dataSlice}\nreturn { TOUR_STEPS, TOUR_SKIPPED_PLANNED_STEPS };`)();
-  assert.equal(tourMod.TOUR_STEPS.length, 24, 'All 24 planned tour steps must be active');
   assert.equal(tourMod.TOUR_SKIPPED_PLANNED_STEPS.length, 0, 'No planned tour steps should remain skipped');
-  assert.deepEqual(
-    tourMod.TOUR_STEPS.map(s => s.plannedStep),
-    Array.from({ length: 24 }, (_, i) => i + 1),
-    'Planned steps 1..24 must be contiguous in order'
-  );
-  const centerSteps = tourMod.TOUR_STEPS.filter(s => s.centerModal);
-  assert.deepEqual(centerSteps.map(s => s.plannedStep), [10, 11, 12, 15, 16], 'Steps 10, 11, 12, 15, 16 must be center explanation cards');
-  for (const cs of centerSteps) {
-    assert.equal(cs.selector, null, `Center step ${cs.plannedStep} must have selector: null (no highlight)`);
-  }
+  assert.deepEqual(tourMod.TOUR_STEPS.map(s => [s.title, s.message]), APPROVED_STEPS, 'The 8 steps must have exactly the approved titles and texts');
+  assert.deepEqual(tourMod.TOUR_STEPS.map(s => s.plannedStep), [1, 2, 3, 4, 5, 6, 7, 8]);
+  for (const [title, text] of APPROVED_STEPS) assert.doesNotMatch(title + text, /[\u2013\u2014]/, 'No dash characters in the tour text');
+  assert.doesNotMatch(tourJs, /Chapter|Welcome/, 'No chapters and no Welcome step');
 
   // Verify every message literal in TOUR_STEPS appears in APPROVED_MESSAGES.md
   for (const m of tourJs.matchAll(/message:\s*(['"`])((?:\\.|(?!\1).)+)\1/g)) {
@@ -102,7 +107,7 @@ await test('Static: src/tour.css strictly scoped to .lt-tour-* and all tour text
     assert.ok(approvedMd.includes(txt), `Tour message missing from APPROVED_MESSAGES.md: ${txt}`);
   }
 
-  // Production build (dist/) check: compiled assets exist and bundle the 24-step tour + styles
+  // Production build (dist/) check: compiled assets exist and bundle the 8-step tour + styles
   const distAppHtmlPath = path.join(ROOT, 'dist', 'app', 'index.html');
   assert.equal(fs.existsSync(distAppHtmlPath), true, 'dist/app/index.html must exist (run npm run build first)');
   assert.equal(fs.existsSync(path.join(ROOT, 'dist', 'sw.js')), true, 'dist/sw.js must exist in production build');
@@ -114,8 +119,8 @@ await test('Static: src/tour.css strictly scoped to .lt-tour-* and all tour text
   const builtJs = fs.readFileSync(path.join(ROOT, 'dist', jsAssetMatch[1].slice(1)), 'utf8');
   const builtCss = fs.readFileSync(path.join(ROOT, 'dist', cssAssetMatch[1].slice(1)), 'utf8');
   assert.ok(builtCss.includes('.lt-tour-card') && builtCss.includes('.lt-tour-spotlight'), 'Built CSS must include tour styles');
-  for (const cs of centerSteps) {
-    assert.ok(builtJs.includes(cs.title) && builtJs.includes(cs.message), `Built JS bundle missing tour step ${cs.plannedStep}: ${cs.title}`);
+  for (const [title, text] of APPROVED_STEPS) {
+    assert.ok(builtJs.includes(title) && builtJs.includes(text), `Built JS bundle missing tour step: ${title}`);
   }
 });
 
@@ -323,7 +328,7 @@ try {
 
   // 3. New GA & SC store owners see tour once -> walk all steps without changing state -> never shows again (refresh, relog, new browser); cashiers never see it
   for (const jur of ['GA', 'SC']) {
-    await test(`New ${jur} owner sees tour once, all 24 steps (19 spotlight + 5 center) work cleanly from production dist build without overlap/state-change, never returns, cashier excluded`, async () => {
+    await test(`New ${jur} owner sees tour once, all 8 steps work cleanly from production dist build without overlap/state-change, never returns, cashier excluded`, async () => {
       const pw = `New${jur}!2026`;
       const email = `tourflow.${jur.toLowerCase()}@tour.invalid`;
       const purchased = await createLicensedStore(srv.baseUrl, { storeName: `Tour Flow ${jur}`, email, password: pw, jur });
@@ -377,85 +382,50 @@ try {
         })).json();
 
         const stepsCount = await br1.evalJs(`(window.__ltTourSteps || []).length`);
-        assert.equal(stepsCount, 24, `${jur}: expected all 24 guided tour steps`);
+        assert.equal(stepsCount, 8, `${jur}: expected all 8 guided tour steps`);
         assert.equal(await br1.evalJs(`(window.__ltTourSkipped || []).length`), 0, `${jur}: no skipped tour steps`);
 
-        let centerSeenCount = 0;
-        let spotlightSeenCount = 0;
-        const ch4Kickers = [];
-        const ch5Kickers = [];
-
         for (let idx = 0; idx < stepsCount; idx++) {
-          await sleep(220);
+          await sleep(300);
           const check = await br1.evalJs(`(() => {
-            const st = (window.__ltTourSteps || [])[${idx}] || {};
-            const kicker = document.querySelector('.lt-tour-kicker')?.textContent?.trim() || '';
-            const spEl = document.querySelector('.lt-tour-spotlight');
-            const sp = spEl?.getBoundingClientRect();
-            const topPane = document.querySelector('.lt-tour-pane-top')?.getBoundingClientRect();
+            const frame = document.querySelector('.lt-tour-demo-frame');
+            const sp = document.querySelector('.lt-tour-spotlight')?.getBoundingClientRect();
             const cd = document.querySelector('.lt-tour-card')?.getBoundingClientRect();
-            const skip = document.querySelector('.lt-tour-btn-skip')?.textContent?.trim() || '';
             const back = document.querySelector('.lt-tour-btn-back');
-            const next = document.querySelector('.lt-tour-btn-next')?.textContent?.trim() || '';
-            const spVisible = Boolean(spEl && getComputedStyle(spEl).display !== 'none' && sp && sp.width > 0 && sp.height > 0);
-            const ov = (spVisible && sp && cd) ? (Math.max(0, Math.min(sp.right, cd.right) - Math.max(sp.left, cd.left)) * Math.max(0, Math.min(sp.bottom, cd.bottom) - Math.max(sp.top, cd.top))) : 0;
-            const centerXDiff = cd ? Math.abs((cd.left + cd.width / 2) - (window.innerWidth / 2)) : 999;
-            const centerYDiff = cd ? Math.abs((cd.top + cd.height / 2) - (window.innerHeight / 2)) : 999;
             return {
-              plannedStep: st.plannedStep,
-              chapter: st.chapter,
-              isCenter: Boolean(st.centerModal),
-              kicker, skip, backDisabled: Boolean(back?.disabled), next,
-              spVisible,
-              spDisplay: spEl ? getComputedStyle(spEl).display : '',
-              dimFullScreen: Boolean(topPane && Math.abs(topPane.width - window.innerWidth) <= 2 && Math.abs(topPane.height - window.innerHeight) <= 2),
+              kicker: document.querySelector('.lt-tour-kicker')?.textContent?.trim() || '',
+              title: document.querySelector('.lt-tour-title')?.textContent || '',
+              body: document.querySelector('.lt-tour-body')?.textContent || '',
+              skip: document.querySelector('.lt-tour-btn-skip')?.textContent?.trim() || '',
+              backDisabled: Boolean(back?.disabled),
+              next: document.querySelector('.lt-tour-btn-next')?.textContent?.trim() || '',
+              demo: Boolean(frame?.contentDocument?.querySelector('.lt-tour-demo-tag')),
+              spVisible: Boolean(sp && sp.width > 0 && sp.height > 0),
               cdOk: Boolean(cd && cd.left >= 0 && cd.top >= 0 && cd.right <= window.innerWidth && cd.bottom <= window.innerHeight),
-              centerXDiff, centerYDiff,
-              ov
+              ov: (sp && cd) ? Math.max(0, Math.min(sp.right, cd.right) - Math.max(sp.left, cd.left)) * Math.max(0, Math.min(sp.bottom, cd.bottom) - Math.max(sp.top, cd.top)) : -1
             };
           })()`);
-          assert.match(check.kicker, /^Chapter \d+ of 7, step \d+ of \d+$/);
-          if (check.chapter === 4) ch4Kickers.push(check.kicker);
-          if (check.chapter === 5) ch5Kickers.push(check.kicker);
+          assert.equal(check.kicker, `Step ${idx + 1} of 8`);
+          assert.deepEqual([check.title, check.body], APPROVED_STEPS[idx]);
           assert.equal(check.skip, 'Skip tour');
+          assert.equal(check.next, idx === 7 ? 'Done' : 'Next');
           assert.equal(check.backDisabled, idx === 0);
-          assert.equal(check.cdOk, true, `${jur} step ${idx} (planned ${check.plannedStep}) card outside viewport: ${JSON.stringify(check)}`);
-          assert.equal(check.ov, 0, `${jur} step ${idx} card overlaps highlighted element!`);
-          if (check.isCenter) {
-            centerSeenCount += 1;
-            assert.equal(check.spDisplay, 'none', `${jur} center step ${check.plannedStep} must hide spotlight`);
-            assert.equal(check.dimFullScreen, true, `${jur} center step ${check.plannedStep} must dim entire screen`);
-            assert.ok(check.centerXDiff <= 2 && check.centerYDiff <= 2, `${jur} center step ${check.plannedStep} must be centered (${JSON.stringify(check)})`);
-          } else {
-            spotlightSeenCount += 1;
-            assert.equal(check.spVisible, true, `${jur} step ${idx} (planned ${check.plannedStep}) spotlight missing`);
-          }
+          assert.equal(check.demo, true, `${jur} step ${idx + 1}: demo content must have the Demo label`);
+          assert.equal(check.cdOk, true, `${jur} step ${idx + 1} card outside viewport: ${JSON.stringify(check)}`);
+          assert.equal(check.spVisible, true, `${jur} step ${idx + 1} highlight missing`);
+          assert.equal(check.ov, 0, `${jur} step ${idx + 1} card covers the highlighted element`);
 
           // Test Back on step 2 (returns to step 1, then go forward again)
           if (idx === 1) {
             await br1.evalJs(`document.querySelector('.lt-tour-btn-back')?.click()`);
             await sleep(200);
-            assert.match(await br1.evalJs(`document.querySelector('.lt-tour-kicker')?.textContent || ''`), /^Chapter 1 of 7/);
+            assert.equal(await br1.evalJs(`document.querySelector('.lt-tour-kicker')?.textContent`), 'Step 1 of 8');
             await br1.evalJs(`document.querySelector('.lt-tour-btn-next')?.click()`);
             await sleep(200);
           }
 
           await br1.evalJs(`document.querySelector('.lt-tour-btn-next')?.click()`);
         }
-        assert.equal(centerSeenCount, 5, `${jur}: expected 5 center cards`);
-        assert.equal(spotlightSeenCount, 19, `${jur}: expected 19 spotlight steps`);
-        assert.deepEqual(ch4Kickers, [
-          'Chapter 4 of 7, step 1 of 5',
-          'Chapter 4 of 7, step 2 of 5',
-          'Chapter 4 of 7, step 3 of 5',
-          'Chapter 4 of 7, step 4 of 5',
-          'Chapter 4 of 7, step 5 of 5'
-        ]);
-        assert.deepEqual(ch5Kickers, [
-          'Chapter 5 of 7, step 1 of 3',
-          'Chapter 5 of 7, step 2 of 3',
-          'Chapter 5 of 7, step 3 of 3'
-        ]);
 
         // Wait for close + return to Dashboard
         assert.equal(await waitFor(() => br1.evalJs(`!document.querySelector('.lt-tour-root')`), 5000), true, 'Tour closed after Done');
@@ -564,7 +534,7 @@ try {
         await sleep(300);
         const survived = await chErr.evalJs(`(() => {
           const orig = document.querySelector;
-          document.querySelector = (s) => { if (s === '.dashboard-header-strip') throw new Error('boom'); return orig.call(document, s); };
+          document.querySelector = (s) => { if (s === '.pos-app-layout') throw new Error('boom'); return orig.call(document, s); };
           try {
             window.__ltTourApi.startGuidedTour();
           } finally {

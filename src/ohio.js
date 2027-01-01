@@ -2,6 +2,7 @@
 // LOTTO TRACK PRO — OHIO LOTTERY MODULE
 // Everything that is special for Ohio lives here: barcode reader, game list, book identity, backward counting.
 // Printed ticket: GGGG-BBBBBBB-TTT-C (4-digit game, 7-digit book, 3-digit ticket, 1 check digit). Example 1108-0157745-029-0.
+// Scanned barcode (ITF): the same 15 digits + 5 hidden digits that are not printed. Example 11080157745029071960.
 // ============================================================================
 import { parseStrictJurisdictionCode, stripScannerPrefix, stripLeadingZeroPadding } from './scel.js';
 
@@ -142,13 +143,14 @@ export function resolveOhioDirection(packSize, startTicket, chosen = null) {
   return size >= 2 && startTicket !== null && startTicket !== undefined && Number(startTicket) >= getOhioLastTicketNumber(size);
 }
 
-/** Exact Ohio form only: 1108-0157745-029-0 or 110801577450290. Anything else is null (never guessed). */
+/** Exact Ohio form only: 1108-0157745-029-0, 110801577450290, or the scanned 20 digits (the last 5 are ignored). Anything else is null (never guessed). */
 export function matchOhioForm(raw) {
   // Some scanners put a ]C0 style mark in front or stars around the code
-  const s = String(raw ?? '').replace(/[\x00-\x1F\x7F]/g, '').trim().replace(/^\][a-zA-Z]\d(?=\d{4}-|\d{15}$)/, '').replace(/^\*|\*$/g, '').trim();
-  const m = s.match(/^(\d{4})-(\d{7})-(\d{3})-(\d)$/) || s.match(/^(\d{4})(\d{7})(\d{3})(\d)$/);
+  const s = String(raw ?? '').replace(/[\x00-\x1F\x7F]/g, '').trim().replace(/^\][a-zA-Z]\d(?=\d{4}-|\d{15}$|\d{20}$)/, '').replace(/^\*|\*$/g, '').trim();
+  const m = s.match(/^(\d{4})-(\d{7})-(\d{3})-(\d)$/) || s.match(/^(\d{4})(\d{7})(\d{3})(\d)(?:\d{5})?$/);
   if (!m || m[1] === '0000') return null;
-  return { gameNumber: m[1], book: m[2], ticket: m[3], checkDigit: m[4], isDashed: s.includes('-'), text: s };
+  const isScanned20 = /^\d{20}$/.test(s);
+  return { gameNumber: m[1], book: m[2], ticket: m[3], checkDigit: m[4], isDashed: s.includes('-'), isScanned20, text: isScanned20 ? s.slice(0, 15) : s };
 }
 
 /** A barcode in the exact Ohio form whose game number is in the Ohio list, else null. */
@@ -313,7 +315,7 @@ export function calculateOhioBackwardRemaining(current, packSize) {
 /** A continuous 15-digit code can also be a Georgia or South Carolina scan with a zero in front. */
 export function unpadOtherStateScan(raw) {
   const m = matchOhioForm(raw);
-  if (!m) return raw;
+  if (!m || m.isScanned20) return raw;
   return m.isDashed ? null : (m.text.startsWith('0') ? stripLeadingZeroPadding(m.text) : null);
 }
 

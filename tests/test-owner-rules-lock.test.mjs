@@ -872,7 +872,7 @@ try {
       label: document.getElementById('btnSetBoxFullBookSale')?.innerText || '',
       hasKeepBtn: Boolean(document.getElementById('btnSetBoxNotInBox'))
     })`);
-    assert.match(ui.label, /Not in box/i);
+    assert.match(ui.label, /Sell all/i);
     assert.equal(ui.hasKeepBtn, false, 'Separate Keep in stock button must stay removed');
     await gaBrowser.evalJs(`document.getElementById('btnSetBoxFullBookSale')?.click()`);
     await sleep(350);
@@ -3412,6 +3412,41 @@ try {
       const out = execFileSync(process.execPath, [path.join(ROOT, 'tests', file)], { cwd: ROOT, encoding: 'utf8', timeout: 120000 });
       assert.ok(out.includes(line), `${file} must pass completely`);
     }
+  });
+
+  await test('Rule 47 (docs + code, GA, SC & OH): The tour never saves or counts demo content', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /\| 47 \| \*\*The tour never saves or counts demo content\.\*\*[^\n]*LOCKED/, 'Rule 47 must be locked in docs/OWNER_RULES.md');
+    const tourSrc = fs.readFileSync(path.join(ROOT, 'src', 'tour.js'), 'utf8');
+    assert.doesNotMatch(tourSrc, /setItem|removeItem|saveState|syncPOSStateToDB|sendBeacon|indexedDB|XMLHttpRequest/, 'The tour has no way to save');
+    assert.doesNotMatch(tourSrc, /window\.state(\?)?\.[\w.]+\s*=[^=]/, 'The tour never changes the store data');
+    assert.deepEqual([...tourSrc.matchAll(/fetch\(\s*['"`]([^'"`?]+)/g)].map(m => m[1]), ['/api/auth/tour-seen', '/api/auth/tour-status'], 'The only requests are the one-time tour flag');
+    assert.match(tourSrc, /setAttribute\('sandbox', 'allow-same-origin'\)/, 'The demo screen cannot run scripts');
+    assert.match(tourSrc, /if \(markSeen && !st\?\.fromButton\)/, 'A tour started with the Tour button saves nothing');
+  });
+
+  await test('Rule 48 (docs + code, GA, SC & OH): No confirmation when a scan sells more than half a pack', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /\| 48 \| \*\*No confirmation when a scan sells more than half a pack\.\*\*[^\n]*LOCKED/, 'Rule 48 must be locked in docs/OWNER_RULES.md');
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');
+    assert.doesNotMatch(mainSrc, /fromLargeJumpConfirm|more than half of this|Confirm this count/, 'The half-pack confirmation is gone');
+    assert.equal(mainSrc.split('openLargeJumpConfirmModal({').length - 1, 2, 'The window is only used by the Shift Integrity Check');
+    for (const kind of ['OUT_OF_RANGE', 'BEFORE_START', 'EXCEEDS_REMAINING']) assert.ok(mainSrc.includes(`kind: '${kind}'`), `${kind} is still refused`);
+  });
+
+  await test('Rule 49 (docs + order, GA, SC & OH): Lists of saved reports show the newest report on top', async () => {
+    const ownerRulesMd = fs.readFileSync(path.join(ROOT, 'docs', 'OWNER_RULES.md'), 'utf8');
+    assert.match(ownerRulesMd, /\| 49 \| \*\*Lists of saved reports show the newest report on top\.\*\*[^\n]*LOCKED/, 'Rule 49 must be locked in docs/OWNER_RULES.md');
+    const { sortReportsNewestFirst, getHistoryScreenData } = await import('../src/historyData.js');
+    const h = (shiftNumber, startedAt, endedAt) => ({ id: endedAt, shiftNumber, startedAt, endedAt, totalTicketsSold: shiftNumber, totalSalesRevenue: shiftNumber });
+    const shiftHistory = [h(11, '2026-12-27T08:00:00Z', '2026-12-27T20:00:00Z'), h(12, '2026-12-28T08:00:00Z', '2026-12-28T14:00:00Z'), h(1, '2026-12-28T14:00:00Z', '2026-12-28T22:00:00Z'), h(2, '2026-12-29T08:00:00Z', '2026-12-29T20:00:00Z')];
+    const { shifts } = getHistoryScreenData({ storeId: 'store_x', lotteryJurisdiction: 'GA', shiftStatus: 'IN_PROGRESS', slots: [], shiftHistory });
+    const saved = JSON.stringify(shifts);
+    assert.deepEqual(sortReportsNewestFirst(shifts).map(s => s.shiftNumber), [2, 1, 12, 11], 'By date and time, not by shift number');
+    assert.equal(JSON.stringify(shifts), saved, 'The saved list itself is not changed');
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');
+    assert.equal(mainSrc.split('sortReportsNewestFirst(').length - 1, 3, 'Reports page, Daily Report days and Daily Report shifts');
+    assert.ok(fs.readFileSync(path.join(ROOT, 'src', 'settlementHistoryModals.js'), 'utf8').includes('sortReportsNewestFirst(pastDaysData)'), 'Past Days');
   });
 
   console.log(`\nALL ${passed} OWNER RULES LOCK TESTS PASSED.`);

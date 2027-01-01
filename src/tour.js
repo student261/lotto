@@ -1,320 +1,89 @@
-// Self-contained, one-time guided tour for brand-new store owners (7 chapters).
+// Self-contained guided tour (8 steps). New store owners see it once by itself; the Tour button in the side menu starts it any time.
+// The demo is drawn in its own script-free frame on top of the screen: it never reads into, writes to or saves the store's data.
 // Wrapped in try/catch so any unexpected error shuts down cleanly without affecting POS operation.
 import './tour.css';
+import { getStoreJurisdiction } from './data.js';
 
 export const TOUR_SKIPPED_PLANNED_STEPS = [];
 
 export const TOUR_STEPS = [
-  // Chapter 1: Welcome (1/1)
   {
-    id: 'ch1-welcome',
+    id: 'step1-dispenser-boxes',
     plannedStep: 1,
-    chapter: 1,
-    totalChapters: 7,
-    stepInChapter: 1,
-    stepsInChapter: 1,
-    view: 'dashboard',
-    selector: '.dashboard-header-strip',
-    title: 'Welcome to LottoTrack Pro',
-    message: 'LottoTrack tracks your lottery books, dispenser boxes, daily sales, and shift reports. This quick tour has 7 short chapters and takes about 3 minutes.'
-  },
-  // Chapter 2: Your screen (1..4 / 4)
-  {
-    id: 'ch2-scan-bar',
-    plannedStep: 2,
-    chapter: 2,
-    totalChapters: 7,
-    stepInChapter: 1,
-    stepsInChapter: 4,
-    view: 'dashboard',
-    selector: '.dashboard-scanner-input-wrap',
-    title: 'Scan bar',
-    message: 'Scan any ticket barcode here (or type it and press Enter). You can scan a ticket anytime without clicking the box first.'
-  },
-  {
-    id: 'ch2-boxes',
-    plannedStep: 3,
-    chapter: 2,
-    totalChapters: 7,
-    stepInChapter: 2,
-    stepsInChapter: 4,
-    view: 'dashboard',
-    selector: '#dispenserRackContainer',
-    compactSelector: '.rack-empty-guide, .box-card',
+    demo: 'shift',
+    selectors: ['#dispenserRackContainer'],
+    compactSelector: '.box-card',
     title: 'Dispenser boxes',
-    message: 'Your active boxes show up here. Once you load a book, each card shows the big box number in the middle and tickets sold this shift at the bottom.'
+    message: 'Each box here is one slot in your ticket dispenser. The big number is the box number. The blue number shows the tickets sold this shift.'
   },
   {
-    id: 'ch2-strip-colors',
-    plannedStep: 4,
-    chapter: 2,
-    totalChapters: 7,
-    stepInChapter: 3,
-    stepsInChapter: 4,
-    view: 'dashboard',
-    selector: '#cardAllBoxesMap',
-    compactSelector: '.all-boxes-map-header',
-    title: 'Box strip colors',
-    message: 'Every dispenser box appears in this strip. Green shows an active book, amber marks books open 7+ days, red means sold out, and gray boxes are empty.'
-  },
-  {
-    id: 'ch2-status-card',
-    plannedStep: 5,
-    chapter: 2,
-    totalChapters: 7,
-    stepInChapter: 4,
-    stepsInChapter: 4,
-    view: 'dashboard',
-    selector: '#lastScanReadoutContainer',
-    title: 'Last scan status card',
-    message: 'Shows the last ticket you scanned. If a scan has a warning or wrong barcode, this card turns yellow with an alert voice message.'
-  },
-  // Chapter 3: Getting books ready (1..3 / 3)
-  {
-    id: 'ch3-update-inventory',
-    plannedStep: 6,
-    chapter: 3,
-    totalChapters: 7,
-    stepInChapter: 1,
-    stepsInChapter: 3,
-    view: 'inventory',
-    selector: '#invBtnToggleUpdateInventory',
-    fallbackSelector: '.inv-header-actions',
+    id: 'step2-update-inventory',
+    plannedStep: 2,
+    demo: 'shift',
+    selectors: ['#btnUpdateInventoryCard'],
     title: 'Update Inventory',
-    message: 'Tap Update Inventory (or + Add New Book) when new ticket packs arrive. Scanning puts new books safely into In-Stock inventory before loading a box.'
+    message: 'Scan a new book here when it arrives at the store. It stays in your inventory until you put it in a box.'
   },
   {
-    id: 'ch3-put-book-in-box',
+    id: 'step3-load-a-new-pack',
+    plannedStep: 3,
+    demo: 'shift',
+    selectors: ['#cardLoadNewPack'],
+    title: 'Load a new pack',
+    message: 'To start selling a book, scan any ticket from it or tap here, then choose its box.'
+  },
+  {
+    id: 'step4-message-box',
+    plannedStep: 4,
+    demo: 'shift',
+    selectors: ['#lastScanReadoutContainer'],
+    title: 'Message box',
+    message: 'Every scan shows its result here. If something is wrong, read this message. It stays until the next scan.'
+  },
+  {
+    id: 'step5-end-shift',
+    plannedStep: 5,
+    demo: 'shift',
+    selectors: ['#mainShiftActionBtn'],
+    title: 'End Shift',
+    message: 'At the end of the shift, press End Shift. Then scan the top ticket of every box.'
+  },
+  {
+    id: 'step6-box-list',
+    plannedStep: 6,
+    demo: 'endshift',
+    selectors: ['#cardAllBoxesMap'],
+    title: 'Box list',
+    message: 'Green boxes are scanned. Orange boxes are still left. The app also tells you the next box to scan.'
+  },
+  {
+    id: 'step7-get-report',
     plannedStep: 7,
-    chapter: 3,
-    totalChapters: 7,
-    stepInChapter: 2,
-    stepsInChapter: 3,
-    view: 'dashboard',
-    selector: '#dispenserRackContainer',
-    compactSelector: '.rack-empty-guide, .box-card',
-    title: 'Put a book in a box',
-    message: 'To put a book on the counter, scan its ticket or tap + Receive & Activate Pack (or an empty box below) and enter the box number. Every new book starts at ticket 000.'
+    demo: 'report',
+    selectors: ['#mainShiftActionBtn', '.lt-tour-report'],
+    title: 'Get Report',
+    message: 'When every box is scanned, press Get Report. You see the sales, cashes and drop for the shift.'
   },
   {
-    id: 'ch3-inventory-tabs',
+    id: 'step8-reports',
     plannedStep: 8,
-    chapter: 3,
-    totalChapters: 7,
-    stepInChapter: 3,
-    stepsInChapter: 3,
-    view: 'inventory',
-    selector: '#invSegmentedTabs',
-    title: 'Inventory tabs',
-    message: 'Use In stock to view books in the safe, Active for boxes on the counter, Completed for sold-out books, Removed for take-outs, and Archived for removed history.'
-  },
-  // Chapter 4: During the shift (1..5 / 5)
-  {
-    id: 'ch4-selling',
-    plannedStep: 9,
-    chapter: 4,
-    totalChapters: 7,
-    stepInChapter: 1,
-    stepsInChapter: 5,
-    view: 'dashboard',
-    selector: '.dashboard-scanner-input-wrap',
-    title: 'Selling tickets',
-    message: 'During an open shift, sell tickets at the register as normal — there is nothing extra to click or scan for individual sales.'
-  },
-  {
-    id: 'ch4-sold-out',
-    plannedStep: 10,
-    chapter: 4,
-    totalChapters: 7,
-    stepInChapter: 2,
-    stepsInChapter: 5,
-    view: 'dashboard',
-    selector: null,
-    centerModal: true,
-    title: 'When a book sells out',
-    message: 'When a book sells out: tap the box, choose Sold Out, then put the next book in the same box. Both books are counted.'
-  },
-  {
-    id: 'ch4-not-in-box',
-    plannedStep: 11,
-    chapter: 4,
-    totalChapters: 7,
-    stepInChapter: 3,
-    stepsInChapter: 5,
-    view: 'dashboard',
-    selector: null,
-    centerModal: true,
-    title: 'Selling a whole book',
-    message: 'Customer buys a whole book? Scan it and tap Not in box. The full book is counted as sold.'
-  },
-  {
-    id: 'ch4-return-safe',
-    plannedStep: 12,
-    chapter: 4,
-    totalChapters: 7,
-    stepInChapter: 4,
-    stepsInChapter: 5,
-    view: 'dashboard',
-    selector: null,
-    centerModal: true,
-    title: 'Returning a book',
-    message: 'Book going back to In stock? Tap the box, open Remove book, pick Returned, and tap Return book to inventory. Only sold tickets are counted, and it can go back in a box later.'
-  },
-  {
-    id: 'ch4-undo',
-    plannedStep: 13,
-    chapter: 4,
-    totalChapters: 7,
-    stepInChapter: 5,
-    stepsInChapter: 5,
-    view: 'dashboard',
-    selector: '#undoActionBtn',
-    title: 'Undo',
-    message: 'Made a mistake? Tap Undo here to reverse your last action.'
-  },
-  // Chapter 5: End of shift (1..3 / 3)
-  {
-    id: 'ch5-end-shift',
-    plannedStep: 14,
-    chapter: 5,
-    totalChapters: 7,
-    stepInChapter: 1,
-    stepsInChapter: 3,
-    view: 'dashboard',
-    selector: '#mainShiftActionBtn',
-    title: 'Start & End Shift',
-    message: 'Tap here to start your shift. At closing, this same button becomes End Shift — tap it, scan the top ticket in each box, and tap Get Report.'
-  },
-  {
-    id: 'ch5-scan-boxes',
-    plannedStep: 15,
-    chapter: 5,
-    totalChapters: 7,
-    stepInChapter: 2,
-    stepsInChapter: 3,
-    view: 'dashboard',
-    selector: null,
-    centerModal: true,
-    title: 'Scanning boxes at End Shift',
-    message: 'After tapping End Shift, scan the top ticket in each box. Boxes turn green when done. If a ticket number is wrong, the message box tells you which box to check. Scan it again.'
-  },
-  {
-    id: 'ch5-get-report',
-    plannedStep: 16,
-    chapter: 5,
-    totalChapters: 7,
-    stepInChapter: 3,
-    stepsInChapter: 3,
-    view: 'dashboard',
-    selector: null,
-    centerModal: true,
-    title: 'Get Report & cash check',
-    message: 'When all boxes are scanned, tap Get Report, enter terminal totals if used, and tap Confirm & Generate Report to see tickets sold, total sales, and the cash check.'
-  },
-  // Chapter 6: Reports (1..4 / 4)
-  {
-    id: 'ch6-shift-report',
-    plannedStep: 17,
-    chapter: 6,
-    totalChapters: 7,
-    stepInChapter: 1,
-    stepsInChapter: 4,
-    view: 'reports-shifts',
-    selector: '#subviewShiftReports .rpt-table-card',
-    title: 'Shift reports',
-    message: 'Every closed shift report appears here. Open any shift report to see per-box counts, totals, cashes, online sales, and Balanced, Over, or Short results.'
-  },
-  {
-    id: 'ch6-email-status',
-    plannedStep: 18,
-    chapter: 6,
-    totalChapters: 7,
-    stepInChapter: 2,
-    stepsInChapter: 4,
-    view: 'reports-shifts',
-    selector: '#subviewShiftReports .rpt-table-clean thead th:nth-child(8)',
-    fallbackSelector: '#subviewShiftReports .rpt-table-card',
-    title: 'Email & status',
-    message: 'This column shows the real email delivery status for each shift report (Emailed, Email queued, Email failed, or Retry).'
-  },
-  {
-    id: 'ch6-day-past-settlement',
-    plannedStep: 19,
-    chapter: 6,
-    totalChapters: 7,
-    stepInChapter: 3,
-    stepsInChapter: 4,
-    view: 'reports-shifts',
-    selector: '#reportsViewSwitcher',
-    title: 'Daily report, Past days & Settlement',
-    message: 'Switch between Shift reports, Daily report, and Past days here. Shift Settlement is also on the blue bar on the Dashboard.'
-  },
-  {
-    id: 'ch6-correct-report',
-    plannedStep: 20,
-    chapter: 6,
-    totalChapters: 7,
-    stepInChapter: 4,
-    stepsInChapter: 4,
-    view: 'reports-daily',
-    selector: '#btnDailyRepViewFull',
-    title: 'Correct a report',
-    message: 'Owners and managers can fix a mistake using View / Correct report (a reason is required). Both the original and corrected reports stay saved.'
-  },
-  // Chapter 7: Settings (1..4 / 4)
-  {
-    id: 'ch7-store-email',
-    plannedStep: 21,
-    chapter: 7,
-    totalChapters: 7,
-    stepInChapter: 1,
-    stepsInChapter: 4,
-    view: 'settings-store',
-    selector: '#paneSettingsStoreEmail .settings-right-column .settings-white-card',
-    compactSelector: '#settingsEmailRecipientsList',
-    title: 'Store & email (Auto-send switches)',
-    message: 'Add report email addresses here and use each email\'s Auto-send switch to choose who receives shift and day reports automatically.'
-  },
-  {
-    id: 'ch7-boxes',
-    plannedStep: 22,
-    chapter: 7,
-    totalChapters: 7,
-    stepInChapter: 2,
-    stepsInChapter: 4,
-    view: 'settings-boxes',
-    selector: '#paneSettingsBoxes .settings-white-card',
-    compactSelector: '#paneSettingsBoxes .settings-dispenser-section',
-    title: 'Boxes',
-    message: 'Set how many dispenser boxes your counter uses (up to 100) and check which boxes are active or empty.'
-  },
-  {
-    id: 'ch7-people',
-    plannedStep: 23,
-    chapter: 7,
-    totalChapters: 7,
-    stepInChapter: 3,
-    stepsInChapter: 4,
-    view: 'settings-people',
-    selector: '#paneSettingsPeople .settings-white-card',
-    compactSelector: '#paneSettingsPeople .settings-card-header-flex',
-    title: 'People (cashier logins)',
-    message: 'Add cashiers and managers here, manage who is active, and set or reset their login passwords and PINs.'
-  },
-  {
-    id: 'ch7-done',
-    plannedStep: 24,
-    chapter: 7,
-    totalChapters: 7,
-    stepInChapter: 4,
-    stepsInChapter: 4,
-    view: 'dashboard',
-    selector: '#navInventory',
-    fallbackSelector: '#btnUpdateInventoryCard',
-    title: 'Done',
-    message: "You're ready. Start by adding your books in Inventory."
+    demo: 'report',
+    menu: true,
+    selectors: ['#navHistory'],
+    title: 'Reports',
+    message: 'All your past shift and day reports are here. They are also sent to your email.'
   }
 ];
+
+// Demo content only: shown inside the tour's own frame, never saved, sent or counted.
+const DEMO_BOX_TOTAL = 30;
+const DEMO_SOLD = [12, 8, 15, 6, 4, 2];
+const DEMO_GAMES = {
+  GA: [['5X MONEY', 1], ['HIT 100', 2], ['CROSS WORD', 3], ['LUCKY 7S', 5], ['50X MONEY', 10], ['100X MONEY', 20]],
+  SC: [['Hit $50', 1], ['Tic Tac Doubler', 2], ['Treasure Hunt', 3], ['Hit $250', 5], ['Cash Money', 10], ['Magnificent Jumbo Bucks', 20]],
+  OH: [['Hot 7s', 1], ['Win It All', 2], ['Pink Diamond', 2], ['Fun 5s', 5], ['Lucky No. 7', 10], ["Ohio Millionaire's Club", 20]]
+};
+const DEMO_MONEY = { online: 120, onlineCashes: 35, cashes: 60 };
 
 let activeState = null;
 
@@ -394,68 +163,228 @@ function markTourSeenOnServer(keepalive = true) {
   }
 }
 
-function switchToView(viewKey) {
-  try {
-    const v = String(viewKey || 'dashboard');
-    if (v === 'dashboard') {
-      const sell = document.getElementById('viewSellCounter');
-      const isAlreadySell = sell && !sell.classList.contains('hidden-view') && getComputedStyle(sell).display !== 'none';
-      if (!isAlreadySell) {
-        document.getElementById('navSellCounter')?.click();
-      }
-      return;
+function getDemoBoxes() {
+  let jur = '';
+  try { jur = String(getStoreJurisdiction(window.state?.storeId || readSessionSafe()?.storeId || null) || ''); } catch (_) { }
+  // Unknown state: prices only, no game names (never another state's games)
+  const games = DEMO_GAMES[jur] || [1, 2, 3, 5, 10, 20].map(price => ['', price]);
+  return games.map(([name, price], i) => ({ box: i + 1, name, price, sold: DEMO_SOLD[i] }));
+}
+
+const BTN_FLAG_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>';
+const BTN_REPORT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>';
+const DEMO_TAG = '<span class="lt-tour-demo-tag">Demo</span>';
+
+// Fills the copied Dashboard inside the tour's frame with demo content for 'shift', 'endshift' or 'report'
+function applyDemo(step) {
+  const doc = activeState?.demoDoc;
+  const view = doc?.getElementById('viewSellCounter');
+  if (!view) return;
+  const q = (sel) => view.querySelector(sel);
+  const set = (sel, html) => { const el = q(sel); if (el) el.innerHTML = html; };
+  const show = (sel, on, display = '') => { const el = q(sel); if (el) el.style.display = on ? display : 'none'; };
+  const sidebar = doc.querySelector('.pos-sidebar');
+  sidebar?.classList.toggle('mobile-open', Boolean(step.menu) && window.innerWidth <= 768);
+  sidebar?.classList.toggle('collapsed', activeState.menuCollapsed && !step.menu);
+
+  if (activeState.demoPhase === step.demo) return;
+  activeState.demoPhase = step.demo;
+
+  const boxes = getDemoBoxes();
+  const n = boxes.length;
+  const scanning = step.demo !== 'shift';
+  const done = step.demo === 'report' ? n : (step.demo === 'endshift' ? n - 2 : 0);
+  const left = n - done;
+
+  // Dashboard parts as they look in a normal shift
+  view.className = 'sell-counter-view';
+  view.style.cssText = 'position:relative;';
+  ['#posRetailerAuthBanner', '#adminReadOnlyBanner', '#inventoryUpdatingBanner', '#inventoryScanWorkspace', '#shiftClosedReportSection', '#endShiftScanningToast']
+    .forEach(sel => show(sel, false));
+  show('.dashboard-kpi-bar', true);
+  show('#dispenserRackContainer', true, 'block');
+  show('#cardAllBoxesMap', true, 'block');
+  show('.dashboard-scanner-input-wrap', true);
+  show('#undoActionBtn', true);
+  set('.dashboard-heading', `Dashboard ${DEMO_TAG}`);
+  q('#shiftStatusPill')?.classList.remove('shift-closed');
+  set('#shiftPillTitle', 'Shift #1 in progress');
+  set('#shiftPillTime', 'started 7:00 AM');
+  ['#metricThisMonth', '#metricThisWeek', '#metricToday'].forEach(sel => set(sel, String(n)));
+  set('#metricInactive', '0');
+  const input = q('#barcodeInput');
+  if (input) {
+    input.removeAttribute('value');
+    input.placeholder = scanning ? 'Scan the top ticket in each box...' : 'Scan a ticket';
+  }
+
+  const btn = q('#mainShiftActionBtn');
+  if (btn) {
+    btn.className = scanning ? 'btn-ctrl-end-shift btn-ctrl-get-report' : 'btn-ctrl-end-shift';
+    btn.innerHTML = scanning
+      ? `${BTN_REPORT_ICON}<span id="mainShiftBtnLabel">Get Report &nbsp; ${done} of ${n} scanned</span>`
+      : `${BTN_FLAG_ICON}<span id="mainShiftBtnLabel">End Shift</span>`;
+  }
+  const cancel = q('#btnHeaderCancel');
+  if (cancel) {
+    cancel.className = scanning ? 'btn-ctrl-cancel cancel-red' : 'btn-ctrl-cancel';
+    cancel.disabled = false;
+  }
+
+  // Message box with a demo scan result
+  const msg = q('#lastScanReadoutContainer');
+  if (msg) {
+    msg.className = 'dashboard-last-scan-card';
+    msg.removeAttribute('style');
+  }
+  const sample = boxes[2];
+  const big = q('#largeStatReadout');
+  if (big) big.removeAttribute('style');
+  set('.last-scan-micro-label', `LAST SCAN &middot; ${scanning ? '3:00 PM' : '9:15 AM'} ${DEMO_TAG}`);
+  set('#scanActionTitle', scanning ? `Box ${done} done` : (sample.name || `$${sample.price}`));
+  set('#lastScanDisplay', !scanning
+    ? `Box ${sample.box} &middot; ticket ${String(sample.sold).padStart(3, '0')}`
+    : (left ? `${left} left &middot; Next: box ${done + 1}` : 'All boxes scanned'));
+  set('#largeStatReadout', scanning ? `${done}/${n}` : String(sample.box));
+
+  // Boxes
+  const cards = boxes.map(b => {
+    const isDone = b.box <= done;
+    return `<div class="box-card active ${scanning ? (isDone ? 'scanned-done' : 'scanning-target') : ''}" data-box="${b.box}">
+      <div class="card-header-row"><span class="price-tag">$${b.price}</span></div>
+      <div class="card-center-body"><div class="box-main-number">${b.box}</div></div>
+      <div class="card-dashed-line"></div>
+      <div class="card-footer-cluster ${scanning ? 'is-scanning' : ''}">
+        <span class="ticket-number-display ticket-sold-count ${scanning ? 'scanning-num' : ''}">${scanning && !isDone ? 0 : b.sold}</span>
+        ${scanning ? (isDone ? '<span class="card-scan-badge done" style="margin-top:4px;">✓ SCANNED</span>' : '<span class="card-scan-badge pending" style="margin-top:4px;">SCAN</span>') : ''}
+      </div>
+    </div>`;
+  });
+  if (!scanning) {
+    cards.push('<div class="box-card-add-pack" id="cardLoadNewPack"><div class="add-pack-plus">+</div><div class="add-pack-title">Load a new pack</div><div class="add-pack-sub">or just scan it</div></div>');
+  }
+  set('#dispensersGrid', cards.join(''));
+  view.querySelectorAll('#dispenserRackContainer > .lt-tour-demo-tag').forEach(el => el.remove());
+  const rack = q('#dispenserRackContainer');
+  if (rack) {
+    rack.style.position = 'relative';
+    rack.insertAdjacentHTML('beforeend', DEMO_TAG);
+  }
+
+  // Box list
+  set('.all-boxes-map-title', `All ${DEMO_BOX_TOTAL} boxes ${DEMO_TAG}`);
+  const legend = (cls, text) => `<div class="map-legend-item"><span class="legend-swatch ${cls}"></span><span class="legend-label-text">${text}</span></div>`;
+  set('.all-boxes-map-legend', scanning
+    ? legend('scanned', `<strong>${done}</strong> Scanned`) + legend('pending-scan', `<strong>${left}</strong> Left to scan`) + legend('empty', 'Empty')
+    : legend('selling', 'Active book') + legend('empty', 'Empty'));
+  set('#slotsRibbon', Array.from({ length: DEMO_BOX_TOTAL }, (_, i) => {
+    const box = i + 1;
+    const cls = box > n ? 'empty-slot' : (!scanning ? 'active-slot' : (box <= done ? 'scanned-slot' : 'pending-scan-slot'));
+    return `<div class="ribbon-cell ${cls}">${box}</div>`;
+  }).join(''));
+
+  // Demo report under the Get Report button
+  view.querySelector('.lt-tour-report')?.remove();
+  if (step.demo === 'report') {
+    const money = (v) => `$${v.toFixed(2)}`;
+    const scratch = boxes.reduce((sum, b) => sum + b.sold * b.price, 0);
+    const sales = scratch + DEMO_MONEY.online;
+    const cashes = DEMO_MONEY.cashes + DEMO_MONEY.onlineCashes;
+    const line = (label, value, cls = '') => `<div class="lt-tour-report-line ${cls}"><span>${label}</span><span>${money(value)}</span></div>`;
+    view.insertAdjacentHTML('beforeend', `<div class="lt-tour-report">
+      <div class="lt-tour-report-head"><strong>Shift Report</strong>${DEMO_TAG}</div>
+      ${line('Total', scratch, 'is-strong')}
+      ${line('Cashes', DEMO_MONEY.cashes, 'is-red')}
+      ${line('Online', DEMO_MONEY.online)}
+      ${line('Online Cashes', DEMO_MONEY.onlineCashes, 'is-red')}
+      ${line('Total Sales', sales, 'is-strong is-ruled')}
+      ${line('Total Cashes', cashes, 'is-strong is-red')}
+      ${line('Total Drop', sales - cashes, 'is-strong is-ruled')}
+    </div>`);
+  }
+}
+
+// Copies the Dashboard (menu + sell screen, no other screen) into a frame that cannot run scripts.
+function buildDemoFrame(root, onReady) {
+  const layout = document.querySelector('.pos-app-layout');
+  const main = layout.querySelector('.pos-main-container');
+  const frame = document.createElement('iframe');
+  frame.className = 'lt-tour-demo-frame';
+  frame.setAttribute('sandbox', 'allow-same-origin');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.setAttribute('tabindex', '-1');
+  root.prepend(frame);
+
+  const doc = frame.contentDocument;
+  doc.open();
+  doc.write('<!doctype html><html><head></head><body></body></html>');
+  doc.close();
+  for (const a of document.documentElement.attributes) doc.documentElement.setAttribute(a.name, a.value);
+  doc.documentElement.classList.add('lt-tour-demo-doc');
+  doc.body.className = document.body.className;
+  doc.body.setAttribute('inert', '');
+
+  const waits = [];
+  document.querySelectorAll('link[rel="stylesheet"], style').forEach(src => {
+    const el = doc.importNode(src, true);
+    if (el.tagName === 'LINK' && new URL(src.href, location.href).origin === location.origin) {
+      waits.push(new Promise(res => { el.onload = res; el.onerror = res; }));
     }
-    if (v === 'inventory') {
-      document.getElementById('navInventory')?.click();
-      return;
-    }
-    if (v === 'reports-shifts') {
-      document.getElementById('navHistory')?.click();
-      document.getElementById('btnSwitchShiftReports')?.click();
-      return;
-    }
-    if (v === 'reports-daily') {
-      document.getElementById('navHistory')?.click();
-      document.getElementById('btnSwitchDailyReport')?.click();
-      return;
-    }
-    if (v === 'settings-store') {
-      document.getElementById('navSettings')?.click();
-      document.querySelector('.btn-settings-top-tab[data-tab="store_email"]')?.click();
-      return;
-    }
-    if (v === 'settings-boxes') {
-      document.getElementById('navSettings')?.click();
-      document.querySelector('.btn-settings-top-tab[data-tab="boxes"]')?.click();
-      return;
-    }
-    if (v === 'settings-people') {
-      document.getElementById('navSettings')?.click();
-      document.querySelector('.btn-settings-top-tab[data-tab="people"]')?.click();
-    }
-  } catch (_) { }
+    doc.head.appendChild(el);
+  });
+
+  const shell = doc.importNode(layout, false);
+  const mainCopy = doc.importNode(main, false);
+  mainCopy.appendChild(doc.importNode(document.getElementById('viewSellCounter'), true));
+  for (const child of layout.children) {
+    if (child === main) shell.appendChild(mainCopy);
+    else if (!child.matches('dialog, .sidebar-mobile-overlay')) shell.appendChild(doc.importNode(child, true));
+  }
+  shell.querySelectorAll('script').forEach(el => el.remove());
+  shell.querySelectorAll('*').forEach(el => {
+    for (const a of [...el.attributes]) if (/^on/i.test(a.name) || a.name === 'autofocus') el.removeAttribute(a.name);
+  });
+  shell.querySelectorAll('.sidebar-nav-item').forEach(el => el.classList.toggle('active', el.id === 'navSellCounter'));
+  shell.querySelector('.pos-sidebar')?.classList.remove('mobile-open');
+  doc.body.appendChild(shell);
+
+  Promise.race([Promise.all(waits), new Promise(res => setTimeout(res, 1500))]).then(onReady);
+  return doc;
 }
 
 function isElementVisible(el) {
   if (!el) return false;
   const r = el.getBoundingClientRect();
-  return r.width > 1 && r.height > 1 && r.right > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+  const cs = el.ownerDocument.defaultView.getComputedStyle(el);
+  return r.width > 1 && r.height > 1 && r.right > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
 }
 
-function resolveStepElement(step) {
-  const candidates = [step.selector, step.fallbackSelector].filter(Boolean);
-  for (const sel of candidates) {
-    const el = document.querySelector(sel);
-    if (isElementVisible(el)) {
-      const r = el.getBoundingClientRect();
-      if (step.compactSelector && r.height > window.innerHeight * 0.52) {
-        const comp = document.querySelector(step.compactSelector);
-        if (isElementVisible(comp)) return comp;
-      }
-      return el;
-    }
+function resolveStepElements(step) {
+  const doc = activeState?.demoDoc;
+  const els = step.selectors.map(sel => doc?.querySelector(sel)).filter(isElementVisible);
+  if (step.compactSelector && els[0] && els[0].getBoundingClientRect().height > window.innerHeight * 0.52) {
+    const comp = doc.querySelector(step.compactSelector);
+    if (isElementVisible(comp)) return [comp];
   }
-  return null;
+  return els;
+}
+
+function unionRect(els) {
+  const rs = els.map(el => el.getBoundingClientRect());
+  return {
+    left: Math.min(...rs.map(r => r.left)),
+    top: Math.min(...rs.map(r => r.top)),
+    right: Math.max(...rs.map(r => r.right)),
+    bottom: Math.max(...rs.map(r => r.bottom))
+  };
+}
+
+function findDemoScroller(el) {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const oy = p.ownerDocument.defaultView.getComputedStyle(p).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 1) return p;
+  }
+  return el.ownerDocument.scrollingElement;
 }
 
 function overlapArea(a, b) {
@@ -464,55 +393,31 @@ function overlapArea(a, b) {
   return x * y;
 }
 
+// The demo report sits right under the demo Get Report button
+function placeDemoReport() {
+  const doc = activeState?.demoDoc;
+  const rep = doc?.querySelector('.lt-tour-report');
+  const btn = doc?.getElementById('mainShiftActionBtn');
+  const view = doc?.getElementById('viewSellCounter');
+  if (!rep || !btn || !view) return;
+  const b = btn.getBoundingClientRect();
+  const v = view.getBoundingClientRect();
+  rep.style.left = `${b.left - v.left}px`;
+  rep.style.top = `${b.bottom - v.top + 10}px`;
+  rep.style.width = `${b.width}px`;
+}
+
 function positionOverlay(step) {
-  if (!activeState) return;
-  const { root, panes, spotlight, card } = activeState;
-  const el = step.centerModal ? null : resolveStepElement(step);
+  if (!activeState || !activeState.ready) return;
+  const { root, dim, spotlight, card } = activeState;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const pad = 6;
   const gap = 14;
 
-  if (el) {
-    try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch (_) {
-      try { el.scrollIntoView(); } catch (_) { }
-    }
-  }
+  placeDemoReport();
+  const els = resolveStepElements(step);
 
-  let rect = el && isElementVisible(el)
-    ? el.getBoundingClientRect()
-    : { left: vw / 2 - 20, top: vh / 2 - 20, right: vw / 2 + 20, bottom: vh / 2 + 20, width: 40, height: 40 };
-
-  const hi = {
-    left: Math.max(0, Math.round(rect.left - pad)),
-    top: Math.max(0, Math.round(rect.top - pad)),
-    right: Math.min(vw, Math.round(rect.right + pad)),
-    bottom: Math.min(vh, Math.round(rect.bottom + pad))
-  };
-  hi.width = Math.max(0, hi.right - hi.left);
-  hi.height = Math.max(0, hi.bottom - hi.top);
-
-  if (step.centerModal || !el || !isElementVisible(el)) {
-    panes.top.style.cssText = `top:0;left:0;width:${vw}px;height:${vh}px;`;
-    panes.bottom.style.cssText = 'top:0;left:0;width:0;height:0;';
-    panes.left.style.cssText = 'top:0;left:0;width:0;height:0;';
-    panes.right.style.cssText = 'top:0;left:0;width:0;height:0;';
-    spotlight.style.display = 'none';
-  } else {
-    spotlight.style.display = 'block';
-    spotlight.style.left = `${hi.left}px`;
-    spotlight.style.top = `${hi.top}px`;
-    spotlight.style.width = `${hi.width}px`;
-    spotlight.style.height = `${hi.height}px`;
-
-    panes.top.style.cssText = `top:0;left:0;width:${vw}px;height:${hi.top}px;`;
-    panes.bottom.style.cssText = `top:${hi.bottom}px;left:0;width:${vw}px;height:${Math.max(0, vh - hi.bottom)}px;`;
-    panes.left.style.cssText = `top:${hi.top}px;left:0;width:${hi.left}px;height:${hi.height}px;`;
-    panes.right.style.cssText = `top:${hi.top}px;left:${hi.right}px;width:${Math.max(0, vw - hi.right)}px;height:${hi.height}px;`;
-  }
-
-  // Measure card AFTER rendering text
-  card.style.visibility = 'hidden';
   card.style.left = '12px';
   card.style.top = '12px';
   const cRect = card.getBoundingClientRect();
@@ -521,55 +426,76 @@ function positionOverlay(step) {
   const clampX = (x) => Math.max(12, Math.min(vw - cw - 12, Math.round(x)));
   const clampY = (y) => Math.max(12, Math.min(vh - ch - 12, Math.round(y)));
 
-  const centerX = hi.left + (hi.width - cw) / 2;
-  const centerY = hi.top + (hi.height - ch) / 2;
-
-  const candidates = [
-    // Below
-    { left: clampX(centerX), top: hi.bottom + gap },
-    // Above
-    { left: clampX(centerX), top: hi.top - ch - gap },
-    // Right
-    { left: hi.right + gap, top: clampY(centerY) },
-    // Left
-    { left: hi.left - cw - gap, top: clampY(centerY) },
-    // Top-right / bottom-right corners away from target
-    { left: clampX(vw - cw - 14), top: 14 },
-    { left: clampX(vw - cw - 14), top: vh - ch - 14 },
-    { left: 14, top: vh - ch - 14 },
-    { left: 14, top: 14 }
-  ];
-
-  let chosen = null;
-  if (step.centerModal) {
-    chosen = { left: clampX((vw - cw) / 2), top: clampY((vh - ch) / 2) };
-  } else {
-    let bestScore = Infinity;
-    for (const cand of candidates) {
-      const box = { left: cand.left, top: cand.top, right: cand.left + cw, bottom: cand.top + ch };
-      if (box.left < 8 || box.top < 8 || box.right > vw - 8 || box.bottom > vh - 8) continue;
-      const ov = el && isElementVisible(el) ? overlapArea(box, hi) : 0;
-      if (ov === 0) {
-        chosen = box;
-        break;
-      }
-      if (ov < bestScore) {
-        bestScore = ov;
-        chosen = box;
-      }
-    }
-    if (!chosen) {
-      chosen = { left: clampX(centerX), top: hi.top > vh / 2 ? 12 : clampY(vh - ch - 12) };
-    }
+  if (!els.length) {
+    // Nothing to highlight on this screen size: dim everything and keep the card in the middle
+    dim.style.display = 'block';
+    spotlight.style.display = 'none';
+    card.style.left = `${clampX((vw - cw) / 2)}px`;
+    card.style.top = `${clampY((vh - ch) / 2)}px`;
+    root.dataset.stepId = step.id;
+    return;
   }
 
-  card.style.left = `${chosen.left}px`;
-  card.style.top = `${chosen.top}px`;
-  card.style.visibility = 'visible';
+  const measure = () => {
+    const r = unionRect(els);
+    const hi = {
+      left: Math.max(0, Math.round(r.left - pad)),
+      top: Math.max(0, Math.round(r.top - pad)),
+      right: Math.min(vw, Math.round(r.right + pad)),
+      bottom: Math.min(vh, Math.round(r.bottom + pad))
+    };
+    hi.width = Math.max(0, hi.right - hi.left);
+    hi.height = Math.max(0, hi.bottom - hi.top);
+    const cx = clampX(hi.left + (hi.width - cw) / 2);
+    const cy = clampY(hi.top + (hi.height - ch) / 2);
+    let best = null;
+    for (const c of [
+      { left: cx, top: hi.bottom + gap },
+      { left: cx, top: hi.top - ch - gap },
+      { left: hi.right + gap, top: cy },
+      { left: hi.left - cw - gap, top: cy },
+      { left: clampX(vw - cw - 14), top: clampY(vh - ch - 14) },
+      { left: clampX(vw - cw - 14), top: 14 },
+      { left: 14, top: clampY(vh - ch - 14) },
+      { left: 14, top: 14 }
+    ]) {
+      const box = { left: c.left, top: c.top, right: c.left + cw, bottom: c.top + ch };
+      if (box.left < 8 || box.top < 8 || box.right > vw - 8 || box.bottom > vh - 8) continue;
+      const ov = overlapArea(box, hi);
+      if (!best || ov < best.ov) best = { box, ov };
+      if (ov === 0) break;
+    }
+    return { hi, box: best?.box || { left: cx, top: hi.top > vh / 2 ? 12 : clampY(vh) }, ov: best ? best.ov : Infinity };
+  };
+
+  // Scroll only inside the demo frame: middle first, then top or bottom if the card would cover the highlight
+  const scroller = findDemoScroller(els[0]);
+  let spot = null;
+  for (const place of [
+    (r) => r.top - (vh - (r.bottom - r.top)) / 2,
+    (r) => r.top - 14,
+    (r) => r.bottom - vh + 14
+  ]) {
+    scroller.scrollTop += place(unionRect(els));
+    const m = measure();
+    if (!spot || m.ov < spot.ov) spot = { ...m, scrollTop: scroller.scrollTop };
+    if (m.ov === 0) break;
+  }
+  scroller.scrollTop = spot.scrollTop;
+
+  const { hi, box } = spot;
+  dim.style.display = 'none';
+  spotlight.style.display = 'block';
+  spotlight.style.left = `${hi.left}px`;
+  spotlight.style.top = `${hi.top}px`;
+  spotlight.style.width = `${hi.width}px`;
+  spotlight.style.height = `${hi.height}px`;
+  card.style.left = `${box.left}px`;
+  card.style.top = `${box.top}px`;
   root.dataset.stepId = step.id;
 }
 
-export function destroyTourSafely({ returnToDashboard = true, markSeen = true } = {}) {
+export function destroyTourSafely({ markSeen = true } = {}) {
   try {
     const st = activeState;
     activeState = null;
@@ -583,8 +509,8 @@ export function destroyTourSafely({ returnToDashboard = true, markSeen = true } 
     } else {
       try { document.querySelectorAll('.lt-tour-root').forEach(el => el.remove()); } catch (_) { }
     }
-    if (markSeen) void markTourSeenOnServer(true);
-    if (returnToDashboard) switchToView('dashboard');
+    // A tour started with the Tour button saves nothing at all; only the one-time automatic tour is marked as seen
+    if (markSeen && !st?.fromButton) void markTourSeenOnServer(true);
   } catch (_) {
     try { document.querySelectorAll('.lt-tour-root').forEach(el => el.remove()); } catch (_) { }
     activeState = null;
@@ -596,23 +522,18 @@ function renderCurrentStep() {
     if (!activeState) return;
     const step = TOUR_STEPS[activeState.index];
     if (!step) {
-      destroyTourSafely({ returnToDashboard: true, markSeen: true });
+      destroyTourSafely({ markSeen: true });
       return;
     }
-    switchToView(step.view);
 
     activeState.suppressObserver = true;
-    const kicker = activeState.card.querySelector('.lt-tour-kicker');
-    const titleEl = activeState.card.querySelector('.lt-tour-title');
-    const bodyEl = activeState.card.querySelector('.lt-tour-body');
-    const backBtn = activeState.card.querySelector('.lt-tour-btn-back');
-    const nextBtn = activeState.card.querySelector('.lt-tour-btn-next');
-
-    kicker.textContent = `Chapter ${step.chapter} of ${step.totalChapters}, step ${step.stepInChapter} of ${step.stepsInChapter}`;
-    titleEl.textContent = step.title;
-    bodyEl.textContent = step.message;
-    backBtn.disabled = activeState.index === 0;
-    nextBtn.textContent = activeState.index >= TOUR_STEPS.length - 1 ? 'Done' : 'Next';
+    const { card } = activeState;
+    card.querySelector('.lt-tour-kicker').textContent = `Step ${activeState.index + 1} of ${TOUR_STEPS.length}`;
+    card.querySelector('.lt-tour-title').textContent = step.title;
+    card.querySelector('.lt-tour-body').textContent = step.message;
+    card.querySelector('.lt-tour-btn-back').disabled = activeState.index === 0;
+    card.querySelector('.lt-tour-btn-next').textContent = activeState.index >= TOUR_STEPS.length - 1 ? 'Done' : 'Next';
+    applyDemo(step);
 
     requestAnimationFrame(() => {
       try {
@@ -621,36 +542,35 @@ function renderCurrentStep() {
           if (activeState) activeState.suppressObserver = false;
         }, 60);
       } catch (_) {
-        destroyTourSafely({ returnToDashboard: true, markSeen: false });
+        destroyTourSafely({ markSeen: false });
       }
     });
   } catch (_) {
-    destroyTourSafely({ returnToDashboard: true, markSeen: false });
+    destroyTourSafely({ markSeen: false });
   }
 }
 
-export function startGuidedTour() {
+export function startGuidedTour({ fromButton = false } = {}) {
   try {
     if (activeState) return false;
     if (document.querySelector('dialog[open]')) return false;
 
     const root = document.createElement('div');
-    root.className = 'lt-tour-root';
+    root.className = 'lt-tour-root is-loading';
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', 'Guided tour');
 
-    const makePane = (cls) => {
-      const d = document.createElement('div');
-      d.className = `lt-tour-pane ${cls}`;
-      root.appendChild(d);
-      return d;
-    };
-    const panes = {
-      top: makePane('lt-tour-pane-top'),
-      bottom: makePane('lt-tour-pane-bottom'),
-      left: makePane('lt-tour-pane-left'),
-      right: makePane('lt-tour-pane-right')
-    };
+    // Keeps clicks and scrolling away from the real screen; the keyboard and the scanner are never touched
+    const shield = document.createElement('div');
+    shield.className = 'lt-tour-shield';
+    root.appendChild(shield);
+    root.addEventListener('mousedown', (e) => { if (!e.target.closest?.('.lt-tour-card')) e.preventDefault(); });
+    root.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
+    root.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+    const dim = document.createElement('div');
+    dim.className = 'lt-tour-pane';
+    root.appendChild(dim);
 
     const spotlight = document.createElement('div');
     spotlight.className = 'lt-tour-spotlight';
@@ -679,7 +599,7 @@ export function startGuidedTour() {
     let lastBurstKeyTs = 0;
     let burstCount = 0;
 
-    const onClose = () => destroyTourSafely({ returnToDashboard: true, markSeen: true });
+    const onClose = () => destroyTourSafely({ markSeen: true });
     const onBack = () => {
       if (!activeState || activeState.index <= 0) return;
       activeState.index -= 1;
@@ -688,7 +608,7 @@ export function startGuidedTour() {
     const onNext = () => {
       if (!activeState) return;
       if (activeState.index >= TOUR_STEPS.length - 1) {
-        destroyTourSafely({ returnToDashboard: true, markSeen: true });
+        destroyTourSafely({ markSeen: true });
         return;
       }
       activeState.index += 1;
@@ -703,7 +623,10 @@ export function startGuidedTour() {
     const onResize = () => {
       if (!activeState) return;
       const step = TOUR_STEPS[activeState.index];
-      if (step) positionOverlay(step);
+      if (step) {
+        applyDemo(step);
+        positionOverlay(step);
+      }
     };
 
     // Never block or modify scan events; only close the tour silently so fast-scan completes normally
@@ -712,13 +635,13 @@ export function startGuidedTour() {
         if (!activeState) return;
         const k = typeof e.key === 'string' ? e.key : '';
         if (k === 'Escape') {
-          destroyTourSafely({ returnToDashboard: true, markSeen: true });
+          destroyTourSafely({ markSeen: true });
           return;
         }
         const activeEl = document.activeElement;
         const inScanInput = activeEl && activeEl.id === 'barcodeInput';
         if (k === 'Enter' && inScanInput && String(activeEl.value || '').trim().length >= 4) {
-          destroyTourSafely({ returnToDashboard: false, markSeen: true });
+          destroyTourSafely({ markSeen: true });
           return;
         }
         if (k.length === 1) {
@@ -730,11 +653,11 @@ export function startGuidedTour() {
           }
           lastBurstKeyTs = now;
           if (burstCount >= 3 || (inScanInput && burstCount >= 2)) {
-            destroyTourSafely({ returnToDashboard: false, markSeen: true });
+            destroyTourSafely({ markSeen: true });
           }
         }
       } catch (_) {
-        destroyTourSafely({ returnToDashboard: false, markSeen: false });
+        destroyTourSafely({ markSeen: false });
       }
     };
 
@@ -742,7 +665,7 @@ export function startGuidedTour() {
       try {
         const inp = document.getElementById('barcodeInput');
         if (inp && String(inp.value || '').trim().length >= 4) {
-          destroyTourSafely({ returnToDashboard: false, markSeen: true });
+          destroyTourSafely({ markSeen: true });
         }
       } catch (_) { }
     };
@@ -751,7 +674,7 @@ export function startGuidedTour() {
       try {
         if (!activeState || activeState.suppressObserver) return;
         if (document.querySelector('dialog[open]')) {
-          destroyTourSafely({ returnToDashboard: false, markSeen: true });
+          destroyTourSafely({ markSeen: true });
         }
       } catch (_) { }
     });
@@ -766,7 +689,7 @@ export function startGuidedTour() {
       origProcessScannedBarcode = window.processScannedBarcode;
       window.processScannedBarcode = function (...args) {
         try {
-          destroyTourSafely({ returnToDashboard: false, markSeen: true });
+          destroyTourSafely({ markSeen: true });
         } catch (_) { }
         return origProcessScannedBarcode.apply(this, args);
       };
@@ -774,8 +697,13 @@ export function startGuidedTour() {
 
     activeState = {
       index: 0,
+      fromButton,
+      ready: false,
+      demoDoc: null,
+      demoPhase: '',
+      menuCollapsed: Boolean(document.querySelector('.pos-sidebar')?.classList.contains('collapsed')),
       root,
-      panes,
+      dim,
       spotlight,
       card,
       observer,
@@ -787,6 +715,13 @@ export function startGuidedTour() {
         document.getElementById('barcodeEnterBtn')?.removeEventListener('click', onEnterBtnClick, { capture: true });
       }
     };
+    const thisTour = activeState;
+    activeState.demoDoc = buildDemoFrame(root, () => {
+      if (activeState !== thisTour) return;
+      thisTour.ready = true;
+      renderCurrentStep();
+      root.classList.remove('is-loading');
+    });
 
     window.__ltTourActive = () => Boolean(activeState);
     window.__ltTourSteps = TOUR_STEPS;
@@ -795,7 +730,7 @@ export function startGuidedTour() {
     renderCurrentStep();
     return true;
   } catch (_) {
-    destroyTourSafely({ returnToDashboard: false, markSeen: false });
+    destroyTourSafely({ markSeen: false });
     return false;
   }
 }
@@ -829,7 +764,7 @@ async function checkAndLaunchTourIfEligible() {
     if (document.querySelector('dialog[open]')) return;
     startGuidedTour();
   } catch (_) {
-    destroyTourSafely({ returnToDashboard: false, markSeen: false });
+    destroyTourSafely({ markSeen: false });
   }
 }
 
@@ -854,6 +789,37 @@ function scheduleTourBootCheck() {
   } catch (_) { }
 }
 
+// "Tour" button next to the dark mode button: anyone, any time, except while an End Shift is in progress
+function showTourNote(btn, text) {
+  document.querySelectorAll('.lt-tour-note').forEach(el => el.remove());
+  const note = document.createElement('div');
+  note.className = 'lt-tour-note';
+  note.setAttribute('role', 'status');
+  note.textContent = text;
+  document.body.appendChild(note);
+  const r = btn.getBoundingClientRect();
+  note.style.left = `${Math.max(12, Math.min(window.innerWidth - note.offsetWidth - 12, r.left))}px`;
+  note.style.top = `${Math.max(12, r.top - note.offsetHeight - 10)}px`;
+  setTimeout(() => note.remove(), 5000);
+}
+
+function initTourButton() {
+  try {
+    const btn = document.getElementById('tourStartBtn');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      try {
+        btn.blur();
+        if (window.state?.shiftStatus === 'SCANNING_END_SHIFT') {
+          showTourNote(btn, 'The tour is available when no End Shift is in progress.');
+          return;
+        }
+        startGuidedTour({ fromButton: true });
+      } catch (_) { }
+    });
+  } catch (_) { }
+}
+
 try {
   window.__ltTourApi = {
     TOUR_STEPS,
@@ -862,8 +828,9 @@ try {
     startGuidedTour
   };
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', scheduleTourBootCheck, { once: true });
+    document.addEventListener('DOMContentLoaded', () => { initTourButton(); scheduleTourBootCheck(); }, { once: true });
   } else {
+    initTourButton();
     scheduleTourBootCheck();
   }
 } catch (_) { }

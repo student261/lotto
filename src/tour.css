@@ -10,16 +10,16 @@
 
 .lt-tour-pane {
   position: fixed;
+  inset: 0;
   background: rgba(15, 23, 42, 0.56);
   pointer-events: none;
-  transition: top 0.16s ease, left 0.16s ease, width 0.16s ease, height 0.16s ease;
 }
 
 .lt-tour-spotlight {
   position: fixed;
   border-radius: 12px;
   border: 2px solid #2563eb;
-  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.28);
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.28), 0 0 0 300vmax rgba(15, 23, 42, 0.56);
   pointer-events: none;
   background: transparent;
   transition: top 0.16s ease, left 0.16s ease, width 0.16s ease, height 0.16s ease;
@@ -187,4 +187,157 @@
     max-width: calc(100vw - 24px);
     padding: 14px 15px 13px;
   }
+}
+
+/* Demo screen (own frame), click shield, demo labels and demo report */
+.lt-tour-demo-frame {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  border: 0;
+  background: #f1f5f9;
+  pointer-events: none;
+}
+
+[data-theme="dark"] .lt-tour-demo-frame {
+  background: #0f172a;
+}
+
+/* No animations in the demo, so every highlight is measured on its final size (:not(#…) only makes this rule the strongest) */
+.lt-tour-demo-doc:not(#lt-a):not(#lt-b) * {
+  transition: none !important;
+  animation: none !important;
+}
+
+.lt-tour-shield {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+}
+
+.lt-tour-root.is-loading .lt-tour-demo-frame,
+.lt-tour-root.is-loading .lt-tour-spotlight,
+.lt-tour-root.is-loading .lt-tour-card {
+  opacity: 0;
+}
+
+.lt-tour-demo-tag {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ede9fe;
+  color: #5b21b6;
+  font: 700 11px/1.3 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+#dispenserRackContainer > .lt-tour-demo-tag {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  margin: 0;
+}
+
+.lt-tour-report {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  padding: 16px 20px 14px;
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  font-size: 15px;
+}
+
+[data-theme="dark"] .lt-tour-report {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #334155;
+}
+
+.lt-tour-report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  font-size: 17px;
+}
+
+.lt-tour-report-line {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.lt-tour-report-line.is-strong {
+  font-weight: 700;
+}
+
+.lt-tour-report-line.is-red span:last-child {
+  color: #dc2626;
+}
+
+.lt-tour-report-line.is-ruled {
+  margin-top: 5px;
+  padding-top: 9px;
+  border-top: 1px solid #cbd5e1;
+}
+
+/* Tour button next to the dark mode button */
+.lt-tour-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lt-tour-btn-row > .lt-tour-open-btn {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+/* The dark mode text stays on one line, as before */
+.lt-tour-btn-row #themeToggleText {
+  white-space: nowrap;
+}
+
+/* Phone menu: the Tour button is as wide as its text and stays inside the menu */
+.pos-sidebar.mobile-open .lt-tour-btn-row > #tourStartBtn {
+  width: auto !important;
+}
+
+.pos-sidebar.collapsed .lt-tour-btn-row {
+  flex-direction: column;
+}
+
+.pos-sidebar.collapsed .lt-tour-open-text {
+  display: none;
+}
+
+@media (max-width: 1024px) and (min-width: 769px) {
+  .lt-tour-btn-row {
+    flex-direction: column;
+  }
+
+  .lt-tour-open-text {
+    display: none;
+  }
+}
+
+.lt-tour-note {
+  position: fixed;
+  z-index: 2147482000;
+  max-width: 280px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #ffffff;
+  font: 600 13.5px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.5);
 }

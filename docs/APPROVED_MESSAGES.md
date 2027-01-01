@@ -73,6 +73,7 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 | modal-error | src/main.js:7647 | changeBoxErrorBanner | warns | pre-2026-12-17 |
 | modal-error | src/main.js:7759 | fixPosErrorBanner | warns | pre-2026-12-17 |
 | modal-error | src/main.js:7512 | switchBoxErrorBanner | warns | pre-2026-12-17 |
+| popup | src/main.js:21725 | Confirm Large Jump: This scan records <expr> tickets sold in one shift (#<expr> to #<expr>, more than half of this <expr>-ticket pack). Confirm this count? | asks confirm | removed - owner request 31 Dec 2026 (Rule 48) |
 | popup-header | src/main.js:1388 | Shift Integrity Check | blocks/asks override | 2026-12-21 |
 | status-title | src/main.js:4222 | $2 Hit 100 | warns | removed - owner final fix list 31 Dec 2026 (#45 made-up LAST SCAN) |
 | status-title | src/main.js:19539 | Already Scanned | warns | removed - owner decision 22 Dec 2026 |
@@ -397,38 +398,22 @@ Do NOT add, remove, or change any user-visible popup, block, toast, banner, or v
 
 > Note (Owner approved, 24 Dec 2026): `#activationModal` opened without a scanned book is empty (title `"Scan the book"`). `Add` / `Add in Stock` with no book shows the inline message `"Scan the book, or choose the game and type the pack number."` In Receive a book, the existing "already in inventory" / "already assigned to Box #N" text is also shown in a popup (`#rbDuplicateModal`, title `"Book already added"`, one `OK` button).
 
-> Note (Owner approved, 28 Dec 2026): `#endShiftNewBookPopup` (`Get Report` / `SCANNING_END_SHIFT` new-book activation popup) uses the approved labels/titles: `"New book scanned: activate it"`, `"N new books to activate"`, `"Put in dispenser box"`, `"Boxes waiting:"`, `"Sold this shift:"`, `"Keep scanning: more new books are added here"`, `"Choose a box"`, `"Total:"`, `"Later"`, `"Activate in box N"`, `"Activate all N"`. Duplicate scans of a book already in the popup reuse `"This ticket is already scanned."` / `"Nothing counted twice"`.
+> Note (Owner approved, 28 Dec 2026): `#endShiftNewBookPopup` (`Get Report` / `SCANNING_END_SHIFT` new-book activation popup) uses the approved labels/titles: `"New book scanned: activate it"`, `"N new books to activate"`, `"Put in dispenser box"`, `"Boxes waiting:"`, `"Sold this shift:"`, `"Keep scanning: more new books are added here"`, `"Choose a box"`, `"Total:"`, `"Later"`, `"Activate in box N"`, `"Activate all N"`, `"Sell all"` (renamed from `"Not in box"`, Owner approved, 31 Dec 2026). In `#setBoxModal`, button `#btnSetBoxFullBookSale` also uses `"Sell all"` (renamed from `"Not in box"`, Owner approved, 31 Dec 2026; `#btnActKeypadNotInBox` stays `"Not in box"`). Duplicate scans of a book already in the popup reuse `"This ticket is already scanned."` / `"Nothing counted twice"`.
 
-## Guided Tour Messages (tour, owner asked 22 Dec 2026)
+## Guided Tour Messages (tour, owner asked 22 Dec 2026; new 8 steps, owner asked 31 Dec 2026)
 
-All one-time new-store owner guided tour texts live in `src/tour.js` (zero changes to existing 373 locked messages). Controls: `"Chapter X of 7, step N of M"`, `Skip tour`, `Back`, `Next`, `Done`, `×` close.
+All tour texts live in `src/tour.js`. Controls: `"Step N of 8"`, `Skip tour`, `Back`, `Next`, `Done`, `×` close. Side menu button: `Tour`. Label on demo content: `Demo`. Tour button while an End Shift is in progress: `"The tour is available when no End Shift is in progress."`
 
 | Step ID | Planned Step | Highlighted Element | Title | Message | Since |
 | --- | --- | --- | --- | --- | --- |
-| ch1-welcome | 1 | `.dashboard-header-strip` | Welcome to LottoTrack Pro | LottoTrack tracks your lottery books, dispenser boxes, daily sales, and shift reports. This quick tour has 7 short chapters and takes about 3 minutes. | tour, owner asked 22 Dec 2026 |
-| ch2-scan-bar | 2 | `.dashboard-scanner-input-wrap` | Scan bar | Scan any ticket barcode here (or type it and press Enter). You can scan a ticket anytime without clicking the box first. | tour, owner asked 22 Dec 2026 |
-| ch2-boxes | 3 | `#dispenserRackContainer` | Dispenser boxes | Your active boxes show up here. Once you load a book, each card shows the big box number in the middle and tickets sold this shift at the bottom. | tour, owner asked 22 Dec 2026 |
-| ch2-strip-colors | 4 | `#cardAllBoxesMap` | Box strip colors | Every dispenser box appears in this strip. Green shows an active book, amber marks books open 7+ days, red means sold out, and gray boxes are empty. | tour, owner asked 22 Dec 2026 |
-| ch2-status-card | 5 | `#lastScanReadoutContainer` | Last scan status card | Shows the last ticket you scanned. If a scan has a warning or wrong barcode, this card turns yellow with an alert voice message. | tour, owner asked 22 Dec 2026 |
-| ch3-update-inventory | 6 | `#invBtnToggleUpdateInventory` | Update Inventory | Tap Update Inventory (or + Add New Book) when new ticket packs arrive. Scanning puts new books safely into In-Stock inventory before loading a box. | tour, owner asked 22 Dec 2026 |
-| ch3-put-book-in-box | 7 | `#dispenserRackContainer` | Put a book in a box | To put a book on the counter, scan its ticket or tap + Receive & Activate Pack (or an empty box below) and enter the box number. Every new book starts at ticket 000. | tour, owner asked 22 Dec 2026 |
-| ch3-inventory-tabs | 8 | `#invSegmentedTabs` | Inventory tabs | Use In stock to view books in the safe, Active for boxes on the counter, Completed for sold-out books, Removed for take-outs, and Archived for removed history. | tour, owner asked 22 Dec 2026 |
-| ch4-selling | 9 | `.dashboard-scanner-input-wrap` | Selling tickets | During an open shift, sell tickets at the register as normal — there is nothing extra to click or scan for individual sales. | tour, owner asked 22 Dec 2026 |
-| ch4-sold-out | 10 | `center` (no highlight) | When a book sells out | When a book sells out: tap the box, choose Sold Out, then put the next book in the same box. Both books are counted. | tour, owner asked 22 Dec 2026 |
-| ch4-not-in-box | 11 | `center` (no highlight) | Selling a whole book | Customer buys a whole book? Scan it and tap Not in box. The full book is counted as sold. | tour, owner asked 22 Dec 2026 |
-| ch4-return-safe | 12 | `center` (no highlight) | Returning a book | Book going back to In stock? Tap the box, open Remove book, pick Returned, and tap Return book to inventory. Only sold tickets are counted, and it can go back in a box later. | tour, owner asked 22 Dec 2026 |
-| ch4-undo | 13 | `#undoActionBtn` | Undo | Made a mistake? Tap Undo here to reverse your last action. | tour, owner asked 22 Dec 2026 |
-| ch5-end-shift | 14 | `#mainShiftActionBtn` | Start & End Shift | Tap here to start your shift. At closing, this same button becomes End Shift — tap it, scan the top ticket in each box, and tap Get Report. | tour, owner asked 22 Dec 2026 |
-| ch5-scan-boxes | 15 | `center` (no highlight) | Scanning boxes at End Shift | After tapping End Shift, scan the top ticket in each box. Boxes turn green when done. If a ticket number is wrong, the message box tells you which box to check. Scan it again. | tour, owner asked 22 Dec 2026 |
-| ch5-get-report | 16 | `center` (no highlight) | Get Report & cash check | When all boxes are scanned, tap Get Report, enter terminal totals if used, and tap Confirm & Generate Report to see tickets sold, total sales, and the cash check. | tour, owner asked 22 Dec 2026 |
-| ch6-shift-report | 17 | `#subviewShiftReports .rpt-table-card` | Shift reports | Every closed shift report appears here. Open any shift report to see per-box counts, totals, cashes, online sales, and Balanced, Over, or Short results. | tour, owner asked 22 Dec 2026 |
-| ch6-email-status | 18 | `#subviewShiftReports .rpt-table-clean thead th:nth-child(8)` | Email & status | This column shows the real email delivery status for each shift report (Emailed, Email queued, Email failed, or Retry). | tour, owner asked 22 Dec 2026 |
-| ch6-day-past-settlement | 19 | `#reportsViewSwitcher` | Daily report, Past days & Settlement | Switch between Shift reports, Daily report, and Past days here. Shift Settlement is also on the blue bar on the Dashboard. | tour, owner asked 22 Dec 2026 |
-| ch6-correct-report | 20 | `#btnDailyRepViewFull` | Correct a report | Owners and managers can fix a mistake using View / Correct report (a reason is required). Both the original and corrected reports stay saved. | tour, owner asked 22 Dec 2026 |
-| ch7-store-email | 21 | `#paneSettingsStoreEmail .settings-right-column .settings-white-card` | Store & email (Auto-send switches) | Add report email addresses here and use each email's Auto-send switch to choose who receives shift and day reports automatically. | tour, owner asked 22 Dec 2026 |
-| ch7-boxes | 22 | `#paneSettingsBoxes .settings-white-card` | Boxes | Set how many dispenser boxes your counter uses (up to 100) and check which boxes are active or empty. | tour, owner asked 22 Dec 2026 |
-| ch7-people | 23 | `#paneSettingsPeople .settings-white-card` | People (cashier logins) | Add cashiers and managers here, manage who is active, and set or reset their login passwords and PINs. | tour, owner asked 22 Dec 2026 |
-| ch7-done | 24 | `#navInventory` | Done | You're ready. Start by adding your books in Inventory. | tour, owner asked 22 Dec 2026 |
+| step1-dispenser-boxes | 1 | `#dispenserRackContainer` | Dispenser boxes | Each box here is one slot in your ticket dispenser. The big number is the box number. The blue number shows the tickets sold this shift. | tour, owner asked 31 Dec 2026 |
+| step2-update-inventory | 2 | `#btnUpdateInventoryCard` | Update Inventory | Scan a new book here when it arrives at the store. It stays in your inventory until you put it in a box. | tour, owner asked 31 Dec 2026 |
+| step3-load-a-new-pack | 3 | `#cardLoadNewPack` | Load a new pack | To start selling a book, scan any ticket from it or tap here, then choose its box. | tour, owner asked 31 Dec 2026 |
+| step4-message-box | 4 | `#lastScanReadoutContainer` | Message box | Every scan shows its result here. If something is wrong, read this message. It stays until the next scan. | tour, owner asked 31 Dec 2026 |
+| step5-end-shift | 5 | `#mainShiftActionBtn` | End Shift | At the end of the shift, press End Shift. Then scan the top ticket of every box. | tour, owner asked 31 Dec 2026 |
+| step6-box-list | 6 | `#cardAllBoxesMap` | Box list | Green boxes are scanned. Orange boxes are still left. The app also tells you the next box to scan. | tour, owner asked 31 Dec 2026 |
+| step7-get-report | 7 | `#mainShiftActionBtn` + `.lt-tour-report` | Get Report | When every box is scanned, press Get Report. You see the sales, cashes and drop for the shift. | tour, owner asked 31 Dec 2026 |
+| step8-reports | 8 | `#navHistory` | Reports | All your past shift and day reports are here. They are also sent to your email. | tour, owner asked 31 Dec 2026 |
 
 ## Voice & LAST SCAN Card Messages (Owner answer, 22 Dec 2026)
 

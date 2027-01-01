@@ -7,7 +7,7 @@ import { sfx, voice } from './audio.js';
 import { setupDayReportHandlers, openDayReportModal, printDayReport, populateDayReportDOM } from './dayReportRenderer.js';
 import { getDayReportData, getScreenDayReportData, canUserCorrectReports, applyManualReportCorrection, applyCorrectionsToShiftRows, getCorrectionsForDate, isCorrectionForShift, getShiftPartOfCorrection, getPutBackSoldOuts, getPutBackOvercount } from './dayReportData.js';
 import { getInventoryScreenData, REFERENCE_IN_STOCK_PACKS } from './inventoryData.js';
-import { getHistoryScreenData, getDailyReportData } from './historyData.js';
+import { getHistoryScreenData, getDailyReportData, sortReportsNewestFirst } from './historyData.js';
 import { getSettingsGamesList, REFERENCE_MODERN_SETTINGS_GAMES } from './gamesData.js';
 import { getSettingsPeopleList, getSettingsRolesPeopleList, REFERENCE_MODERN_SETTINGS_PEOPLE, findUserByCredentials, lookupUserAssignedStore, getAllAuthUsers, getRegisteredUsers, saveRegisteredUsers, isCurrentAdmin, verifyAdminCredentials } from './clerksData.js';
 import { initDatabaseSync, ensureStorageRoom, checkMySQLStatus, getAuthHeaders, saveShiftReportToDB, syncHistoricalShiftsToDB, flushPendingOfflineQueues, logTicketScanToDB, loadPOSStateFromDB, msSinceServerAnswered, isBlankUnloadedState, syncPOSStateToDB, savePendingTicketToDB, configureTicketOnDB, getPendingOfflineCounts, retryFailedSyncItems, fetchReportEmailStatuses, sendReportEmailViaServer } from './dbSync.js';
@@ -15873,7 +15873,7 @@ function updateFullBookSaleButtonDisplay() {
   if (!btn) return;
   const info = resolveSetBoxPackContext();
   const tixWord = info.tickets === 1 ? 'ticket' : 'tickets';
-  btn.innerHTML = `<span class="fbs-title">Not in box</span><span class="fbs-sub" id="btnSetBoxFullBookMeta">${info.tickets} ${tixWord} &middot; $${formatFullBookAmount(info.amount)}</span>`;
+  btn.innerHTML = `<span class="fbs-title">Sell all</span><span class="fbs-sub" id="btnSetBoxFullBookMeta">${info.tickets} ${tixWord} &middot; $${formatFullBookAmount(info.amount)}</span>`;
 }
 window.updateFullBookSaleButtonDisplay = updateFullBookSaleButtonDisplay;
 
@@ -17959,7 +17959,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       const fullBookInfo = computeEndShiftRowFullBookSummary(row, m && !m.startInvalid && m.parsedStart !== null ? m.parsedStart : row.startTicket);
       const fbBtn = document.querySelector(`#esNbSingleCard .es-nb-btn-full-book[data-row-id="${row.id}"]`);
       if (fbBtn) {
-        fbBtn.innerHTML = `<span class="fbs-title">Not in box</span><span class="fbs-sub">${fullBookInfo.tickets} ${fullBookInfo.tixWord} &middot; $${fullBookInfo.amtStr}</span>`;
+        fbBtn.innerHTML = `<span class="fbs-title">Sell all</span><span class="fbs-sub">${fullBookInfo.tickets} ${fullBookInfo.tixWord} &middot; $${fullBookInfo.amtStr}</span>`;
       }
       if (soldEl) {
         soldEl.textContent = `Sold this shift: ${m ? m.sold : 0} tickets · $${(m ? m.amount : 0).toFixed(2)}`;
@@ -17993,7 +17993,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
         const fullBookInfo = computeEndShiftRowFullBookSummary(row, !m.startInvalid && m.parsedStart !== null ? m.parsedStart : row.startTicket);
         const fbBtn = rowEl.querySelector('.es-nb-btn-full-book');
         if (fbBtn) {
-          fbBtn.innerHTML = `<span class="fbs-title">Not in box</span><span class="fbs-sub">${fullBookInfo.tickets} ${fullBookInfo.tixWord} &middot; $${fullBookInfo.amtStr}</span>`;
+          fbBtn.innerHTML = `<span class="fbs-title">Sell all</span><span class="fbs-sub">${fullBookInfo.tickets} ${fullBookInfo.tixWord} &middot; $${fullBookInfo.amtStr}</span>`;
         }
         row.boxNum = m.parsedBox;
         if (!m.startInvalid && m.parsedStart !== null) row.startTicket = m.parsedStart;
@@ -18163,7 +18163,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
           </div>
           <div class="es-nb-sold-banner-row">
             <div id="esNbSingleSoldLine" class="es-nb-sold-banner">Sold this shift: ${meta.sold} tickets · $${meta.amount.toFixed(2)}</div>
-            <button type="button" class="setbox-btn-full-book es-nb-btn-full-book" data-row-id="${escapeEsNbHtml(row.id)}"><span class="fbs-title">Not in box</span><span class="fbs-sub">${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tickets} ${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tixWord} &middot; $${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).amtStr}</span></button>
+            <button type="button" class="setbox-btn-full-book es-nb-btn-full-book" data-row-id="${escapeEsNbHtml(row.id)}"><span class="fbs-title">Sell all</span><span class="fbs-sub">${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tickets} ${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tixWord} &middot; $${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).amtStr}</span></button>
           </div>
         </div>
       `;
@@ -18214,7 +18214,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
               <span class="es-nb-choose-box-tag" style="display:${meta.isYellow ? 'inline-flex' : 'none'};">Choose a box</span>
             </div>
             <div class="es-nb-row-amt">$${meta.amount.toFixed(2)}</div>
-            <button type="button" class="setbox-btn-full-book es-nb-btn-full-book" data-row-id="${escapeEsNbHtml(row.id)}"><span class="fbs-title">Not in box</span><span class="fbs-sub">${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tickets} ${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tixWord} &middot; $${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).amtStr}</span></button>
+            <button type="button" class="setbox-btn-full-book es-nb-btn-full-book" data-row-id="${escapeEsNbHtml(row.id)}"><span class="fbs-title">Sell all</span><span class="fbs-sub">${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tickets} ${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).tixWord} &middot; $${computeEndShiftRowFullBookSummary(row, !meta.startInvalid && meta.parsedStart !== null ? meta.parsedStart : row.startTicket).amtStr}</span></button>
           </div>
         `;
       }).join('');
@@ -21717,15 +21717,6 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
             allowedLeft: esRem.allowed,
             epoch: currentScanEpoch,
             restoreLastScanned: prevLastScannedBarcode
-          });
-          return;
-        }
-        const sameScannedPos = Boolean(targetSlot.scannedInEndShift && Number(targetSlot.currentTicket) === esTktNum);
-        if (!opts?.fromLargeJumpConfirm && !sameScannedPos && projectedEsSold > (esPackSize / 2)) {
-          openLargeJumpConfirmModal({
-            title: `Large Jump on Box #${targetSlot.boxNumber} · ${cleanGameTitle(targetSlot.gameName)}`,
-            message: `This scan records ${projectedEsSold} tickets sold in one shift (#${String(esStart).padStart(3, '0')} to #${String(esTktNum).padStart(3, '0')}, more than half of this ${esPackSize}-ticket pack). Confirm this count?`,
-            onConfirm: () => processScannedBarcode(rawBarcode, { ...opts, fromLargeJumpConfirm: true, skipDuplicateGuard: true })
           });
           return;
         }
@@ -27523,7 +27514,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     // 2. Closed Shifts Table Rows (Matching Reference UI Specification)
     const tableBody = document.getElementById('histTableBody');
     if (tableBody) {
-      let shifts = data.shifts || [];
+      let shifts = sortReportsNewestFirst(data.shifts);
 
       if (shifts.length === 0) {
         tableBody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:36px; color:#64748b; font-style:italic;">No saved shift reports found</td></tr>`;
@@ -27586,7 +27577,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
     const pillsRow = document.getElementById('dailyDatePillsRow');
     if (pillsRow) {
       const uniqueDates = ['Today'];
-      (historyData.shifts || []).forEach(s => {
+      sortReportsNewestFirst(historyData.shifts).forEach(s => {
         const dLabel = s.date || s.day;
         if (dLabel && dLabel !== 'Today' && !uniqueDates.includes(dLabel)) {
           uniqueDates.push(dLabel);
@@ -27636,7 +27627,7 @@ function handleSetBoxForTicket(boxNumber, barcode, detectedGame, restorePack = n
       if (dailyData.shifts.length === 0) {
         tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 32px; color: #94a3b8; font-style: italic;">No closed shifts on ${dailyData.dateLabel}</td></tr>`;
       } else {
-        tbody.innerHTML = dailyData.shifts.map(s => {
+        tbody.innerHTML = sortReportsNewestFirst(dailyData.shifts).map(s => {
           const shiftLabel = s.shift || `#${s.shiftNumber || ''}`;
           const person = s.salesperson || s.employee || '—';
           const timeRange = s.openClose || ((s.started || s.closed) ? `${s.started || '—'} — ${s.closed || '—'}` : '—');

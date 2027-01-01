@@ -849,7 +849,7 @@ async function scanAndEnsureSetBox(cdp, code) {
   assert.ok(g4bCard.toLowerCase().includes('already sold out'), `Sold-out twice blocked (got ${JSON.stringify(g4bCard)})`);
   await gaCdp.screenshot('guardrail-4b-sold-out-twice.png');
 
-  // Guard Rail 5: Jump > half the pack -> #largeJumpConfirmModal -> Cancel (not saved), screenshot, Confirm (saved)
+  // Jump > half the pack: counted directly, no confirmation (Owner Rule 48, 31 Dec 2026)
   await gaCdp.evalJs(`(() => {
     const b5 = window.state.slots.find(s => s.boxNumber === 5);
     Object.assign(b5, {
@@ -863,16 +863,9 @@ async function scanAndEnsureSetBox(cdp, code) {
     if (window.renderDispenserRack) window.renderDispenserRack();
   })()`);
   await scanBarcodeDom(gaCdp, '14220777777020009'); // 20 > 15 (half of 30)
-  assert.equal(await gaCdp.evalJs(`Boolean(document.getElementById('largeJumpConfirmModal')?.open)`), true, 'Large jump modal opened');
-  await gaCdp.screenshot('guardrail-5-large-jump-modal.png');
-  await gaCdp.evalJs(`document.getElementById('btnCancelLargeJump')?.click()`);
-  await sleep(1100);
-  assert.equal(await gaCdp.evalJs(`window.state.slots.find(s => s.boxNumber === 5)?.currentTicket`), 0, 'Large jump Cancel left box at 0');
-  await scanBarcodeDom(gaCdp, '14220777777020009');
-  assert.equal(await gaCdp.evalJs(`Boolean(document.getElementById('largeJumpConfirmModal')?.open)`), true, 'Large jump modal reopened');
-  await gaCdp.evalJs(`document.getElementById('btnConfirmLargeJump')?.click()`);
+  assert.equal(await gaCdp.evalJs(`Boolean(document.getElementById('largeJumpConfirmModal')?.open)`), false, 'No confirmation');
   await sleep(250);
-  assert.equal(await gaCdp.evalJs(`window.state.slots.find(s => s.boxNumber === 5)?.currentTicket`), 20, 'Large jump Confirm updated box to 20');
+  assert.equal(await gaCdp.evalJs(`window.state.slots.find(s => s.boxNumber === 5)?.currentTicket`), 20, 'The scan is counted directly');
 
   // Guard Rail 6: Incomplete / unclear scan -> blocked, no sale saved
   await scanBarcodeDom(gaCdp, '142207777');
